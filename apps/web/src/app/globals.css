@@ -1,0 +1,788 @@
+@import "tailwindcss";
+
+/* ── Tailwind v4 dark mode via .dark class on <html> ── */
+@custom-variant dark (&:is(.dark, .dark *));
+
+/* ── Landing-only dark, isolated from the global app theme. Used by the public
+   landing's self-contained theme toggle so it is NOT affected by html.dark
+   (which would otherwise leak in via the `.dark *` descendant match). ── */
+@custom-variant ldark (&:is(.ldark, .ldark *));
+
+/* ══ Shared design-system tokens (theme-independent) ═══════════════════════
+   Density rows, radii, spacing scale used by the new primitive set.
+   See methodology/Design Brief. B2B OMS.md §2 / §4. */
+
+:root {
+  --row-compact: 32px;
+  --row-default: 40px;
+  --row-comfortable: 52px;
+
+  --r-1: 3px;
+  --r-2: 4px;
+  --r-3: 6px;
+  --r-4: 8px;
+  --r-5: 10px;
+
+  --shadow-1: 0 1px 2px rgba(10, 20, 40, 0.04);
+  --shadow-2: 0 2px 6px rgba(10, 20, 40, 0.06), 0 1px 2px rgba(10, 20, 40, 0.04);
+  --shadow-3: 0 8px 24px rgba(10, 20, 40, 0.10), 0 2px 6px rgba(10, 20, 40, 0.06);
+  --shadow-pop: 0 12px 32px rgba(10, 20, 40, 0.14);
+
+  --non-prod-strip: #f59e0b;
+}
+
+/* ══ Animations ══════════════════════════════════════════════════════════════ */
+
+@keyframes tlg-pulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.4); opacity: 0.5; }
+}
+
+/* ══ Mono / tabular numerals helpers (handoff utility classes) ══════════════ */
+
+.mono {
+  font-family: var(--font-plex-mono), 'JetBrains Mono', ui-monospace, Menlo, monospace;
+  font-feature-settings: 'tnum' 1;
+}
+
+.tnum {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ══ Theme tokens ══════════════════════════════════════════════════════════ */
+
+:root,
+[data-theme="light"] {
+  --background: #f5f7fb;
+  --foreground: #0f172a;
+  --page-gradient: linear-gradient(180deg, #f8fafc 0%, #eef2ff 100%);
+  --card-bg: #ffffff;
+  --card-border: #e2e8f0;
+  --card-shadow: 0 18px 60px rgba(15, 23, 42, 0.06);
+
+  /* Surface hierarchy (design brief §2) */
+  --bg-canvas: #f4f5f7;
+  --bg-surface: #ffffff;
+  --bg-surface-2: #fafbfc;
+  --bg-hover: #f1f3f6;
+  --bg-active: #e9edf3;
+  --bg-selected: #eef4ff;
+
+  --border-1: #e4e7ec;
+  --border-2: #d0d5dd;
+  --border-strong: #98a2b3;
+
+  --text-1: #0b1220;
+  --text-2: #374151;
+  --text-3: #6b7280;
+  --text-4: #98a2b3;
+  --text-inverse: #ffffff;
+
+  /* Tenant accent (overridable per tenant) — Toplegen brand blue (brand book 2026) */
+  --accent: #2f6bff;
+  --accent-hover: #1f56e6;
+  --accent-tint: #eef3ff;
+  --accent-border: #bcd0ff;
+
+  /* Semantic tones — token triples (bg / fg / border) */
+  --tone-neutral-bg:   #f2f4f7;
+  --tone-neutral-fg:   #475467;
+  --tone-neutral-bd:   #d0d5dd;
+
+  --tone-info-bg:      #eaf2ff;
+  --tone-info-fg:      #1a56db;
+  --tone-info-bd:      #b8d0f7;
+
+  --tone-attention-bg: #fef5e7;
+  --tone-attention-fg: #a06004;
+  --tone-attention-bd: #f5d68a;
+
+  --tone-warning-bg:   #ffecd6;
+  --tone-warning-fg:   #9a4a02;
+  --tone-warning-bd:   #f7b878;
+
+  --tone-success-bg:   #e6f4ea;
+  --tone-success-fg:   #14653a;
+  --tone-success-bd:   #a6d9b9;
+
+  --tone-critical-bg:  #fdecec;
+  --tone-critical-fg:  #b42318;
+  --tone-critical-bd:  #f3b4b0;
+
+  --tone-purple-bg:    #f0eaff;
+  --tone-purple-fg:    #5b2fb0;
+  --tone-purple-bd:    #d4c3f5;
+
+  /* AI surfaces (purple tint + dashed border per design brief §5.7) */
+  --ai-tint:   #f3efff;
+  --ai-border: #c9b9f5;
+  --ai-fg:     #5b2fb0;
+
+  /* Login page */
+  --login-bg: linear-gradient(145deg, #eef2f9 0%, #f5f7fb 48%, #eaf1ff 100%);
+  --login-card-bg: rgba(255, 255, 255, 0.85);
+  --login-card-border: rgba(255, 255, 255, 0.70);
+  --login-card-shadow: 0 24px 80px rgba(15, 23, 42, 0.14);
+  /* Fixed Toplegen brand panel: white wordmark stays legible in every theme. */
+  --login-brand-panel: #1f56e6;
+  --login-panel-bg: #2f3e4e;
+  --login-input-bg: #ffffff;
+  --login-input-border: #cbd5e1;
+  --login-input-focus: #2f6bff;
+  --login-input-text: #020617;
+  --login-label: #334155;
+  --login-heading: #020617;
+  --login-subheading: #64748b;
+  --login-btn-bg: #2f6bff;
+  --login-btn-hover: #1f56e6;
+  --login-btn-text: #ffffff;
+  --login-error: #dc2626;
+  --login-switcher-border: #e2e8f0;
+  --login-switcher-active-bg: #f1f5f9;
+  --login-switcher-active-text: #020617;
+  --login-switcher-text: #94a3b8;
+}
+
+[data-theme="dark"] {
+  --background: #0f172a;
+  --foreground: #f1f5f9;
+  --page-gradient: linear-gradient(180deg, #1e293b 0%, #0f172a 100%);
+  --card-bg: #1e293b;
+  --card-border: #334155;
+  --card-shadow: 0 18px 60px rgba(0, 0, 0, 0.30);
+
+  /* Surface hierarchy */
+  --bg-canvas: #0a0c10;
+  --bg-surface: #11141a;
+  --bg-surface-2: #161a22;
+  --bg-hover: #1b2029;
+  --bg-active: #232937;
+  --bg-selected: #1a2540;
+
+  --border-1: #242a35;
+  --border-2: #333a48;
+  --border-strong: #4a5362;
+
+  --text-1: #e6e9ef;
+  --text-2: #b7bdc9;
+  --text-3: #848c9b;
+  --text-4: #5a6270;
+  --text-inverse: #0a0c10;
+
+  --accent: #6e9bff;
+  --accent-hover: #8fb4ff;
+  --accent-tint: #1a2540;
+  --accent-border: #2c4a82;
+
+  --tone-neutral-bg:   #1f242e;
+  --tone-neutral-fg:   #c0c6d1;
+  --tone-neutral-bd:   #333a48;
+
+  --tone-info-bg:      #162542;
+  --tone-info-fg:      #82b0f7;
+  --tone-info-bd:      #2c4f8a;
+
+  --tone-attention-bg: #3b2a0e;
+  --tone-attention-fg: #f2c26a;
+  --tone-attention-bd: #6d5219;
+
+  --tone-warning-bg:   #3e2410;
+  --tone-warning-fg:   #f5a665;
+  --tone-warning-bd:   #7a4518;
+
+  --tone-success-bg:   #0f2a1d;
+  --tone-success-fg:   #6fd39b;
+  --tone-success-bd:   #1e5436;
+
+  --tone-critical-bg:  #3a161a;
+  --tone-critical-fg:  #f5877f;
+  --tone-critical-bd:  #6e2a2d;
+
+  --tone-purple-bg:    #231a40;
+  --tone-purple-fg:    #c0a7f5;
+  --tone-purple-bd:    #453475;
+
+  --ai-tint:   #20193a;
+  --ai-border: #463685;
+  --ai-fg:     #c0a7f5;
+
+  --login-bg: linear-gradient(145deg, #0f172a 0%, #131a2b 48%, #020617 100%);
+  --login-card-bg: rgba(15, 23, 42, 0.92);
+  --login-card-border: rgba(255, 255, 255, 0.08);
+  --login-card-shadow: 0 24px 80px rgba(0, 0, 0, 0.50);
+  --login-panel-bg: #030712;
+  --login-input-bg: rgba(30, 41, 59, 0.80);
+  --login-input-border: #334155;
+  --login-input-focus: #94a3b8;
+  --login-input-text: #f1f5f9;
+  --login-label: #94a3b8;
+  --login-heading: #f1f5f9;
+  --login-subheading: #475569;
+  --login-btn-bg: #f8fafc;
+  --login-btn-hover: #e2e8f0;
+  --login-btn-text: #020617;
+  --login-error: #fca5a5;
+  --login-switcher-border: #334155;
+  --login-switcher-active-bg: #1e293b;
+  --login-switcher-active-text: #f1f5f9;
+  --login-switcher-text: #475569;
+}
+
+[data-theme="dusk"] {
+  --background: #1e1b4b;
+  --foreground: #e0e7ff;
+  --page-gradient: linear-gradient(180deg, #2e2a6e 0%, #1e1b4b 100%);
+  --card-bg: #2d2a5e;
+  --card-border: #4c3f8a;
+  --card-shadow: 0 18px 60px rgba(0, 0, 0, 0.30);
+
+  /* Surface hierarchy */
+  --bg-canvas: #0f0d17;
+  --bg-surface: #181521;
+  --bg-surface-2: #1f1b2c;
+  --bg-hover: #241f34;
+  --bg-active: #2c263f;
+  --bg-selected: #241a42;
+
+  --border-1: #2a2438;
+  --border-2: #3a3350;
+  --border-strong: #544a6c;
+
+  --text-1: #ece7f5;
+  --text-2: #b7b0c9;
+  --text-3: #877e9b;
+  --text-4: #5e5670;
+  --text-inverse: #0f0d17;
+
+  --accent: #b59cf5;
+  --accent-hover: #c7b3f9;
+  --accent-tint: #241a42;
+  --accent-border: #4a3978;
+
+  --tone-neutral-bg:   #2a2438;
+  --tone-neutral-fg:   #c5bed4;
+  --tone-neutral-bd:   #3a3350;
+
+  --tone-info-bg:      #1a2345;
+  --tone-info-fg:      #8bb2f5;
+  --tone-info-bd:      #334a87;
+
+  --tone-attention-bg: #3b2a12;
+  --tone-attention-fg: #f0c470;
+  --tone-attention-bd: #6e5420;
+
+  --tone-warning-bg:   #3e2414;
+  --tone-warning-fg:   #f0a56a;
+  --tone-warning-bd:   #774220;
+
+  --tone-success-bg:   #14291d;
+  --tone-success-fg:   #72d09b;
+  --tone-success-bd:   #22563a;
+
+  --tone-critical-bg:  #3a1822;
+  --tone-critical-fg:  #f2887f;
+  --tone-critical-bd:  #722936;
+
+  --tone-purple-bg:    #291e4f;
+  --tone-purple-fg:    #c9b0f7;
+  --tone-purple-bd:    #4d3888;
+
+  --ai-tint:   #261c4b;
+  --ai-border: #4d3888;
+  --ai-fg:     #c9b0f7;
+
+  --login-bg: linear-gradient(145deg, #0f0c29 0%, #302b63 50%, #24243e 100%);
+  --login-card-bg: rgba(15, 12, 41, 0.88);
+  --login-card-border: rgba(139, 92, 246, 0.20);
+  --login-card-shadow: 0 24px 80px rgba(0, 0, 0, 0.50);
+  --login-panel-bg: #070515;
+  --login-input-bg: rgba(48, 43, 99, 0.60);
+  --login-input-border: #5b21b6;
+  --login-input-focus: #a78bfa;
+  --login-input-text: #e0e7ff;
+  --login-label: #a78bfa;
+  --login-heading: #ede9fe;
+  --login-subheading: #6d5da8;
+  --login-btn-bg: #7c3aed;
+  --login-btn-hover: #6d28d9;
+  --login-btn-text: #ffffff;
+  --login-error: #fca5a5;
+  --login-switcher-border: #4c1d95;
+  --login-switcher-active-bg: #4c1d95;
+  --login-switcher-active-text: #ede9fe;
+  --login-switcher-text: #6d5da8;
+}
+
+/* ══ Tailwind theme ════════════════════════════════════════════════════════ */
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --font-sans: var(--font-plex-sans);
+  --font-mono: var(--font-plex-mono);
+
+  /* ── Surface hierarchy (handoff §2) ── */
+  --color-canvas:     var(--bg-canvas);
+  --color-surface:    var(--bg-surface);
+  --color-surface-2:  var(--bg-surface-2);
+  --color-hover:      var(--bg-hover);
+  --color-active:     var(--bg-active);
+  --color-selected:   var(--bg-selected);
+
+  /* ── Text scale ── */
+  --color-text-1:       var(--text-1);
+  --color-text-2:       var(--text-2);
+  --color-text-3:       var(--text-3);
+  --color-text-4:       var(--text-4);
+  --color-text-inverse: var(--text-inverse);
+
+  /* ── Borders ── */
+  --color-border-1:      var(--border-1);
+  --color-border-2:      var(--border-2);
+  --color-border-strong: var(--border-strong);
+
+  /* ── Accent (tenant-themable) ── */
+  --color-accent:         var(--accent);
+  --color-accent-hover:   var(--accent-hover);
+  --color-accent-tint:    var(--accent-tint);
+  --color-accent-border:  var(--accent-border);
+
+  /* ── Semantic tones (each: bg / fg / bd) ── */
+  --color-tone-neutral-bg:   var(--tone-neutral-bg);
+  --color-tone-neutral-fg:   var(--tone-neutral-fg);
+  --color-tone-neutral-bd:   var(--tone-neutral-bd);
+
+  --color-tone-info-bg:      var(--tone-info-bg);
+  --color-tone-info-fg:      var(--tone-info-fg);
+  --color-tone-info-bd:      var(--tone-info-bd);
+
+  --color-tone-attention-bg: var(--tone-attention-bg);
+  --color-tone-attention-fg: var(--tone-attention-fg);
+  --color-tone-attention-bd: var(--tone-attention-bd);
+
+  --color-tone-warning-bg:   var(--tone-warning-bg);
+  --color-tone-warning-fg:   var(--tone-warning-fg);
+  --color-tone-warning-bd:   var(--tone-warning-bd);
+
+  --color-tone-success-bg:   var(--tone-success-bg);
+  --color-tone-success-fg:   var(--tone-success-fg);
+  --color-tone-success-bd:   var(--tone-success-bd);
+
+  --color-tone-critical-bg:  var(--tone-critical-bg);
+  --color-tone-critical-fg:  var(--tone-critical-fg);
+  --color-tone-critical-bd:  var(--tone-critical-bd);
+
+  --color-tone-purple-bg:    var(--tone-purple-bg);
+  --color-tone-purple-fg:    var(--tone-purple-fg);
+  --color-tone-purple-bd:    var(--tone-purple-bd);
+
+  /* ── AI surface ── */
+  --color-ai-tint:   var(--ai-tint);
+  --color-ai-border: var(--ai-border);
+  --color-ai-fg:     var(--ai-fg);
+
+  /* ── Radii (handoff §radii: tag/input/card/modal/empty) ── */
+  --radius-tag:   var(--r-2); /* 4px */
+  --radius-input: var(--r-3); /* 6px */
+  --radius-card:  var(--r-4); /* 8px */
+  --radius-modal: var(--r-5); /* 10px */
+  --radius-empty: 12px;
+
+  /* ── Shadows (alias to existing tokens) ── */
+  --shadow-flat: var(--shadow-1);
+  --shadow-soft: var(--shadow-2);
+  --shadow-pop:  var(--shadow-pop);
+}
+
+/* Hebrew: switch font family when lang=he is active */
+:lang(he) {
+  font-family: var(--font-hebrew), sans-serif;
+}
+
+/* ══ Base reset ════════════════════════════════════════════════════════════ */
+
+* {
+  box-sizing: border-box;
+}
+
+/* All interactive elements → pointer cursor */
+button,
+[role="button"],
+a,
+select,
+summary,
+input[type="checkbox"],
+input[type="radio"],
+input[type="submit"],
+input[type="reset"],
+label[for] {
+  cursor: pointer;
+}
+
+button:disabled,
+[aria-disabled="true"] {
+  cursor: not-allowed;
+}
+
+html {
+  background: var(--background);
+  transition: background-color 0.25s ease;
+}
+
+body {
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-plex-sans), sans-serif;
+  transition: background-color 0.25s ease, color 0.25s ease;
+}
+
+/* ══ Workspace page utilities ══════════════════════════════════════════════ */
+
+/* Page background — responds to theme via CSS variable */
+.page-bg {
+  background: var(--page-gradient);
+  transition: background 0.3s ease;
+}
+
+/* Card surface — replaces hardcoded bg-white in workspace */
+.card-surface {
+  background: var(--card-bg);
+  border-color: var(--card-border);
+  box-shadow: var(--card-shadow);
+  transition: background 0.25s ease, border-color 0.25s ease;
+}
+
+/* ══ Login page themed utilities ══════════════════════════════════════════ */
+
+.login-page {
+  background: var(--login-bg);
+  transition: background 0.3s ease;
+}
+
+.login-card {
+  background: var(--login-card-bg);
+  border-color: var(--login-card-border);
+  box-shadow: var(--login-card-shadow);
+  transition: background 0.3s ease, box-shadow 0.3s ease;
+}
+
+.login-panel {
+  background: var(--login-panel-bg);
+  transition: background 0.3s ease;
+}
+
+.login-input {
+  background: var(--login-input-bg);
+  border-color: var(--login-input-border);
+  color: var(--login-input-text);
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.login-input:focus {
+  border-color: var(--login-input-focus);
+  outline: none;
+}
+
+.login-input::placeholder {
+  color: var(--login-subheading);
+}
+
+.login-label {
+  color: var(--login-label);
+}
+
+.login-heading {
+  color: var(--login-heading);
+}
+
+.login-subheading {
+  color: var(--login-subheading);
+}
+
+.login-btn-primary {
+  background: var(--login-btn-bg);
+  color: var(--login-btn-text);
+  transition: background 0.15s ease, opacity 0.15s ease;
+}
+
+.login-btn-primary:hover:not(:disabled) {
+  background: var(--login-btn-hover);
+}
+
+.login-btn-primary:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.login-error {
+  color: var(--login-error);
+}
+
+.login-switcher {
+  border-color: var(--login-switcher-border);
+}
+
+.login-switcher-btn {
+  color: var(--login-switcher-text);
+  transition: color 0.15s ease, background 0.15s ease;
+}
+
+.login-switcher-btn:hover {
+  color: var(--login-heading);
+}
+
+.login-switcher-btn[data-active="true"] {
+  background: var(--login-switcher-active-bg);
+  color: var(--login-switcher-active-text);
+}
+
+/* ── Wiki markdown viewer prose ─────────────────────────────────── */
+.wiki-prose {
+  color: #0f172a;
+  font-size: 0.95rem;
+  line-height: 1.7;
+}
+.wiki-prose h1 { font-size: 1.75rem; font-weight: 700; margin: 1.5em 0 0.6em; letter-spacing: -0.02em; }
+.wiki-prose h2 { font-size: 1.35rem; font-weight: 600; margin: 1.4em 0 0.5em; letter-spacing: -0.015em; border-bottom: 1px solid #e2e8f0; padding-bottom: 0.25em; }
+.wiki-prose h3 { font-size: 1.1rem; font-weight: 600; margin: 1.2em 0 0.4em; }
+.wiki-prose h4 { font-size: 1rem; font-weight: 600; margin: 1em 0 0.3em; }
+.wiki-prose p { margin: 0.6em 0; }
+.wiki-prose ul, .wiki-prose ol { margin: 0.6em 0; padding-inline-start: 1.5em; }
+.wiki-prose ul { list-style: disc; }
+.wiki-prose ol { list-style: decimal; }
+.wiki-prose li { margin: 0.25em 0; }
+.wiki-prose li > ul, .wiki-prose li > ol { margin: 0.25em 0; }
+.wiki-prose code { background: #f1f5f9; padding: 0.1em 0.35em; border-radius: 4px; font-size: 0.88em; font-family: var(--font-plex-mono), ui-monospace, monospace; }
+.wiki-prose pre { background: #0f172a; color: #e2e8f0; padding: 1em; border-radius: 10px; overflow-x: auto; font-size: 0.85em; margin: 0.8em 0; }
+.wiki-prose pre code { background: transparent; color: inherit; padding: 0; }
+.wiki-prose blockquote { border: 1px solid #cbd5e1; border-radius: 6px; padding: 0.75em 1em; margin: 0.8em 0; color: #475569; font-style: italic; }
+.wiki-prose hr { border: 0; border-top: 1px solid #e2e8f0; margin: 1.5em 0; }
+.wiki-prose table { border-collapse: collapse; margin: 0.8em 0; width: 100%; font-size: 0.9em; }
+.wiki-prose th, .wiki-prose td { border: 1px solid #e2e8f0; padding: 0.5em 0.75em; text-align: start; }
+.wiki-prose th { background: #f8fafc; font-weight: 600; }
+.wiki-prose img { max-width: 100%; height: auto; border-radius: 8px; margin: 0.8em 0; }
+.wiki-prose strong { font-weight: 600; }
+.wiki-prose em { font-style: italic; }
+
+.dark .wiki-prose { color: #e2e8f0; }
+.dark .wiki-prose h2 { border-bottom-color: #334155; }
+.dark .wiki-prose code { background: #1e293b; color: #e2e8f0; }
+.dark .wiki-prose pre { background: #020617; }
+.dark .wiki-prose blockquote { border-color: #475569; color: #94a3b8; }
+.dark .wiki-prose hr { border-top-color: #334155; }
+.dark .wiki-prose th { background: #1e293b; }
+.dark .wiki-prose th, .dark .wiki-prose td { border-color: #334155; }
+
+/* ══ Numeric / monospace utilities ════════════════════════════════════════ */
+
+.tnum { font-variant-numeric: tabular-nums; }
+.mono { font-family: var(--font-plex-mono), ui-monospace, monospace; font-variant-numeric: tabular-nums; }
+
+/* ══ Pill / tone-driven primitives backing ════════════════════════════════
+   Tone modifiers map to CSS-var triples so any consumer
+   (StatusPill / AgingBadge / ChannelIndicator) can opt-in to the same
+   palette without re-declaring colors. */
+
+.tone-neutral   { --t-bg: var(--tone-neutral-bg);   --t-fg: var(--tone-neutral-fg);   --t-bd: var(--tone-neutral-bd); }
+.tone-info      { --t-bg: var(--tone-info-bg);      --t-fg: var(--tone-info-fg);      --t-bd: var(--tone-info-bd); }
+.tone-attention { --t-bg: var(--tone-attention-bg); --t-fg: var(--tone-attention-fg); --t-bd: var(--tone-attention-bd); }
+.tone-warning   { --t-bg: var(--tone-warning-bg);   --t-fg: var(--tone-warning-fg);   --t-bd: var(--tone-warning-bd); }
+.tone-success   { --t-bg: var(--tone-success-bg);   --t-fg: var(--tone-success-fg);   --t-bd: var(--tone-success-bd); }
+.tone-critical  { --t-bg: var(--tone-critical-bg);  --t-fg: var(--tone-critical-fg);  --t-bd: var(--tone-critical-bd); }
+.tone-purple    { --t-bg: var(--tone-purple-bg);    --t-fg: var(--tone-purple-fg);    --t-bd: var(--tone-purple-bd); }
+
+/* AI surface — used on extracted-content blocks */
+.ai-surface {
+  background: var(--ai-tint);
+  color: var(--ai-fg);
+  border: 1px dashed var(--ai-border);
+}
+
+/* ══ Tenant accent override (design brief §5.8 / FEAT-067) ════════════════
+   When the tenant has set an accent in /settings/document-branding, the
+   AppLayout wrapper carries the .tenant-accent class plus an inline
+   --tenant-accent CSS variable. Below we override --accent and derive
+   matching hover/tint/border per theme via color-mix.
+   In dark/dusk we lighten the brand toward white to keep contrast on
+   dark surfaces. */
+
+.tenant-accent {
+  --accent: var(--tenant-accent);
+  --accent-hover: color-mix(in oklch, var(--accent), black 12%);
+  --accent-tint: color-mix(in oklch, var(--accent) 12%, white);
+  --accent-border: color-mix(in oklch, var(--accent) 35%, white);
+}
+
+[data-theme="dark"] .tenant-accent {
+  --accent: color-mix(in oklch, var(--tenant-accent) 70%, white 30%);
+  --accent-hover: color-mix(in oklch, var(--accent), white 12%);
+  --accent-tint: color-mix(in oklch, var(--accent) 18%, #0a0c10);
+  --accent-border: color-mix(in oklch, var(--accent) 40%, #0a0c10);
+}
+
+[data-theme="dusk"] .tenant-accent {
+  --accent: color-mix(in oklch, var(--tenant-accent) 80%, white 20%);
+  --accent-hover: color-mix(in oklch, var(--accent), white 10%);
+  --accent-tint: color-mix(in oklch, var(--accent) 18%, #0f0d17);
+  --accent-border: color-mix(in oklch, var(--accent) 40%, #0f0d17);
+}
+
+/* ══ Internal portal scope (Brief 6) ════════════════════════════════════════
+   Wrapper applied around /internal/** content. Replaces tenant brand accent
+   with graphite, adds dark "chrome" palette for the sidebar, and exposes
+   --env-strip for the non-prod warning band.
+   The chrome palette is theme-stable on purpose — internal sidebar always
+   reads as dark, regardless of light/dark/dusk app theme. */
+
+.internal-scope {
+  /* graphite accent — operator never confuses HQ with tenant workspace */
+  --accent:        oklch(0.40 0.04 260);
+  --accent-hover:  oklch(0.34 0.05 260);
+  --accent-tint:   oklch(0.96 0.02 260);
+  --accent-border: oklch(0.86 0.03 260);
+
+  /* darker chrome on internal sidebar (theme-stable) */
+  --chrome-bg:     #1c2230;
+  --chrome-fg:     #d6dae3;
+  --chrome-fg-dim: #8a93a6;
+  --chrome-hover:  #262d3d;
+  --chrome-active: #2f3851;
+  --chrome-border: #2a3142;
+
+  /* env-strip default — staging/dev override via inline style */
+  --env-strip: transparent;
+}
+
+[data-theme="dark"] .internal-scope {
+  /* On dark theme keep the same graphite — but lighten slightly so it sits
+     above bg-canvas. Tints recompute since accent is oklch. */
+  --accent:        oklch(0.62 0.05 260);
+  --accent-hover:  oklch(0.70 0.05 260);
+  --accent-tint:   oklch(0.26 0.04 260);
+  --accent-border: oklch(0.40 0.05 260);
+}
+
+[data-theme="dusk"] .internal-scope {
+  --accent:        oklch(0.62 0.05 280);
+  --accent-hover:  oklch(0.70 0.05 280);
+  --accent-tint:   oklch(0.28 0.04 280);
+  --accent-border: oklch(0.42 0.05 280);
+}
+
+/* Sidebar row hover — only when inactive (active rows keep --chrome-active) */
+.internal-scope .internal-nav-row[data-active="false"]:hover {
+  background: var(--chrome-hover);
+}
+
+[data-onboarding-task] .onboarding-task-hide {
+  display: none;
+}
+
+/* Customer portal mobile shell. The desktop sidebar becomes a keyboard- and
+   touch-accessible, horizontally scrollable bottom rail instead of squeezing
+   the content beside a fixed 240px column. */
+@media (max-width: 767px) {
+  .portal-topbar {
+    height: 56px !important;
+    max-width: 100vw;
+    gap: 8px !important;
+    padding: 0 10px !important;
+  }
+
+  .portal-topbar-vendor {
+    flex: 0 0 auto;
+    min-width: 0;
+  }
+
+  .portal-topbar-vendor-copy,
+  .portal-topbar-separator,
+  .portal-topbar-search,
+  .portal-topbar-spacer,
+  .portal-topbar-secondary,
+  .portal-topbar-user-short,
+  .portal-topbar-user-chevron {
+    display: none !important;
+  }
+
+  .portal-topbar-actions {
+    min-width: 0;
+    margin-inline-start: auto;
+    gap: 2px !important;
+  }
+
+  .portal-topbar-new-rfq {
+    height: 44px !important;
+    max-width: 132px;
+    white-space: nowrap;
+  }
+
+  .portal-icon-button-target,
+  .portal-lang-button,
+  .portal-user-button {
+    width: 44px !important;
+    height: 44px !important;
+    padding-inline: 0 !important;
+    justify-content: center !important;
+  }
+
+  .portal-shell-content {
+    min-width: 0;
+    padding-bottom: 64px;
+  }
+
+  .portal-shell-main {
+    width: 100%;
+    max-width: 100vw;
+  }
+
+  .portal-sidebar {
+    position: fixed;
+    z-index: 35;
+    inset: auto 0 0;
+    width: 100vw !important;
+    height: 64px !important;
+    border-block-start: 1px solid var(--border-1);
+    border-inline-end: 0 !important;
+    box-shadow: var(--shadow-2);
+  }
+
+  .portal-sidebar-switcher,
+  .portal-sidebar-group-title,
+  .portal-sidebar-manager {
+    display: none !important;
+  }
+
+  .portal-sidebar-nav {
+    display: flex;
+    align-items: stretch;
+    overflow-x: auto !important;
+    overflow-y: hidden !important;
+    padding: 4px 6px !important;
+    scrollbar-width: thin;
+    overscroll-behavior-inline: contain;
+  }
+
+  .portal-sidebar-group {
+    display: contents;
+  }
+
+  .portal-sidebar-link {
+    flex: 0 0 72px;
+    height: 54px !important;
+    margin: 0 !important;
+    padding: 5px 4px !important;
+    flex-direction: column;
+    justify-content: center;
+    gap: 3px !important;
+  }
+
+  .portal-sidebar-link-label {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 10px !important;
+    line-height: 1.2;
+    text-align: center;
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "commonjs",
+    "moduleResolution": "node",
+    "esModuleInterop": true,
+    "resolveJsonModule": true,
+    "strict": false,
+    "outDir": "dist-scripts",
+    "rootDir": ".",
+    "typeRoots": ["apps/api/node_modules/@types", "node_modules/@types"],
+    "baseUrl": ".",
+    "paths": {
+      "openai": ["apps/api/node_modules/openai"],
+      "openai/*": ["apps/api/node_modules/openai/*"]
+    }
+  },
+  "include": ["scripts/**/*.ts"]
+}

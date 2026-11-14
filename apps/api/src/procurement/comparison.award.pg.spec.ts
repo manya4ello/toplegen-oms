@@ -1,0 +1,237 @@
+import { randomUUID } from 'node:crypto';
+import { ConflictException } from '@nestjs/common';
+import type { AuthUser } from '../auth/auth.types';
+import { PrismaService } from '../database/prisma.service';
+import { AuditService } from '../users/audit.service';
+import { ProcurementComparisonService } from './comparison.service';
+
+jest.setTimeout(60_000);
+
+const describePostgres =
+  process.env.U14_AWARD_PG_TESTS === 'true' && process.env.DATABASE_URL
+    ? describe
+    : describe.skip;
+
+describePostgres('supplier award PostgreSQL concurrency contract', () => {
+  const tenantId = `u14-award-pg-${randomUUID()}`;
+  const actor: AuthUser = {
+    id: randomUUID(),
+    tenantId,
+    login: 'u14-award-pg@example.test',
+    displayName: 'U14 Award PG User',
+    roles: ['purchaser'],
+    permissions: ['purchase_order.write'],
+  };
+  const tenantContext = { getTenantId: () => tenantId };
+  let prisma: PrismaService;
+  let audit: AuditService;
+  let service: ProcurementComparisonService;
+
+  beforeAll(async () => {
+    process.env.DATABASE_AUTO_CONNECT = 'true';
+    prisma = new PrismaService(tenantContext as never);
+    await prisma.connectIfConfigured();
+    audit = new AuditService(
+      prisma,
+      tenantContext as never,
+      { get: () => null } as never,
+    );
+    service = new ProcurementComparisonService(
+      prisma,
+      tenantContext as never,
+      audit,
+      {} as never,
+    );
+  });
+
+  afterAll(async () => {
+    await prisma.procDemandAward.deleteMany({ where: { tenantId } });
+    await prisma.procDemandAwardOperation.deleteMany({ where: { tenantId } });
+    await prisma.authAuditEvent.deleteMany({ where: { tenantId } });
+    const groups = await prisma.procDemandGroup.findMany({
+      where: { tenantId },
+      select: { id: true },
+    });
+    const groupIds = groups.map((group) => group.id);
+    await prisma.procSupplierOfferLine.deleteMany({
+      where: { demandItem: { demandGroupId: { in: groupIds } } },
+    });
+    await prisma.procSupplierOffer.deleteMany({ where: { tenantId } });
+    await prisma.procDemandGroupItem.deleteMany({
+      where: { demandGroupId: { in: groupIds } },
+    });
+    await prisma.procDemandGroup.deleteMany({ where: { tenantId } });
+    await prisma.$disconnect();
+  });
+
+  async function fixture(needQty: number) {
+    const groupId = randomUUID();
+    const itemId = randomUUID();
+    const offerId = randomUUID();
+    const offerLineId = randomUUID();
+    await prisma.procDemandGroup.create({
+      data: {
+        id: groupId,
+        tenantId,
+        label: `PG award ${groupId}`,
+        status: 'open',
+        baseCurrency: 'USD',
+        items: {
+          create: {
+            id: itemId,
+            description: 'Disposable PG award item',
+            needQty,
+            awardedQty: 0,
+            uom: 'pcs',
+          },
+        },
+      },
+    });
+    await prisma.procSupplierOffer.create({
+      data: {
+        id: offerId,
+        tenantId,
+        offerNo: `PG-${offerId}`,
+        inquiryId: randomUUID(),
+        supplierCompanyName: 'Disposable Supplier',
+        status: 'reviewed',
+        totalAmount: 'USD 100.00',
+        currencyCode: 'USD',
+        leadTimeDays: 5,
+        validUntil: new Date('2030-01-01T00:00:00.000Z'),
+        linkedOrderNo: '',
+        offerLines: {
+          create: {
+            id: offerLineId,
+            demandItemId: itemId,
+            description: 'Disposable PG award line',
+            unitPrice: 10,
+            currency: 'USD',
+            moq: 1,
+            multiples: 1,
+            validUntil: new Date('2030-01-01T00:00:00.000Z'),
+          },
+        },
+      },
+    });
+    return { groupId, itemId, offerLineId };
+  }
+
+  it('serializes same-key calls, replays after service restart, and rejects key reuse', async () => {
+    const row = await fixture(10);
+    const command = { awards: [{ offerLineId: row.offerLineId, qty: 10 }] };
+
+    const concurrent = await Promise.all([
+      service.award(row.groupId, command, actor, 'same-key'),
+      service.award(row.groupId, command, actor, 'same-key'),
+    ]);
+    expect(concurrent[1]).toEqual(concurrent[0]);
+
+    const restarted = new ProcurementComparisonService(
+      prisma,
+      tenantContext as never,
+      new AuditService(
+        prisma,
+        tenantContext as never,
+        { get: () => null } as never,
+      ),
+      {} as never,
+    );
+    await expect(
+      restarted.award(row.groupId, command, actor, 'same-key'),
+    ).resolves.toEqual(concurrent[0]);
+    await expect(
+      restarted.award(
+        row.groupId,
+        { awards: [{ offerLineId: row.offerLineId, qty: 9 }] },
+        actor,
+        'same-key',
+      ),
+    ).rejects.toBeInstanceOf(ConflictException);
+
+    await expect(
+      prisma.procDemandAwardOperation.count({
+        where: { tenantId, demandGroupId: row.groupId },
+      }),
+    ).resolves.toBe(1);
+    await expect(
+      prisma.procDemandAward.count({
+        where: { tenantId, demandGroupId: row.groupId },
+      }),
+    ).resolves.toBe(1);
+    await expect(
+      prisma.authAuditEvent.count({
+        where: {
+          tenantId,
+          entityId: row.groupId,
+          action: 'procurement.demand_group_awarded',
+        },
+      }),
+    ).resolves.toBe(1);
+  });
+
+  it('serializes different keys so concurrent partial awards cannot over-award', async () => {
+    const row = await fixture(10);
+    const command = { awards: [{ offerLineId: row.offerLineId, qty: 6 }] };
+    const results = await Promise.allSettled([
+      service.award(row.groupId, command, actor, 'different-key-a'),
+      service.award(row.groupId, command, actor, 'different-key-b'),
+    ]);
+
+    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+    expect(results.filter((result) => result.status === 'rejected')).toHaveLength(1);
+    await expect(
+      prisma.procDemandGroupItem.findUniqueOrThrow({ where: { id: row.itemId } }),
+    ).resolves.toEqual(expect.objectContaining({ awardedQty: expect.anything() }));
+    const item = await prisma.procDemandGroupItem.findUniqueOrThrow({
+      where: { id: row.itemId },
+    });
+    expect(item.awardedQty.toString()).toBe('6');
+    await expect(
+      prisma.procDemandAward.count({
+        where: { tenantId, demandGroupId: row.groupId },
+      }),
+    ).resolves.toBe(1);
+  });
+
+  it('rolls back operation, award, quantity and audit when durable audit fails', async () => {
+    const row = await fixture(10);
+    const failing = new ProcurementComparisonService(
+      prisma,
+      tenantContext as never,
+      {
+        recordEventDurably: jest.fn().mockRejectedValue(new Error('audit unavailable')),
+        rememberEvent: jest.fn(),
+      } as never,
+      {} as never,
+    );
+
+    await expect(
+      failing.award(
+        row.groupId,
+        { awards: [{ offerLineId: row.offerLineId, qty: 10 }] },
+        actor,
+        'audit-failure',
+      ),
+    ).rejects.toThrow('audit unavailable');
+
+    const [item, operations, awards, auditEvents] = await Promise.all([
+      prisma.procDemandGroupItem.findUniqueOrThrow({ where: { id: row.itemId } }),
+      prisma.procDemandAwardOperation.count({
+        where: { tenantId, demandGroupId: row.groupId },
+      }),
+      prisma.procDemandAward.count({
+        where: { tenantId, demandGroupId: row.groupId },
+      }),
+      prisma.authAuditEvent.count({
+        where: { tenantId, entityId: row.groupId },
+      }),
+    ]);
+    expect(item.awardedQty.toString()).toBe('0');
+    expect({ operations, awards, auditEvents }).toEqual({
+      operations: 0,
+      awards: 0,
+      auditEvents: 0,
+    });
+  });
+});

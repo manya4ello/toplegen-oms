@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Discussions
+    url: https://github.com/manya4ello/toplegen-oms/discussions
+    about: Ideas, open-ended questions and show-and-tell.
+  - name: Report a security problem privately
+    url: https://github.com/manya4ello/toplegen-oms/security/advisories/new
+    about: Please do not open public issues for vulnerabilities.

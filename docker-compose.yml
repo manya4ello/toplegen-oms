@@ -1,0 +1,124 @@
+# Toplegen demo: one command, fictional company, everything on localhost.
+#
+#   docker compose up -d
+#   open http://localhost:3000   (login: demo / demo-password-change-me)
+#
+# This file is for trying Toplegen on your own machine. The secrets below are
+# public demo values: do not expose this stack to the internet as-is. For a real
+# installation see docs/SELF_HOSTING.md.
+name: toplegen-demo
+
+x-demo-env: &demo-env
+  NODE_ENV: production
+  DEPLOYMENT_PROFILE: single_company
+  SINGLE_COMPANY_TENANT_NAME: Northwind Tools Demo
+  SINGLE_COMPANY_TENANT_SLUG: northwind-demo
+  SINGLE_COMPANY_TENANT_COUNTRY: IL
+  SINGLE_COMPANY_TENANT_LOCALE: en
+  SINGLE_COMPANY_TENANT_CURRENCY: USD
+  AUTH_CLIENT_IP_SECRET: 4db891338b4118a71a95934bebf567017db6d939f69f3330bcdcbddbfd75984e
+  APP_URL: http://localhost:3000
+  APP_ENV: demo
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: toplegen
+      POSTGRES_PASSWORD: toplegen-demo
+      POSTGRES_DB: toplegen
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U toplegen -d toplegen"]
+      interval: 3s
+      timeout: 5s
+      retries: 30
+
+  migrate:
+    image: ghcr.io/manya4ello/toplegen-oms-api:${TOPLEGEN_VERSION:-latest}
+    command: ["node", "/app/scripts/deployment/migrate.mjs"]
+    environment:
+      DATABASE_URL: postgresql://toplegen:toplegen-demo@postgres:5432/toplegen
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    image: ghcr.io/manya4ello/toplegen-oms-api:${TOPLEGEN_VERSION:-latest}
+    restart: unless-stopped
+    environment:
+      <<: *demo-env
+      PORT: "3001"
+      DATABASE_URL: postgresql://toplegen:toplegen-demo@postgres:5432/toplegen
+      DATABASE_AUTO_CONNECT: "true"
+      # Fills an empty database with the fictional demo company on first start.
+      DATABASE_BASELINE_SEED: "true"
+      TENANT_GUARD_GLOBAL: "true"
+      AUTH_SESSION_SECRET: demo-session-secret-0123456789abcdef0123456789abcdef
+      INTEGRATION_SECRET: demo-integration-secret-0123456789abcdef0123456789
+      AUTH_BOOTSTRAP_LOGIN: demo
+      AUTH_BOOTSTRAP_PASSWORD: demo-password-change-me
+      AUTH_BOOTSTRAP_NAME: Demo Administrator
+      AUTH_BOOTSTRAP_ROLES: system_admin
+      UPLOADS_DIR: /app/apps/api/uploads
+      DOCS_DIR: /app/docs
+      EMAIL_MESSAGE_ID_DOMAIN: toplegen.local
+      # Mailbox credential custody (demo key; generate your own for real use).
+      EMAIL_CREDENTIAL_CURRENT_KEY_ID: demo-1
+      EMAIL_CREDENTIAL_KEYS_JSON: '{"demo-1":"dG9wbGVnZW4tZGVtby1rZXl0b3BsZWdlbi1kZW1vLWs="}'
+      EMAIL_CREDENTIAL_PREVIOUS_KEY_IDS_JSON: "[]"
+      EMAIL_RESTORE_GENERATION: "1"
+      # AI is optional. Set OPENAI_API_KEY to enable the assistant and help search.
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+    volumes:
+      - uploads:/app/apps/api/uploads
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/health/readiness').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+      start_period: 20s
+
+  web:
+    image: ghcr.io/manya4ello/toplegen-oms-web:${TOPLEGEN_VERSION:-latest}
+    restart: unless-stopped
+    environment:
+      <<: *demo-env
+      HOSTNAME: 0.0.0.0
+      PORT: "3000"
+      API_URL: http://api:3001
+      API_URL_INTERNAL: http://api:3001
+      DOCS_DIR: /app/docs
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/login').then(r=>{if(r.status>=500)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+      start_period: 10s
+
+  # Small reverse proxy in front of the web app (the only published port).
+  ingress:
+    image: caddy:2.8.4-alpine
+    restart: unless-stopped
+    environment:
+      AUTH_CLIENT_IP_SECRET: 4db891338b4118a71a95934bebf567017db6d939f69f3330bcdcbddbfd75984e
+    volumes:
+      - ./deploy/demo/Caddyfile:/etc/caddy/Caddyfile:ro
+    ports:
+      - "${TOPLEGEN_PORT:-3000}:3000"
+    depends_on:
+      web:
+        condition: service_healthy
+
+volumes:
+  postgres-data:
+  uploads:

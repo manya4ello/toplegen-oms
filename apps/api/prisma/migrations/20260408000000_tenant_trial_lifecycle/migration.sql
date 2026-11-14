@@ -1,0 +1,4 @@
+ALTER TABLE "tenants"
+  ADD COLUMN "trialEndsAt" TIMESTAMP(3) NOT NULL DEFAULT NOW() + INTERVAL '30 days',
+  ADD COLUMN "status" TEXT NOT NULL DEFAULT 'trial_active',
+  ADD COLUMN "blockedAt" TIMESTAMP(3);

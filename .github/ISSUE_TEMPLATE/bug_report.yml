@@ -1,0 +1,35 @@
+name: Bug report
+description: Something does not work as described.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, what you saw instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. docker compose up -d
+        2. Open ...
+        3. Click ...
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Image tag or commit (for example v0.1.0).
+  - type: textarea
+    id: env
+    attributes:
+      label: Environment
+      description: OS, Docker version, browser.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Output of `docker compose logs api web --tail=100`, with anything private removed.
+      render: text

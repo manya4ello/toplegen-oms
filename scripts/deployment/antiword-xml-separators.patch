@@ -1,0 +1,51 @@
+# Toplegen XML semantic separators, v2
+# Corresponding source modification: GPL-2.0-or-later (same as antiword).
+# Apply after all ten Debian antiword 0.37-18 patches with --fuzz=0.
+# Changes only XML character output for HARD_RETURN, table PAGE_BREAK/COLUMN_FEED, TAB, and non-row TABLE_SEPARATOR.
+# CFB traversal, vMove2NextLineXML, and all non-XML output modes stay unchanged.
+===================================================================
+--- a/word2text.c
++++ b/word2text.c
+@@ -1090,7 +1090,8 @@
+ 			bWasEndOfParagraph = TRUE;
+ 			break;
+ 		case HARD_RETURN:
+-			if (bIsTableRow) {
++			if (bIsTableRow ||
++			    tOptions.eConversionType == conversion_xml) {
+ 				vStoreCharacter((ULONG)'\n', pOutput);
+ 				break;
+ 			}
+@@ -1104,6 +1105,10 @@
+ 			break;
+ 		case PAGE_BREAK:
+ 		case COLUMN_FEED:
++			if (bIsTableRow &&
++			    tOptions.eConversionType == conversion_xml) {
++				vStoreCharacter((ULONG)'\n', pOutput);
++			}
+ 			pSection = pSectionNext;
+ 			break;
+ 		case TABLE_SEPARATOR:
+@@ -1111,12 +1116,19 @@
+ 				vStoreCharacter(ulChar, pOutput);
+ 				break;
+ 			}
++			if (tOptions.eConversionType == conversion_xml) {
++				vStoreCharacter((ULONG)'\n', pOutput);
++				break;
++			}
+ 			vStoreCharacter((ULONG)' ', pOutput);
+ 			vStoreCharacter((ULONG)TABLE_SEPARATOR_CHAR, pOutput);
+ 			break;
+ 		case TAB:
+-			if (bIsTableRow ||
+-			    tOptions.eConversionType == conversion_xml) {
++			if (tOptions.eConversionType == conversion_xml) {
++				vStoreCharacter(TAB, pOutput);
++				break;
++			}
++			if (bIsTableRow) {
+ 				vStoreCharacter((ULONG)' ', pOutput);
+ 				break;
+ 			}

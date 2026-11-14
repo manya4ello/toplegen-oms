@@ -1,0 +1,88 @@
+'use client';
+
+import { useRouter } from 'next/navigation';
+import { useState } from 'react';
+import type { CompanyListItem, SupplierProductLink } from '@/lib/domain';
+
+export function SupplierLinkUpsertForm({
+  productId,
+  companies,
+  link,
+}: {
+  productId: string;
+  companies: CompanyListItem[];
+  link?: SupplierProductLink;
+}) {
+  const router = useRouter();
+  const [form, setForm] = useState({
+    supplierCompanyId: link?.supplierCompanyId ?? companies[0]?.id ?? '',
+    supplierProductCode: link?.supplierProductCode ?? '',
+    moq: String(link?.moq ?? 1),
+    qtyMultiple: String(link?.qtyMultiple ?? 1),
+    leadTimeDays: String(link?.leadTimeDays ?? 7),
+    preferred: link?.preferred ?? false,
+    lastKnownPrice: link?.lastKnownPrice ?? '',
+  });
+  const [error, setError] = useState<string | null>(null);
+  const [isPending, setIsPending] = useState(false);
+
+  async function handleSubmit() {
+    setIsPending(true);
+    setError(null);
+
+    const response = await fetch(
+      link
+        ? `/api/products/${productId}/supplier-links/${link.supplierCompanyId}`
+        : `/api/products/${productId}/supplier-links`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          supplierCompanyId: form.supplierCompanyId,
+          supplierProductCode: form.supplierProductCode,
+          moq: Number(form.moq),
+          qtyMultiple: Number(form.qtyMultiple),
+          leadTimeDays: Number(form.leadTimeDays),
+          preferred: form.preferred,
+          lastKnownPrice: form.lastKnownPrice,
+        }),
+      },
+    );
+
+    const payload = (await response.json().catch(() => null)) as
+      | { ok?: boolean; message?: string }
+      | null;
+
+    if (!response.ok || !payload?.ok) {
+      setError(payload?.message ?? 'Unable to save supplier link');
+      setIsPending(false);
+      return;
+    }
+
+    router.refresh();
+    setIsPending(false);
+  }
+
+  return (
+    <div className="mt-3 grid gap-2 rounded-lg border border-slate-200 bg-white px-4 py-4">
+      <select value={form.supplierCompanyId} onChange={(event) => setForm((current) => ({ ...current, supplierCompanyId: event.target.value }))} className="rounded-lg border border-slate-300 px-4 py-3 text-base">
+        {companies.map((company) => <option key={company.id} value={company.id}>{company.displayName}</option>)}
+      </select>
+      <input value={form.supplierProductCode} onChange={(event) => setForm((current) => ({ ...current, supplierProductCode: event.target.value }))} placeholder="Supplier code" className="rounded-lg border border-slate-300 px-4 py-3 text-base" />
+      <div className="grid gap-2 md:grid-cols-3">
+        <input value={form.moq} onChange={(event) => setForm((current) => ({ ...current, moq: event.target.value }))} inputMode="numeric" placeholder="MOQ" className="rounded-lg border border-slate-300 px-4 py-3 text-base" />
+        <input value={form.qtyMultiple} onChange={(event) => setForm((current) => ({ ...current, qtyMultiple: event.target.value }))} inputMode="numeric" placeholder="Multiple" className="rounded-lg border border-slate-300 px-4 py-3 text-base" />
+        <input value={form.leadTimeDays} onChange={(event) => setForm((current) => ({ ...current, leadTimeDays: event.target.value }))} inputMode="numeric" placeholder="Lead days" className="rounded-lg border border-slate-300 px-4 py-3 text-base" />
+      </div>
+      <input value={form.lastKnownPrice} onChange={(event) => setForm((current) => ({ ...current, lastKnownPrice: event.target.value }))} placeholder="Last known price, e.g. EUR 128.40" className="rounded-lg border border-slate-300 px-4 py-3 text-base" />
+      <label className="flex items-center gap-2 text-sm text-slate-700">
+        <input type="checkbox" checked={form.preferred} onChange={(event) => setForm((current) => ({ ...current, preferred: event.target.checked }))} />
+        Preferred supplier
+      </label>
+      <button type="button" disabled={isPending} onClick={handleSubmit} className="w-fit rounded-full bg-slate-950 px-4 py-2 text-sm font-medium text-white disabled:opacity-60">
+        {isPending ? 'Saving...' : link ? 'Update supplier link' : 'Add supplier link'}
+      </button>
+      {error ? <p className="text-sm text-red-600">{error}</p> : null}
+    </div>
+  );
+}

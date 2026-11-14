@@ -1,0 +1,135 @@
+{
+  "poi": {
+    "repository": "apache/poi",
+    "sha": "b9de5f42fd8a7134cc221da68a62261e1087d056",
+    "license": "Apache-2.0"
+  },
+  "files": [
+    {
+      "name": "legacy.doc",
+      "bytes": 19456,
+      "sha256": "4876e828e62d490fa188c7c4e47013e2e0dfdf02f5903dfd374bc0d2b2049ca1",
+      "provenance": "https://raw.githubusercontent.com/apache/poi/b9de5f42fd8a7134cc221da68a62261e1087d056/test-data/document/simple.doc"
+    },
+    {
+      "name": "legacy.xls",
+      "bytes": 13824,
+      "sha256": "2b5ec8298bacffdca61c50f6f7607da0a4e63cf76fa011c62f203e6a66bc072a",
+      "provenance": "https://raw.githubusercontent.com/apache/poi/b9de5f42fd8a7134cc221da68a62261e1087d056/test-data/spreadsheet/Simple.xls"
+    },
+    {
+      "name": "legacy.ppt",
+      "bytes": 15360,
+      "sha256": "e8fd4c38ad72ce3735acbca0b60dd5870fb60f819c169e3947d166f4f1bcc79d",
+      "provenance": "https://raw.githubusercontent.com/apache/poi/b9de5f42fd8a7134cc221da68a62261e1087d056/test-data/slideshow/basic_test_ppt_file.ppt"
+    },
+    {
+      "name": "encrypted.xlsx",
+      "bytes": 12800,
+      "sha256": "e58713895915de62efead6d99018245cc5490cddd2493c84508b4a67fb001581",
+      "provenance": "https://raw.githubusercontent.com/apache/poi/b9de5f42fd8a7134cc221da68a62261e1087d056/test-data/spreadsheet/protected_passtika.xlsx"
+    },
+    {
+      "name": "POI-LICENSE.txt",
+      "bytes": 14416,
+      "sha256": "6e7c918e5a49f677c1b85a9eb2d035cd85c217fc42af6b4a336964a434001a9c",
+      "provenance": "https://raw.githubusercontent.com/apache/poi/b9de5f42fd8a7134cc221da68a62261e1087d056/legal/LICENSE"
+    },
+    {
+      "name": "POI-NOTICE.txt",
+      "bytes": 1571,
+      "sha256": "a89ff8b670bcacd3e98ebee64979e0569181c7942e9ad795f4222b25e5637a61",
+      "provenance": "https://raw.githubusercontent.com/apache/poi/b9de5f42fd8a7134cc221da68a62261e1087d056/legal/NOTICE"
+    },
+    {
+      "name": "sample.docx",
+      "bytes": 36610,
+      "sha256": "a7a2e1e39aa4aa8374a08a68046f2bf1a4f17180a5c7b48b0c2ffe68ab71034e",
+      "provenance": "Locally generated with bundled python-docx/openpyxl/python-pptx"
+    },
+    {
+      "name": "sample.xlsx",
+      "bytes": 4863,
+      "sha256": "15576d6d0bae4c0198f57f00f25b5c0abae7371d303d80803ca45331889b4baa",
+      "provenance": "Locally generated with bundled python-docx/openpyxl/python-pptx"
+    },
+    {
+      "name": "sample.pptx",
+      "bytes": 28218,
+      "sha256": "40cbce0a00e48dd0ccf923df18bea100b4ba2eb86c1f559c57baceeb2b49d278",
+      "provenance": "Locally generated with bundled python-docx/openpyxl/python-pptx"
+    },
+    {
+      "name": "stored-order.docx",
+      "bytes": 828242,
+      "sha256": "08877fc7924e8c41c808480e698c590bd83abfa53b311e94bcdd2d5a30b5b8d0",
+      "provenance": "Same generated DOCX parts, reversed ZIP entry order and STORE compression"
+    },
+    {
+      "name": "small.png",
+      "bytes": 109,
+      "sha256": "2468ccd624f868a48dc7b4e0234605e5b5caf25ff8789f69ca57f36b3a3c2a14",
+      "provenance": "Locally generated genuine 32x24 Pillow image"
+    },
+    {
+      "name": "small.jpg",
+      "bytes": 645,
+      "sha256": "d8434cf13af94441ecd91969cca3114a8d6ecc3d149df8bbab1f266c22d6c1a2",
+      "provenance": "Locally generated genuine 32x24 Pillow image"
+    },
+    {
+      "name": "small.gif",
+      "bytes": 86,
+      "sha256": "4249a932061900f41f44b3a43bc26a6f33aebbf1dc586ba761efd5bda4c58c0d",
+      "provenance": "Locally generated genuine 32x24 Pillow image"
+    },
+    {
+      "name": "small.webp",
+      "bytes": 80,
+      "sha256": "b3ed02fea2c0b4db0aa21f23859f947d4a4820129411a26044b00cc60ad65069",
+      "provenance": "Locally generated genuine 32x24 Pillow image"
+    },
+    {
+      "name": "large-compatible.png",
+      "bytes": 202799,
+      "sha256": "c227fd175b3c77be6cf061a967e88d7fa96e6d251f947e14408997f1b4a47172",
+      "provenance": "Locally generated valid 8000x8000 RGB PNG, streamed rows; exercises existing Sharp pixel budget"
+    },
+    {
+      "name": "sample.pdf",
+      "bytes": 420,
+      "sha256": "c809a87c7e84997c777b299eb78f9ff2bc5b2c04493990f6ad384ee4c4ea292d",
+      "provenance": "Locally generated complete one-page PDF1.7 with xref/trailer"
+    },
+    {
+      "name": "bom-utf16.txt",
+      "bytes": 56,
+      "sha256": "7ebe6517058d1be0cf27f1e9bcade048542b6b7b4a54621bcb569ec0bb4dec41",
+      "provenance": "Locally generated compatibility fixture; no UTF8-only restriction"
+    },
+    {
+      "name": "legacy-cp1251.txt",
+      "bytes": 27,
+      "sha256": "bec7b6fd87bfc5215c217f9477ca89217426033166d04091ae8f0f1352b8a6da",
+      "provenance": "Locally generated compatibility fixture; no UTF8-only restriction"
+    },
+    {
+      "name": "bom-utf8.csv",
+      "bytes": 40,
+      "sha256": "94207bb7f236abcdc7b8e9e586357ea52cb3022a9bf8cd0d19938465d9310ad1",
+      "provenance": "Locally generated compatibility fixture; no UTF8-only restriction"
+    },
+    {
+      "name": "sample.md",
+      "bytes": 34,
+      "sha256": "809198b1edb1a32d7ca4683ec1e037464c95d55a7dc72724340ede4aea5380df",
+      "provenance": "Locally generated compatibility fixture; no UTF8-only restriction"
+    },
+    {
+      "name": "sample.svg",
+      "bytes": 114,
+      "sha256": "6d9aaae7de8e565f969cfa00e2daca25a914221ac3e07c6cc46613e0706586e4",
+      "provenance": "Locally generated compatibility fixture; no UTF8-only restriction"
+    }
+  ]
+}

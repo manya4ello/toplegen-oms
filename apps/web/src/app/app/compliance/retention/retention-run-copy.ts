@@ -1,0 +1,14 @@
+export const runCopy = {
+  en: { hostManual: 'Host cleanup reviewed separately; API/web only in managed mode, API/web/ingress in self-hosted mode. Other and historical logs are excluded. No automatic host cleanup.', resume: 'Continue this report', confirm: 'I reviewed this exact candidate report and approve enabling the policy.', activate: 'Enable the approved policy', blocked: 'Blocked', failed: 'Interrupted; resume this report', host: 'Host diagnostics: installation and a separately reviewed candidate list are required.', journal: 'The erasure journal is not ready. Complete enrollment, export and recovery checks.', reasons: 'Outstanding prerequisites', review: 'For manual review', cleaned: 'Cleaned', scanned: 'Examined', counts: 'Counts are partial until scanning finishes.' },
+  ru: { hostManual: 'Очистка сервера рассмотрена отдельно: в managed только API/web, в self-hosted также ingress. Другие и исторические логи исключены. Автоочистки сервера нет.', resume: 'Продолжить этот отчёт', confirm: 'Я проверил именно этот отчёт о кандидатах и разрешаю включить политику.', activate: 'Включить утверждённую политику', blocked: 'Заблокировано', failed: 'Прервано; продолжите этот отчёт', host: 'Диагностика сервера: требуется установка и отдельный просмотр списка кандидатов.', journal: 'Журнал удалений не готов. Завершите подключение, экспорт и проверку восстановления.', reasons: 'Невыполненные условия', review: 'На ручное рассмотрение', cleaned: 'Очищено', scanned: 'Просмотрено', counts: 'До завершения обхода показаны частичные количества.' },
+  he: { hostManual: 'ניקוי השרת נבדק בנפרד: במצב מנוהל API/web בלבד, ובאירוח עצמי גם ingress. יומנים אחרים והיסטוריים אינם כלולים. אין ניקוי שרת אוטומטי.', resume: 'המשך דוח זה', confirm: 'בדקתי את דוח המועמדים הזה ואני מאשר להפעיל את המדיניות.', activate: 'הפעלת המדיניות המאושרת', blocked: 'חסום', failed: 'הופסק; יש להמשיך דוח זה', host: 'אבחון השרת: נדרשים התקנה ובדיקה נפרדת של רשימת המועמדים.', journal: 'יומן המחיקות אינו מוכן. יש להשלים רישום, ייצוא ובדיקת שחזור.', reasons: 'דרישות שטרם הושלמו', review: 'לבדיקה ידנית', cleaned: 'נוקה', scanned: 'נבדק', counts: 'הספירות חלקיות עד להשלמת הסריקה.' },
+};
+
+export const runReasons: Record<string, [string, string, string]> = {
+  complete_with_exclusions: ['Scan complete; exclusions recorded', 'Обход завершён, исключения учтены', 'הסריקה הושלמה; החרגות תועדו'],
+  managed_separately: ['Separate managed process', 'Отдельный управляемый процесс', 'תהליך מנוהל נפרד'],
+  native_erasure_invalidation: ['Cleared within confirmed erasure', 'Очищается внутри подтверждённого удаления', 'מנוקה במסגרת מחיקה מאושרת'],
+  preserved_by_policy: ['Preserved by policy', 'Сохраняется по правилам', 'נשמר לפי המדיניות'],
+  blocked: ['Blocked', 'Заблокировано', 'חסום'],
+  source_or_run_failed: ['A source or run failed; resume this report', 'Ошибка источника или обхода; продолжите этот отчёт', 'מקור או סריקה נכשלו; יש להמשיך דוח זה'],
+};

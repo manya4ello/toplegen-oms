@@ -1,0 +1,24 @@
+# Demo ingress: plain HTTP on localhost. It vouches for the client address so
+# the login and password-reset routes accept the request, exactly like the
+# production ingress does (see docs/SELF_HOSTING.md for TLS and real domains).
+{
+    auto_https off
+    admin off
+}
+
+:3000 {
+    request_header -X-Auth-Client-IP
+    request_header -X-Auth-Client-Proof
+
+    # The demo opens in English. The language switch in the app still works:
+    # it overwrites this cookie.
+    @nolocale not header_regexp Cookie (^|;\s*)locale=
+    request_header @nolocale +Cookie "locale=en"
+    header @nolocale +Set-Cookie "locale=en; Path=/; Max-Age=31536000; SameSite=Lax"
+
+    encode zstd gzip
+    reverse_proxy web:3000 {
+        header_up X-Auth-Client-IP {http.request.remote.host}
+        header_up X-Auth-Client-Proof {$AUTH_CLIENT_IP_SECRET}
+    }
+}

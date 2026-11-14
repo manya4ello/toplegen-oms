@@ -1,0 +1,18 @@
+
+### Transaction participant tools (FEAT-131)
+
+Tenant tools add `confirm_rfq_participants`, `confirm_quotation_participants`, `get_quotation_conversion_preview`, and `confirm_quotation_conversion`. Explicit mutations require `confirmed: true`, exact native version/revision proof, six canonical company UUIDs where applicable, and a caller-supplied stable `idempotencyKey`. Read current state after an uncertain response; explicitly replay only the identical request/key. No automatic POST/PATCH retries or guessed historical roles. The conversion preview exposes accepted customer totals and roles, never cost prices. Tenant tools are not registered for portal credentials.
+
+Portal accept/decline/discuss now require `revision: { revisionId, revisionNo, revisionSnapshotHash }` from `portal_get_quotation` and an explicit stable key. They cannot apply to a different revision that appeared after the read. Existing financial, recipient and permission rules remain server-owned.
+
+### Verified portal PDF publication (FEAT-106 U3; independently accepted locally)
+
+Tenant-only `document_artifact_sources`, `document_artifact_candidates`, `document_artifact_get`, `document_artifact_prepare`, `document_artifact_confirm`, and `document_artifact_unpublish` share the native publication service. Prepare does not publish. Confirm/unpublish require explicit consent and the exact current version/operation contract; preserve the complete request before sending and use GET after an unknown acknowledgement. There is no automatic mutation retry. Current source/attachment ownership and native employee permissions apply; portal tools cannot publish. PDF provenance is operator-reviewed, not provider-attested. Independent U3 review accepted the native HTTP/SDK behavior and recovery contract. Wave release remains pending.
+
+### Reviewed email actions (FEAT-066 U8; independently accepted locally, release pending)
+
+Tenant clients use `inbox_extraction_action_prepare`, `inbox_extraction_action_get`, and `inbox_extraction_action_confirm`. Portal clients do not receive these tools. They cover product/company creation, RFQ/quotation/sales-order creation or append, and supplier purchase-price updates through the same native service as Inbox UI.
+
+Read the current saved review and exact target version first. Prepare requires explicit intent (`confirmed: true`) and a caller-owned operation UUID. Inspect the returned effects before separate confirmation with its own stable operation UUID, exact `preparedHash`, and `confirmed: true`. Persist each exact request before sending. The current actor's mailbox, company, action and pricing permissions apply on every request; a later lookup can withhold data after access changes.
+
+After an unknown response, call the read-only get tool using the operation ID. `not_observed` does not prove rollback. No transport retry is automatic; any deliberate retry retains the exact UUID and request. An expired preparation requires a new review/preparation, while a committed receipt remains recoverable under current permissions. These tools do not start extraction, call an AI provider, or enable background processing.

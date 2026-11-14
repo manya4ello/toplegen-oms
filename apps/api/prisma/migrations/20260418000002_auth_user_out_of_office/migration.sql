@@ -1,0 +1,5 @@
+-- AlterTable
+ALTER TABLE "auth_users" ADD COLUMN IF NOT EXISTS "outOfOffice" BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE "auth_users" ADD COLUMN IF NOT EXISTS "outOfOfficeFrom" TIMESTAMP(3);
+ALTER TABLE "auth_users" ADD COLUMN IF NOT EXISTS "outOfOfficeTo" TIMESTAMP(3);
+ALTER TABLE "auth_users" ADD COLUMN IF NOT EXISTS "substituteUserId" UUID;

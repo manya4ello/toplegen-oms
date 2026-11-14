@@ -1,0 +1,36 @@
+.DS_Store
+Thumbs.db
+.env
+.env.*
+!.env.example
+!.env.self-hosted.example
+node_modules/
+.next/
+dist/
+build/
+coverage/
+.turbo/
+.cache/
+tmp/
+temp/
+var/
+*.log
+apps/api/prisma/dev.db
+apps/api/prisma/dev.db-journal
+# RAG knowledge base (large file with float embeddings — rebuild with scripts/build-help-index.ts)
+apps/api/src/help/knowledge-base.json
+
+# Claude agent worktrees (temporary, auto-cleaned)
+.claude/worktrees/
+
+# Scratch / methodology notes
+методология/
+
+# Design handoff & sandboxes (HTML/JSX prototypes, reference only — not part of build)
+Дизайн/
+дизайн/
+
+# Playwright
+test-results/
+playwright-report/
+e2e/.auth-state.json

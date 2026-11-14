@@ -1,0 +1,13 @@
+.sidebar {
+  --portal-readable-accent: #2458d6;
+  --portal-manager-label: var(--text-3);
+}
+
+:global([data-theme='dark']) .sidebar,
+:global([data-theme='dusk']) .sidebar {
+  --portal-readable-accent: var(--accent);
+}
+
+:global([data-theme='dusk']) .sidebar {
+  --portal-manager-label: var(--text-2);
+}

@@ -1,0 +1,14 @@
+{
+  "results": [
+    {"entityType":"suppliers","provider":"icount","recordsTotal":4,"recordsCreated":2,"recordsUpdated":1,"recordsSkipped":1,"durationMs":1250,"receiptPersisted":true},
+    {"entityType":"clients","provider":"icount","recordsTotal":6,"recordsCreated":2,"recordsUpdated":1,"recordsSkipped":1,"recordsFailed":2,"errorNote":"Two source records could not be read","durationMs":2200,"receiptPersisted":true},
+    {"entityType":"products","provider":"icount","recordsTotal":0,"recordsCreated":0,"recordsUpdated":0,"recordsSkipped":0,"errorNote":"Provider unavailable","durationMs":400,"receiptPersisted":true},
+    {"entityType":"documents","provider":"icount","recordsTotal":3,"recordsCreated":1,"recordsUpdated":0,"recordsSkipped":0,"errorNote":"Document write outcome is uncertain","durationMs":900,"receiptPersisted":false,"report":{"version":1,"scope":"imported_document_mirror","nativeLedgerCompared":false,"fromDate":"2026-11-01","throughDate":"2026-11-05","outcome":"incomplete","sourceCount":3,"localCount":null,"missingCount":null,"unexpectedCount":null,"unknownFinancialCount":null,"documentMismatchCount":null,"differences":[],"writeProgress":{"phase":"interrupted","committedCreated":1,"committedUpdated":0,"pending":null,"countsExact":false,"failedDocument":{"docType":"invoice","docNo":"synthetic-3"},"recovery":"retry_full_source_scan"}}}
+  ],
+  "logs": [
+    {"id":"synthetic-done","entityType":"suppliers","provider":"icount","status":"done","recordsTotal":4,"recordsCreated":2,"recordsUpdated":1,"recordsSkipped":1,"startedAt":"2026-11-05T09:10:00.000Z","finishedAt":"2026-11-05T09:10:01.250Z","errorNote":null},
+    {"id":"synthetic-partial","entityType":"clients","provider":"icount","status":"partial","recordsTotal":6,"recordsCreated":2,"recordsUpdated":1,"recordsSkipped":1,"recordsFailed":2,"startedAt":"2026-11-05T10:11:00.000Z","finishedAt":"2026-11-05T10:11:02.200Z","errorNote":"Two source records could not be read"},
+    {"id":"synthetic-failed","entityType":"products","provider":"icount","status":"failed","recordsTotal":0,"recordsCreated":0,"recordsUpdated":0,"recordsSkipped":0,"startedAt":"2026-11-05T11:12:00.000Z","finishedAt":"2026-11-05T11:12:00.400Z","errorNote":"Provider unavailable"},
+    {"id":"synthetic-running","entityType":"documents","provider":"icount","status":"running","recordsTotal":0,"recordsCreated":0,"recordsUpdated":0,"recordsSkipped":0,"startedAt":"2026-11-05T12:13:00.000Z","finishedAt":null,"errorNote":null}
+  ]
+}

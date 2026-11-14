@@ -1,0 +1,31 @@
+.header {
+  display: flex;
+  align-items: flex-end;
+  gap: 16px;
+}
+
+.heading {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.readOnlyHint {
+  max-width: 420px;
+  flex-basis: 38%;
+  font-size: 12px;
+  color: var(--text-3);
+}
+
+@media (max-width: 640px) {
+  .header {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 12px;
+  }
+
+  .readOnlyHint {
+    max-width: none;
+    flex-basis: auto;
+  }
+}

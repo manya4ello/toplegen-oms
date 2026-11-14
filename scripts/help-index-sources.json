@@ -1,0 +1,9 @@
+[
+  { "file": "docs/WORKFLOWS.md", "lang": "en", "weight": 2 },
+  { "file": "docs/EMAIL_CONNECTIONS.ru.md", "lang": "ru", "weight": 2 },
+  { "file": "docs/API_EXTERNAL_AI.ru.md", "lang": "ru", "weight": 2 },
+  { "file": "docs/API_EXTERNAL_AI.en.md", "lang": "en", "weight": 2 },
+  { "file": "docs/MANUAL.ru.md", "lang": "ru", "weight": 1 },
+  { "file": "docs/MANUAL.en.md", "lang": "en", "weight": 1 },
+  { "file": "docs/MANUAL.he.md", "lang": "he", "weight": 1 }
+]

@@ -1,0 +1,8 @@
+*.sh text eol=lf
+.githooks/* text eol=lf
+
+# Compatibility fixtures have manifest hashes and must retain original bytes.
+apps/api/test/fixtures/bug167-upload-compat/* -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+apps/api/test/fixtures/bug167-upload-compat/manifest.json text eol=lf
+apps/api/test/fixtures/bug167-upload-compat/README.md text eol=lf
+apps/api/test/fixtures/bug167-upload-compat/POI-*.txt text eol=lf

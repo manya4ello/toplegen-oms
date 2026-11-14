@@ -1,0 +1,18 @@
+# Secret scanning for every publish (local exporter and the public CI).
+# Extends the gitleaks defaults; the allowlist only covers reviewed test values.
+title = "toplegen"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Reviewed synthetic test values"
+regexTarget = "line"
+regexes = [
+  '''re_test_[a-z0-9]+''',
+  '''Idempotency-Key['"]\s*:\s*['"][A-Za-z0-9-]+['"]''',
+  '''(previewTokenHash|applyOperationKeyHash)\s*:\s*'[0-9a-f]{64}'?''',
+  # Public demo-only secrets in docker-compose.yml (documented as such).
+  '''4db891338b4118a71a95934bebf567017db6d939f69f3330bcdcbddbfd75984e''',
+  '''dG9wbGVnZW4tZGVtby1rZXl0b3BsZWdlbi1kZW1vLWs=''',
+]

@@ -1,0 +1,40 @@
+import { Module } from '@nestjs/common';
+import { AlertsModule } from '../alerts/alerts.module';
+import { AuthModule } from '../auth/auth.module';
+import { BalancesModule } from '../balances/balances.module';
+import { CurrenciesModule } from '../currencies/currencies.module';
+import { IntegrationsModule } from '../integrations/integrations.module';
+import { CaptureModule } from '../capture/capture.module';
+import { InventoryModule } from '../inventory/inventory.module';
+import { LogisticsModule } from '../logistics/logistics.module';
+import { QuotationsModule } from '../quotations/quotations.module';
+import { RfqsModule } from '../rfqs/rfqs.module';
+import { SalesOrdersModule } from '../sales-orders/sales-orders.module';
+import { VatModule } from '../vat/vat.module';
+import { WorkItemsModule } from '../work-items/work-items.module';
+import { ReportsController } from './reports.controller';
+import { ManagementPictureService } from './management-picture.service';
+import { ReportsService } from './reports.service';
+import { ReportsExportService } from './reports-export.service';
+
+@Module({
+  imports: [
+    AuthModule,
+    AlertsModule,
+    BalancesModule,
+    CaptureModule,
+    CurrenciesModule,
+    IntegrationsModule,
+    InventoryModule,
+    LogisticsModule,
+    RfqsModule,
+    QuotationsModule,
+    SalesOrdersModule,
+    VatModule,
+    WorkItemsModule,
+  ],
+  controllers: [ReportsController],
+  providers: [ReportsService, ReportsExportService, ManagementPictureService],
+  exports: [ReportsService],
+})
+export class ReportsModule {}

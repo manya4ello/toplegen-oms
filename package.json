@@ -1,0 +1,28 @@
+{
+  "name": "toplegen",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "version": "0.1.0",
+  "packageManager": "pnpm@10.16.0",
+  "scripts": {
+    "build": "corepack pnpm -r build",
+    "dev": "corepack pnpm --parallel --filter @toplegen/web --filter @toplegen/api dev",
+    "lint": "corepack pnpm -r --if-present lint",
+    "test": "corepack pnpm -r --if-present test",
+    "format": "corepack pnpm -r --if-present format",
+    "typecheck": "corepack pnpm -r --if-present typecheck",
+    "prepush:local": "node scripts/pre-push-local-check.mjs",
+    "prepush:browser": "node scripts/pre-push-local-check.mjs --browser",
+    "test:deployment": "node --test scripts/deployment/*.test.mjs",
+    "hooks:install": "node scripts/install-git-hooks.mjs",
+    "docs:maps": "node scripts/generate-project-maps.mjs",
+    "docs:check": "node scripts/generate-project-maps.mjs --check",
+    "docs:maps:check": "node scripts/generate-project-maps.mjs --check",
+    "design:check": "node scripts/check-impeccable-design.mjs",
+    "docs:help-index": "pnpm --filter @toplegen/api run help:index"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.59.1",
+    "xlsx": "0.18.5"
+  }
+}

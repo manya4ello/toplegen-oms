@@ -1,0 +1,2 @@
+ALTER TABLE "tenants" ADD COLUMN IF NOT EXISTS "slug" TEXT NOT NULL DEFAULT '';
+CREATE UNIQUE INDEX IF NOT EXISTS "Tenant_slug_key" ON "tenants"("slug");

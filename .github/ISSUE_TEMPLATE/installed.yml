@@ -1,0 +1,30 @@
+name: I installed it — here is what I saw
+description: Tried Toplegen? Tell us how it went, good or bad. This is the most useful feedback we can get.
+labels: [field-report]
+body:
+  - type: dropdown
+    id: result
+    attributes:
+      label: Did it start?
+      options:
+        - Yes, the demo opened
+        - Partly (some screens failed)
+        - No
+    validations:
+      required: true
+  - type: input
+    id: time
+    attributes:
+      label: Roughly how long from clone to the first screen?
+  - type: textarea
+    id: who
+    attributes:
+      label: Who are you (optional)
+      description: Kind of business, size, what you use today (spreadsheets, an ERP, ...).
+  - type: textarea
+    id: saw
+    attributes:
+      label: What you saw
+      description: What was useful, what was confusing, what is missing for your business.
+    validations:
+      required: true
