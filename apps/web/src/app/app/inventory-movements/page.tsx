@@ -150,6 +150,7 @@ export default async function InventoryMovementsPage({
 
           <div className="min-w-0">
             <InventoryMovementsTable
+              locale={locale}
               rows={workspace.movements}
               searchValue={q}
               empty={<span className="text-sm">{p.ledgerMovements}</span>}

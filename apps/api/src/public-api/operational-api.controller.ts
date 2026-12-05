@@ -63,6 +63,7 @@ import { SalesOrderStatusService } from './sales-order-status.service';
 
 type PublicTaskUpdateRequest = Pick<
   UpdateTaskRequest,
+  | 'correctiveAction'
   | 'assigneeId'
   | 'status'
   | 'priority'
@@ -615,6 +616,7 @@ export class OperationalApiController {
     this.rejectExecutorFields(raw);
 
     const allowed = new Set([
+      'correctiveAction',
       'assigneeId',
       'status',
       'priority',

@@ -40,11 +40,12 @@ describe('quotation VAT totals (FEAT-141)', () => {
     expect(quotationVatAmount(0.01, 18)).toBe(0);
   });
 
-  // Product finding 1: a true half cent is rounded by binary floating point, so 1.25 × 18% = 0.225
-  // becomes 0.22 and 0.35 × 10% becomes 0.03. Marked failing while the bug stands; when it is fixed
-  // this starts to fail and must become a normal test.
-  it.failing('rounds a true half cent up (finding 1, not fixed)', () => {
-    expect(quotationVatAmount(1.25, 18)).toBe(0.23);
-    expect(quotationVatAmount(0.35, 10)).toBe(0.04);
+  it.each([
+    [1.25, 18, 0.23],
+    [0.35, 10, 0.04],
+    [-1.25, 18, -0.23],
+    [2.50, 0.29 * 100, 0.73], // percentage stored in an older revision
+  ])('rounds VAT on %s at %s%% to %s', (net, ratePct, expected) => {
+    expect(quotationVatAmount(net, ratePct)).toBe(expected);
   });
 });

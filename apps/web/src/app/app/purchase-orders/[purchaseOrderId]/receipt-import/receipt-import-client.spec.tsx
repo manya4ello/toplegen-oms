@@ -66,6 +66,41 @@ describe('receipt import from Excel', () => {
     expect(JSON.parse(String(confirm.init!.body))).toMatchObject({ previewHash: 'hash-1', acknowledgeExcludedRows: true, location: 'Main' });
   });
 
+  it('identifies the quarantine destination for all inspection-required workbook conditions', async () => {
+    global.fetch = jest.fn(async () => jsonResponse(previewBody({
+      mapping: { quantity: 'C', condition: 'D', inspectionRequired: true },
+      rows: ['OK', 'PendingInspection', 'Damaged'].map((condition, index) => ({
+        rowNumber: index + 2, condition, quantity: '1', status: 'matched', messages: [],
+      })),
+      counts: counts({ total: 3, matched: 3 }),
+    }))) as never;
+    mount('en');
+    await chooseFile();
+    await user.click(screen.getByRole('button', { name: 'Check file' }));
+    for (const label of ['Declared OK · quarantine until inspection', 'Condition unspecified · quarantine until inspection', 'Damaged · quarantine']) {
+      expect(await screen.findByText(label)).toBeTruthy();
+    }
+  });
+
+  it('requires a new preview after a policy change and assigns it a new key', async () => {
+    const keys: string[] = [];
+    global.fetch = jest.fn(async (url: string, init?: RequestInit) => {
+      if (!url.endsWith('/preview')) return jsonResponse({ code: 'PO_RECEIPT_INSPECTION_CHANGED' }, 409);
+      keys.push((init?.headers as Record<string, string>)['Idempotency-Key']!);
+      return jsonResponse(previewBody({ counts: counts({ matched: 1 }) }));
+    }) as never;
+    mount();
+    await chooseFile();
+    await user.click(screen.getByRole('button', { name: 'Check file' }));
+    await user.click(await screen.findByRole('button', { name: 'Receive into inventory' }));
+    expect(await screen.findByText('Inspection policy changed. Check the file again.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Receive into inventory' })).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Check file' }));
+    await screen.findByRole('button', { name: 'Receive into inventory' });
+    expect(keys).toHaveLength(2);
+    expect(keys[1]).not.toBe(keys[0]);
+  });
+
   it('applies a clean preview without any acknowledgement, and says none was given', async () => {
     const calls: Array<{ url: string; init?: RequestInit }> = [];
     global.fetch = jest.fn(async (url: string, init?: RequestInit) => {

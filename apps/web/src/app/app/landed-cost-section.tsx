@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useRef } from 'react';
 import { ConfirmDialog } from '@/components/confirm-dialog';
 import type {
   LandedCostSummary,
@@ -39,6 +39,7 @@ export function LandedCostSection({ entityType, entityId, entityNo, token, canMa
 
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(false);
+  const pendingKeys = useRef(new Map<string, string>());
   const [submitting, setSubmitting] = useState(false);
   const [form, setForm] = useState({
     costType: 'freight' as LandedCostType,
@@ -90,26 +91,27 @@ export function LandedCostSection({ entityType, entityId, entityNo, token, canMa
     e.preventDefault();
     setSubmitting(true);
     try {
+      const body = JSON.stringify({
+        linkedEntityType: entityType,
+        linkedEntityId: entityId,
+        linkedEntityNo: entityNo,
+        ...form,
+        notes: form.notes || undefined,
+      });
+      const key = pendingKeys.current.get(body) ?? crypto.randomUUID();
+      pendingKeys.current.set(body, key);
       const res = await fetch('/api/proxy/landed-cost', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
+          'Idempotency-Key': key,
         },
         credentials: 'include',
-        body: JSON.stringify({
-          linkedEntityType: entityType,
-          linkedEntityId: entityId,
-          linkedEntityNo: entityNo,
-          costType: form.costType,
-          description: form.description,
-          amount: form.amount,
-          currencyCode: form.currencyCode,
-          distributionMethod: form.distributionMethod,
-          notes: form.notes || undefined,
-        }),
+        body,
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      pendingKeys.current.delete(body);
       setShowForm(false);
       setForm({
         costType: 'freight',
@@ -323,9 +325,8 @@ export function LandedCostSection({ entityType, entityId, entityNo, token, canMa
             <div>
               <label className="mb-1 block text-xs font-medium text-slate-600">Amount</label>
               <input
-                type="number"
-                step="0.01"
-                min="0"
+                type="text"
+                inputMode="decimal"
                 value={form.amount}
                 onChange={(e) => setForm((f) => ({ ...f, amount: e.target.value }))}
                 placeholder="0.00"

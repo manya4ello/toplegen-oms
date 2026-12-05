@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { TaskCreateModal } from '@/app/app/my-tasks/task-create-modal';
 import { useLocale } from '@/components/providers';
+import { qualityCopy } from '@/lib/quality-action-copy';
+import Link from 'next/link';
 
 // ---------------------------------------------------------------------------
 // Types (mirrors tasks.types.ts on the API side)
@@ -12,6 +14,7 @@ type TaskStatus = 'open' | 'done' | 'canceled' | 'waiting';
 type TaskPriority = 'high' | 'normal' | 'low';
 
 interface TaskItem {
+  correctiveAction?: { phase: string };
   id: string;
   taskNo: string;
   title: string;
@@ -76,7 +79,7 @@ export function TasksSection({
   entityId,
   prefill,
 }: TasksSectionProps) {
-  const { t } = useLocale();
+  const { t, locale } = useLocale();
   const copy = t.pages.myWork;
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -190,6 +193,7 @@ export function TasksSection({
             >
               {/* Complete button */}
               <button
+                disabled={Boolean(task.correctiveAction)}
                 onClick={() => void handleComplete(task.id, task.status)}
                 aria-label={
                   task.status === 'done' ? 'Mark as open' : 'Mark as done'
@@ -208,7 +212,7 @@ export function TasksSection({
                     : 'text-slate-800 dark:text-slate-200'
                 }`}
               >
-                {task.title}
+                <Link className="hover:underline" href={`/app/my-tasks/${encodeURIComponent(task.id)}`}>{task.title}</Link>
               </span>
               {/* Meta */}
               <div className="flex shrink-0 items-center gap-1.5 text-[10px] text-slate-400">
@@ -234,6 +238,11 @@ export function TasksSection({
               {doneTasks.length !== 1 ? 's' : ''}
             </p>
           )}
+          {doneTasks.filter(task => task.correctiveAction).map(task => (
+            <Link key={task.id} className="text-xs text-accent hover:underline" href={`/app/my-tasks/${encodeURIComponent(task.id)}`}>
+              {qualityCopy[locale].title} · {task.title}
+            </Link>
+          ))}
         </div>
       )}
 

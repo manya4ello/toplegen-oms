@@ -6,6 +6,22 @@ import { ToplegenApiError, ToplegenClient } from "./client.js";
 import type { ToplegenAuthMode } from "./config.js";
 import { fail, ok } from "./tool-result.js";
 
+const qualityText = z.string().trim().min(1).max(4000);
+const qualityStart = z.object({
+  action: z.literal("start"),
+  sourceKind: z.enum(["claim", "inventory_movement", "support_ticket", "audit", "software_defect"]),
+  reference: z.string().trim().min(1).max(500), containment: qualityText, customerImpact: qualityText,
+});
+const qualityRevision = z.number().int().positive();
+const qualityDecision = z.discriminatedUnion("action", [
+  qualityStart,
+  z.object({ action: z.literal("not_required"), revision: qualityRevision, rationale: qualityText, sourceReviewed: z.boolean().optional() }),
+  z.object({ action: z.literal("plan"), revision: qualityRevision, cause: qualityText, similarCases: qualityText,
+    measure: qualityText, criterion: qualityText, dueDate: z.string().min(1) }),
+  z.object({ action: z.literal("verify"), revision: qualityRevision, outcome: z.enum(["effective", "ineffective", "insufficient"]),
+    observation: qualityText, nextDueDate: z.string().optional(), sourceReviewed: z.boolean().optional() }),
+]);
+
 export function registerToplegenTools(
   server: McpServer,
   client: ToplegenClient,
@@ -19,6 +35,16 @@ export function registerToplegenTools(
 }
 
 function registerTenantTools(server: McpServer, client: ToplegenClient): void {
+  server.registerTool("trade_analytics", {
+    title: "Analyse sales or purchases",
+    description: "Read grouped trade or its supporting document lines, using historical ILS rates. Buying data requires a permitted human token. Unknown amounts or rates remain explicit.",
+    inputSchema: z.strictObject({
+      side: z.enum(["sales", "purchases"]), from: z.string().date().optional(), to: z.string().date().optional(),
+      basis: z.enum(["commitment", "invoices"]).optional(), by: z.enum(["company","month","product","brand","category","manager","country","currency"]).optional(),
+      productKey:z.string().optional(), compare: z.enum(["period","year"]).optional(), rank: z.literal("others").optional(), view: z.enum(["summary","facts","dashboard","profile"]).optional(), companyId: z.string().uuid().optional(), group: z.string().optional(),
+      q: z.string().optional(), limit: z.number().int().min(1).max(500).optional(), offset: z.number().int().min(0).optional(),
+    }),
+  }, async ({side,...query}) => call(() => client.get(`/api/v1/analytics/trade/${side}`, {query})));
   registerDocumentArtifactTools(server, client);
   registerInventoryTools(server, client);
   registerParticipantTools(server, client);
@@ -529,6 +555,18 @@ function registerTenantTools(server: McpServer, client: ToplegenClient): void {
       call(() => client.get(`/api/v1/tasks/${encodeURIComponent(id)}`)),
   );
 
+  server.registerTool("create_corrective_action_task", {
+    title: "Create a corrective-action task",
+    description: "Record the source, immediate correction and customer impact in an assigned task. Use get_task and update_task for subsequent decisions.",
+    inputSchema: {
+      title: qualityText, assigneeId: z.string().min(1), responsibleRoleCode: z.string().min(1),
+      nextAction: qualityText, correctiveAction: qualityStart, dueDate: z.string().optional(),
+      idempotencyKey: z.string().max(160).optional(),
+    },
+  }, async ({ idempotencyKey, ...input }) => call(() => client.post("/api/v1/tasks", input, {
+    idempotencyKey: idempotencyKey ?? client.makeIdempotencyKey("task-quality-create"),
+  })));
+
   server.registerTool(
     "update_task",
     {
@@ -537,6 +575,7 @@ function registerTenantTools(server: McpServer, client: ToplegenClient): void {
         "Update a known task under the connected human identity. AI executor identity fields are intentionally unavailable.",
       inputSchema: {
         id: z.string().min(1),
+        correctiveAction: qualityDecision.optional(),
         assigneeId: z.string().optional(),
         status: z
           .enum(["open", "in_progress", "waiting", "done", "canceled"])

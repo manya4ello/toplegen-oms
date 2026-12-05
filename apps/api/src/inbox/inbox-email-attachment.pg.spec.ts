@@ -11,7 +11,7 @@ import { ConflictException } from '@nestjs/common';
 import { google, type gmail_v1 } from 'googleapis';
 import { PrismaService } from '../database/prisma.service';
 import { InboundEmailAttachmentStorageService } from '../attachments/inbound-email-attachment-storage.service';
-import { GmailAdapter } from '../email/gmail.adapter';
+import { GmailConnectorAdapter } from '../email/gmail-connector.adapter';
 import type { IncomingEmailData } from '../email/email.types';
 import { CaptureService } from '../capture/capture.service';
 import { TasksService } from '../tasks/tasks.service';
@@ -1032,6 +1032,9 @@ describePostgres('inbound email attachment PostgreSQL contract', () => {
       return {
         id,
         threadId: `provider-thread-${id}`,
+        sizeEstimate: 512,
+        labelIds: ['INBOX'],
+        internalDate: String(Date.parse(receivedAt)),
         payload: {
           mimeType: poison ? 'multipart/mixed' : 'text/plain',
           headers: [
@@ -1046,7 +1049,7 @@ describePostgres('inbound email attachment PostgreSQL contract', () => {
                   {
                     partId: '0',
                     mimeType: 'text/plain',
-                    body: { data: Buffer.from(body).toString('base64url') },
+                    body: { size: Buffer.byteLength(body), data: Buffer.from(body).toString('base64url') },
                   },
                   {
                     partId: '1',
@@ -1059,7 +1062,7 @@ describePostgres('inbound email attachment PostgreSQL contract', () => {
                   },
                 ],
               }
-            : { body: { data: Buffer.from(body).toString('base64url') } }),
+            : { body: { size: Buffer.byteLength(body), data: Buffer.from(body).toString('base64url') } }),
         },
       };
     }
@@ -1082,6 +1085,7 @@ describePostgres('inbound email attachment PostgreSQL contract', () => {
     );
     const gmailClient = {
       users: {
+        getProfile: async () => ({ data: { historyId: '100' } }),
         history: { list: jest.fn() },
         messages: {
           list: messagesList,
@@ -1097,11 +1101,12 @@ describePostgres('inbound email attachment PostgreSQL contract', () => {
     const gmailSpy = jest
       .spyOn(google, 'gmail')
       .mockReturnValue(gmailClient as never);
-    const adapter = new GmailAdapter({
-      clientId: 'client',
-      clientSecret: 'secret',
-      redirectUri: 'http://localhost/callback',
-    });
+    const adapter = new GmailConnectorAdapter();
+    const environment = process.env;
+    process.env = { ...environment, GOOGLE_CLIENT_ID: 'fixture-client',
+      GOOGLE_CLIENT_SECRET: 'fixture-secret', APP_URL: 'https://example.test',
+      EMAIL_CREDENTIAL_CURRENT_KEY_ID: 'fixture',
+      EMAIL_CREDENTIAL_KEYS_JSON: JSON.stringify({ fixture: Buffer.alloc(32, 7).toString('base64') }) };
     const audit = new AuditService(
       prisma,
       tenantContext as never,
@@ -1214,9 +1219,20 @@ describePostgres('inbound email attachment PostgreSQL contract', () => {
       });
     };
 
+    async function captureSnapshot() {
+      const page = await adapter.pullPage({ connectorId, folderKey: 'INBOX', mode: 'history',
+        cursor: null, credential: { token: 'fixture-refresh-token' }, limit: 10 });
+      for (const { message } of page.items) {
+        const chunks: Uint8Array[] = [];
+        for await (const chunk of message.body.read({ maxBytes: 65536 })) chunks.push(chunk);
+        await materialize({ ...message, bodyText: Buffer.concat(chunks).toString('utf8') });
+      }
+      return page.items.length;
+    }
+
     try {
       await expect(
-        adapter.forEachNewMessage(undefined, materialize),
+        captureSnapshot(),
       ).resolves.toBe(2);
       expect(handled.map((item) => item.messageId)).toEqual([
         poisonMessageId,
@@ -1319,7 +1335,7 @@ describePostgres('inbound email attachment PostgreSQL contract', () => {
 
       const originalPoisonThreadId = handled[0]!.threadId;
       await expect(
-        adapter.forEachNewMessage(undefined, materialize),
+        captureSnapshot(),
       ).resolves.toBe(1);
       expect(handled[2]).toEqual({
         messageId: poisonMessageId,
@@ -1353,7 +1369,7 @@ describePostgres('inbound email attachment PostgreSQL contract', () => {
 
       changedPoisonFingerprint = true;
       await expect(
-        adapter.forEachNewMessage(undefined, materialize),
+        captureSnapshot(),
       ).rejects.toBeInstanceOf(ConflictException);
       await expect(
         prisma.captureRecord.count({
@@ -1373,6 +1389,7 @@ describePostgres('inbound email attachment PostgreSQL contract', () => {
       ).resolves.toBe(2);
       expect(attachmentIngest).toHaveBeenCalledTimes(3);
     } finally {
+      process.env = environment;
       gmailSpy.mockRestore();
     }
   });

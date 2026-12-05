@@ -50,6 +50,9 @@ describe('VatService.list defaults', () => {
     expect(rules.find((r) => r.countryCode === 'RU')).toBeUndefined();
   });
 
+  // The wildcard 0% is export, not "unknown VAT": the owner ruled on 04.11.2026 that a
+  // customer is either abroad without VAT or in Israel. A missing country stays
+  // undetermined in quotation-vat.ts and never reaches this rule.
   it('returns only the wildcard zero rule for a country we have no preset for', async () => {
     const prisma = makeFakePrisma('FR');
     const service = new VatService(prisma as never, tenantContext as never);

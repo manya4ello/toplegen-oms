@@ -38,7 +38,7 @@ const mockSalesOrders = {
   getSalesOrderWorkspace: jest.fn().mockResolvedValue(salesOrderWorkspace),
 };
 
-const actor = { id: 'u', login: 'a', displayName: 'A' } as unknown as AuthUser;
+const actor = { id: 'u', login: 'a', displayName: 'A', tenantId } as unknown as AuthUser;
 
 function makeOffer() {
   return {
@@ -92,6 +92,8 @@ describe('offer→PO conversion atomicity (BUG-168)', () => {
 
   it('rolls back without leaving an orphaned PO when the offer-status write fails', async () => {
     const fakeTx = {
+      $executeRaw: jest.fn().mockResolvedValue(1),
+      procSupplierQualificationScope: { findFirst: jest.fn().mockResolvedValue(null) },
       procPurchaseOrder: {
         findUnique: jest.fn().mockResolvedValue(null),
         create: jest.fn().mockResolvedValue(undefined),
@@ -123,6 +125,8 @@ describe('offer→PO conversion atomicity (BUG-168)', () => {
 
   it('rolls back when the offer-status write is a silent no-op (0 rows updated)', async () => {
     const fakeTx = {
+      $executeRaw: jest.fn().mockResolvedValue(1),
+      procSupplierQualificationScope: { findFirst: jest.fn().mockResolvedValue(null) },
       procPurchaseOrder: {
         findUnique: jest.fn().mockResolvedValue(null),
         create: jest.fn().mockResolvedValue(undefined),

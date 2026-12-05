@@ -58,7 +58,16 @@ describe('Extraction actions strict U1 contract', () => {
       ...value, operatorInput: { ...value.operatorInput, notes },
     })).toThrow();
   });
-  it.each(['quotation.create', 'rfq.confirm'])(
+  it('accepts quotation creation with explicit customer selling prices', () => {
+    const draft = create();
+    const value = { ...draft, kind: 'quotation.create', operatorInput: {
+      responsibleUserId: randomUUID(), validUntil: '2026-12-20', currencyCode: 'EUR',
+      sellingPrices: [{ originalItemId: draft.items[0]!.originalItemId, unitPrice: '1.25', reason: 'Reviewed' }],
+      incoterm: 'DAP', paymentTerms: 'Net 30', notes: '', linkedRfqId: null,
+    } };
+    expect(parseExtractionActionPrepare(value)).toMatchObject(value);
+  });
+  it.each(['rfq.confirm'])(
     'does not advertise %s',
     (kind) => {
       expect(() =>

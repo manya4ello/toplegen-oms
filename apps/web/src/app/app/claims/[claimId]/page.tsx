@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import { notFound, redirect } from 'next/navigation';
 import { ApiError, apiFetch } from '@/lib/api';
-import type { ClaimWorkspace } from '@/lib/domain';
+import type { ClaimReceiptOptions, ClaimWorkspace } from '@/lib/domain';
 import { getSessionToken } from '@/lib/session';
 import { getServerLocale } from '@/lib/server-locale';
 import { CLAIM_STATUS_LABEL } from '@/lib/labels';
@@ -9,6 +9,8 @@ import { TasksSection } from '@/components/tasks-section';
 import { DocumentChain, type DocumentChainNode } from '@/components/document-chain';
 import { ClaimItemsGrid } from './claim-items-grid';
 import { ClaimStatusActions } from './claim-status-actions';
+import { ClaimReturnEvidence, ClaimReturnReceipt } from './claim-return-receipt';
+import { warehouseReturnCopy } from '@/lib/warehouse-return-copy';
 import { ComposeEmailButton } from '@/components/compose-email-button';
 
 const STATUS_COLOR: Record<string, string> = {
@@ -71,17 +73,32 @@ export default async function ClaimDetailPage({
   const { claim, items, timeline } = workspace;
   let canWriteClaim = false;
   let canCompose = false;
+  let warehouseActor: string | null = null;
+  let canReadStock = false;
   try {
-    const me = await apiFetch<{ user: { permissions: string[] } }>('/auth/me', {
+    const me = await apiFetch<{ user: { id: string; tenantId: string; permissions: string[] } }>('/auth/me', {
       headers: { Authorization: `Bearer ${token}` },
     });
     canWriteClaim = me.user.permissions.includes('claim.write') || me.user.permissions.includes('*');
+    canReadStock = me.user.permissions.includes('inventory.read');
+    if (claim.claimType === 'from_customer' && me.user.tenantId && me.user.id &&
+      ['claim.write', 'inventory.write'].every(permission => me.user.permissions.includes(permission))) {
+      warehouseActor = me.user.tenantId + ':' + me.user.id;
+    }
     canCompose = ['inbox.write', 'communication.send'].every(permission => me.user.permissions.includes(permission));
   } catch {
     // If permission lookup fails, keep the detail readable and actions hidden.
   }
 
   const statusStyle = STATUS_COLOR[claim.status] ?? 'bg-slate-100 text-slate-600 border-slate-200';
+  let historyUnverified = false;
+  const receiptOptions = warehouseActor ? await apiFetch<ClaimReceiptOptions>(
+    `/claims/${encodeURIComponent(claim.id)}/receipt-options`,
+    { headers: { Authorization: `Bearer ${token}` } },
+  ).catch((error: unknown) => {
+    historyUnverified = error instanceof ApiError && error.payload.code === 'CLAIM_RETURN_HISTORY_UNVERIFIED';
+    return null;
+  }) : null;
 
   // FEAT-074 — DocumentChain. Claim trails Order/Shipment with a reversal arrow
   // since it represents a corrective action (return, refund, replacement).
@@ -155,6 +172,8 @@ export default async function ClaimDetailPage({
 
         {canCompose ? <ComposeEmailButton entityType="claim" entityId={claim.id} entityRef={claim.claimNo} /> : null}
         <ClaimStatusActions key={claim.updatedAt} claim={claim} locale={locale} canWrite={canWriteClaim} />
+        {warehouseActor && <ClaimReturnReceipt key={warehouseActor + claim.id} workspace={workspace} options={receiptOptions}
+          actorScope={warehouseActor} locale={locale} canReadStock={canReadStock} historyUnverified={historyUnverified} />}
 
         <div className="grid gap-6 lg:grid-cols-[1fr_360px]">
           <div className="grid gap-6">
@@ -313,6 +332,11 @@ export default async function ClaimDetailPage({
               {timeline.map((event, idx) => (
                 <div key={idx} className="grid gap-1 border-l-2 border-slate-200 ps-4">
                   <p className="text-sm font-medium text-slate-800">{event.label}</p>
+                  {event.inventoryReturn
+                    ? <ClaimReturnEvidence receipt={event.inventoryReturn} items={items} locale={locale} canReadStock={canReadStock} />
+                    : /claim (accepted|rejected)/i.test(event.label) && (
+                      <p className="text-sm text-text-2">{warehouseReturnCopy[locale].receiptUnknown}</p>
+                    )}
                   <p className="text-xs text-slate-500">
                     {new Date(event.at).toLocaleDateString('en-GB')}{' '}
                     {new Date(event.at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}

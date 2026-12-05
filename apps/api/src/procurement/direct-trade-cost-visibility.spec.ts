@@ -1,4 +1,5 @@
-import { INTERCEPTORS_METADATA, METHOD_METADATA, PATH_METADATA } from '@nestjs/common/constants';
+import { INTERCEPTORS_METADATA } from '@nestjs/common/constants';
+import { registeredRoutes } from '../../test/helpers/registered-routes';
 import type { AuthUser } from '../auth/auth.types';
 import { REQUIRED_PERMISSIONS_KEY } from '../auth/permissions.decorator';
 import { OperationalApiController } from '../public-api/operational-api.controller';
@@ -45,20 +46,35 @@ describe('direct trade purchase amounts', () => {
     expect(seen).toEqual(record());
   });
 
+  // Real registered routes (AppModule graph + Nest decorator metadata), not a text scan of
+  // one controller's prefix: a route counts as direct-trade when its full path or its handler
+  // name says so, whichever controller or constant it came from.
+  const directTradeRoutes = () =>
+    registeredRoutes().filter(
+      (route) => /direct-?trade/i.test(route.path) || /direct-?trade/i.test(route.handlerName),
+    );
+
   it.each([
     ['internal', ProcurementController],
     ['external', OperationalApiController],
   ] as const)('are guarded on every %s direct-trade route', (_name, controller) => {
-    const routes = Object.getOwnPropertyNames(controller.prototype)
-      .map((name) => controller.prototype[name as keyof typeof controller.prototype] as unknown)
-      .filter((handler): handler is object =>
-        typeof handler === 'function' &&
-        Reflect.getMetadata(METHOD_METADATA, handler) !== undefined &&
-        String(Reflect.getMetadata(PATH_METADATA, handler)).startsWith('direct-trade-records'));
+    const routes = directTradeRoutes().filter((route) => route.controller === controller);
 
     expect(routes.length).toBeGreaterThan(0);
-    for (const handler of routes) {
-      expect(Reflect.getMetadata(INTERCEPTORS_METADATA, handler)).toContain(DirectTradeCostVisibilityInterceptor);
+    for (const route of routes) {
+      expect([route.file, route.handlerName, route.path, Reflect.getMetadata(INTERCEPTORS_METADATA, route.handler)])
+        .toEqual([route.file, route.handlerName, route.path, expect.arrayContaining([DirectTradeCostVisibilityInterceptor])]);
+    }
+  });
+
+  it('are guarded on direct-trade routes of every other controller too', () => {
+    const others = directTradeRoutes().filter(
+      (route) => route.controller !== ProcurementController && route.controller !== OperationalApiController,
+    );
+
+    for (const route of others) {
+      expect([route.file, route.handlerName, route.path, Reflect.getMetadata(INTERCEPTORS_METADATA, route.handler)])
+        .toEqual([route.file, route.handlerName, route.path, expect.arrayContaining([DirectTradeCostVisibilityInterceptor])]);
     }
   });
 

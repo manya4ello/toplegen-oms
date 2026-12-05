@@ -106,6 +106,7 @@ describe('direct customer order form', () => {
     await user.click(submit());
 
     expect((await screen.findByRole('alert')).textContent).toContain('SO-2026-0001');
+    expect(screen.getByText(copy.duplicate.sourceFileNotice.replace('{file}', 'customer-po.pdf'))).toBeTruthy();
     expect(screen.getByRole('link', { name: openOrderLink }).getAttribute('href')).toBe('/app/sales-orders/order-1');
     expect(uploads).toBe(0);
     expect(push).not.toHaveBeenCalled();

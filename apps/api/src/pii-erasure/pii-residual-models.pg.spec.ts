@@ -1,3 +1,4 @@
+import { PricingService } from '../pricing/pricing.service';
 import { createHash, randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service';
@@ -37,7 +38,8 @@ suite('residual erasure of current text: native writers on guarded PostgreSQL', 
     auth = new AuthService(db, audit, {} as never, context, {} as never, {} as never);
     actor = auth.identityActorFromRecord(operator);
     const rfqs = { withRfqWriteLock: (_id: string, fn: () => Promise<unknown>) => fn(), reloadFromDb: async () => undefined };
-    quotations = new QuotationsService(rfqs as never, db, {} as never, audit, {} as never, {} as never, context, {} as never, {} as never, {} as never);
+    const pricing = new PricingService(db, audit, { get: () => '10' } as never, context);
+    quotations = new QuotationsService(rfqs as never, db, {} as never, audit, pricing, {} as never, context, {} as never, {} as never, {} as never);
     tasks = new TasksService(db, context, audit, {} as never);
     support = new SupportService(db, context); views = new SavedViewsService(db, context);
     service = new PiiResidualErasureService(db, context, requests, audit, new EmailConnectorAccessService(db), rfqs as never,

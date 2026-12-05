@@ -1,9 +1,9 @@
-import type { ClaimDetail, ClaimItemRecord } from './claims.types';
+import type { ClaimDetail, ClaimItemRecord, ClaimTimelineEntry } from './claims.types';
 
 export interface ClaimRecord {
   claim: ClaimDetail;
   items: ClaimItemRecord[];
-  timeline: Array<{ at: string; label: string; actor: string }>;
+  timeline: ClaimTimelineEntry[];
 }
 
 // Note: clientCompanyId and productId use placeholder UUIDs.

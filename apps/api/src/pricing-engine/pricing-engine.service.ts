@@ -113,25 +113,29 @@ export class PricingEngineService {
     // Step 5: Margin floor check
     const marginFloorPct = await this.resolveMarginFloor(tenantId, input.supplierCompanyId);
     let floorBreached = false;
-    const marginPct = input.cost != null && input.cost > 0
+    const finalPrice = Math.round(runningPrice * 100) / 100;
+    const zeroPriceWithCost = finalPrice === 0 && input.cost != null && input.cost > 0;
+    const marginPct = !zeroPriceWithCost && input.cost != null && input.cost > 0
       ? ((runningPrice - input.cost) / runningPrice) * 100
       : null;
 
-    if (marginFloorPct != null && marginPct != null && marginPct < marginFloorPct) {
+    if (marginFloorPct != null && (zeroPriceWithCost || (marginPct != null && marginPct < marginFloorPct))) {
       floorBreached = true;
       steps.push({
         label: `Margin floor: ${marginFloorPct}%`,
         type: 'floor_check',
         value: 0,
         runningTotal: runningPrice,
-        detail: `Actual margin ${marginPct.toFixed(1)}% is below floor ${marginFloorPct}%. Requires approval.`,
+        detail: marginPct === null
+          ? 'Zero selling price with a positive cost. Margin cannot be calculated. Requires approval.'
+          : `Actual margin ${marginPct.toFixed(1)}% is below floor ${marginFloorPct}%. Requires approval.`,
       });
     }
 
     const result: PriceCalculationResult = {
       msrp: input.msrp,
       cost: input.cost ?? null,
-      finalPrice: Math.round(runningPrice * 100) / 100,
+      finalPrice,
       marginPct: marginPct != null ? Math.round(marginPct * 10) / 10 : null,
       marginFloorPct: marginFloorPct ?? null,
       floorBreached,

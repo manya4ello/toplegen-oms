@@ -690,6 +690,22 @@ describe('DocumentGenerationService', () => {
       expect(mockVat.getDefaultForCountry).not.toHaveBeenCalled();
     });
 
+    it('uses the same half-cent VAT in the quotation HTML and PDF totals', async () => {
+      const workspace = makeQuotationWorkspace();
+      workspace.currentRevision.subtotal = 'USD 1.25';
+      workspace.currentRevision.totalAmount = 'USD 1.25';
+      Object.assign(workspace.currentRevision, { vat: {
+        basis: 'domestic', ratePct: 18, label: 'VAT 18%', ruleId: 'saved-vat-rule',
+      } });
+      mockQuotationsService.getQuotationWorkspace.mockResolvedValue(workspace);
+      const document = await service.generateDocument('quotation', 'qt-vat', makeDocReq({ language: 'en' }), makeActor());
+      expect(document.htmlContent).toContain('<span>USD 0.23</span>');
+      expect(document.htmlContent).toContain('<span>USD 1.48</span>');
+      expect(mockPdfRenderer.render.mock.calls[0][1]).toMatchObject({
+        details: [expect.objectContaining({ value: 'USD 0.23' })], totalAmount: 'USD 1.48',
+      });
+    });
+
     it('FEAT-141 PDF names export even when the pinned label is blank', async () => {
       const workspace = makeQuotationWorkspace();
       workspace.currentRevision.subtotal = 'USD 995.00';

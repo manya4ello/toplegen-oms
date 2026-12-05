@@ -9,6 +9,7 @@ import { PurchaseOrderReceiptImportService } from '../procurement/purchase-order
 import { InventoryService } from '../inventory/inventory.service';
 import { purchaseOrderInboundLockKey } from '../procurement/purchase-order-inbound-lock';
 import { LogisticsMovementService } from './logistics-movement.service';
+import { DeliveryQualityService } from './delivery-quality.service';
 
 jest.setTimeout(90_000);
 
@@ -470,6 +471,9 @@ describePostgres('logistics movement PostgreSQL contract', () => {
 
   afterAll(async () => {
     if (connected) {
+      await prisma.shipmentDeliveryProof.deleteMany({ where: { tenantId } });
+      await prisma.shipmentQualityRelease.deleteMany({ where: { tenantId } });
+      await prisma.salesDeliveryCommitment.deleteMany({ where: { tenantId } });
       await prisma.logInventoryMovement.deleteMany({ where: { tenantId } });
       await prisma.logShipmentDiscrepancy.deleteMany({ where: { tenantId } });
       await prisma.logShipmentEvent.deleteMany({ where: { tenantId } });
@@ -731,6 +735,18 @@ describePostgres('logistics movement PostgreSQL contract', () => {
       `u17-outbound-${randomUUID()}`,
     );
     const outboundLineId = outbound.loads[0]!.id;
+    const quality = new DeliveryQualityService(prisma, tenantContext as never);
+    const { factsHash } = await quality.order(salesOrderId, actor);
+    await quality.commit(salesOrderId, {
+      operationId: randomUUID(), expectedRevision: 0, expectedFactsHash: factsHash,
+      agreedOn: '2025-01-01', source: 'Customer PO line 1',
+      criteria: [{ lineId: salesOrderLineId, criteria: 'Confirm engraving' }],
+    }, actor);
+    const inspection = {
+      loadId: outboundLineId, expectedRevision: 1, quantity: 7, finding: 'Mark verified', evidence: 'Inspection card 17',
+      expectedLoadHash: (await quality.shipment(outbound.shipment.id, actor)).loads[0]!.loadFactsHash,
+    };
+    const oldPermit = await quality.release(outbound.shipment.id, { ...inspection, operationId: randomUUID() }, actor);
 
     const held = await service.holdLine(
       outbound.shipment.id,
@@ -760,6 +776,16 @@ describePostgres('logistics movement PostgreSQL contract', () => {
       actor,
       `u17-release-${randomUUID()}`,
     );
+    await expect(quality.release(outbound.shipment.id, { ...inspection, operationId: randomUUID() }, actor))
+      .rejects.toThrow('Reinspect');
+    await expect(service.registerDispatch(outbound.shipment.id, {
+      loadId: outboundLineId, quantity: 7, location: 'Warehouse', expectedRevision: released.shipment.revision,
+    }, actor, randomUUID())).rejects.toBeInstanceOf(ConflictException);
+    expect((await prisma.shipmentQualityRelease.findUniqueOrThrow({ where: { id: oldPermit.id } })).consumed.toFixed()).toBe('0');
+    await quality.release(outbound.shipment.id, {
+      ...inspection, operationId: randomUUID(),
+      expectedLoadHash: (await quality.shipment(outbound.shipment.id, actor)).loads[0]!.loadFactsHash,
+    }, actor);
     const customerDispatch = await service.registerDispatch(
       outbound.shipment.id,
       {
@@ -784,6 +810,15 @@ describePostgres('logistics movement PostgreSQL contract', () => {
     );
     expect(partialDelivery.shipment.status).toBe('partially_delivered_to_customer');
     expect(partialDelivery.loads[0]).toMatchObject({ deliveredQty: 3, remainingQty: 4 });
+    const pod = {
+      operationId: randomUUID(), eventId: (await quality.shipment(outbound.shipment.id, actor)).events[0]!.id,
+      quantity: 2, receivedOn: '2025-01-02', receiver: 'Dock clerk', source: 'Signed POD 31 line 1',
+    };
+    const proof = await quality.prove(outbound.shipment.id, pod, actor);
+    await expect(quality.prove(outbound.shipment.id, pod, actor)).resolves.toEqual(proof);
+    await expect(quality.prove(outbound.shipment.id, {...pod, operationId:randomUUID()}, actor)).rejects.toThrow('already recorded');
+    await expect(quality.prove(outbound.shipment.id, {...pod, operationId:randomUUID(),source:'Signed POD 32 line 1'}, actor))
+      .rejects.toThrow('exceeds');
 
     const [purchaseOrder, salesOrder, allocationRow, movements] = await Promise.all([
       prisma.procPurchaseOrder.findUniqueOrThrow({ where: { id: purchaseOrderId }, include: { lines: true } }),
@@ -835,6 +870,9 @@ describePostgres('logistics movement PostgreSQL contract', () => {
       `u17-close-${randomUUID()}`,
     );
     expect(closed.shipment.status).toBe('closed');
+    await prisma.shipmentDeliveryProof.deleteMany({ where: { tenantId } });
+    await prisma.shipmentQualityRelease.deleteMany({ where: { tenantId } });
+    await prisma.salesDeliveryCommitment.deleteMany({ where: { tenantId } });
   });
 
   it('rolls back an invalid movement without changing ledger or shipment state', async () => {

@@ -115,6 +115,7 @@ describe('Packaging persistence (BUG-139)', () => {
     const dbPrisma = {
       connectionEnabled: true,
       connectIfConfigured: jest.fn().mockResolvedValue(true),
+      $transaction: (run:(tx:unknown)=>unknown) => run({$executeRaw:jest.fn(),logShipment:{findFirst:async()=>({timelineJson:[]}),updateMany}}),
       logShipment: { updateMany },
     };
     return new LogisticsService(

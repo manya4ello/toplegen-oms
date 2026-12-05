@@ -39,6 +39,7 @@ import { InventoryModule } from '../inventory/inventory.module';
 import { ExternalIntakeModule } from '../external-intake/external-intake.module';
 import { ExternalPurchaseOrderService } from './external-purchase-order.service';
 import { ExternalPurchaseOrderController } from './external-purchase-order.controller';
+import { SupplierQualificationController } from './supplier-qualification.controller';
 
 @Module({
   imports: [
@@ -56,7 +57,7 @@ import { ExternalPurchaseOrderController } from './external-purchase-order.contr
     TasksModule,
     UsersModule,
   ],
-  controllers: [ProcurementController, ExternalPurchaseOrderController],
+  controllers: [ProcurementController, ExternalPurchaseOrderController, SupplierQualificationController],
   providers: [
     ExternalPurchaseOrderService,
     ProcurementService,

@@ -182,6 +182,7 @@ describe('historical customer order boundaries', () => {
             id,
             tenantId: actor.tenantId,
             origin: 'direct',
+            totalAmount: 'USD 125.00',
             status: 'confirmed',
           }),
         },
@@ -407,7 +408,16 @@ describe('legacy linked shipment packaging history boundary', () => {
     const service = Object.assign(Object.create(LogisticsService.prototype), {
       tenantContext, shipmentsByTenant: cache,
       salesOrdersService: { getSalesOrderWorkspace: parent },
-      prismaService: { connectionEnabled: true, logShipment: { updateMany: write } },
+      prismaService: {
+        connectionEnabled: true,
+        $transaction: (work: (tx: unknown) => Promise<unknown>) => work({
+          $executeRaw: jest.fn(),
+          logShipment: {
+            findFirst: jest.fn(async () => ({ timelineJson: record.timeline })),
+            updateMany: write,
+          },
+        }),
+      },
     }) as LogisticsService;
     return { service, record, bucket, cache, write, parent };
   }

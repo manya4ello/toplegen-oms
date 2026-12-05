@@ -1,6 +1,7 @@
 import { dict, type Locale } from './i18n';
 import {
   presentTask,
+  isRecordedAiDisabled,
   repeatedExceptionHeads,
   rowExceptionReason,
 } from './task-presentation';
@@ -56,6 +57,12 @@ describe('BUG-194 repeated exception collapsing', () => {
     { exceptionReason: 'shipment_blocked: carrier rejected the booking.' },
     { exceptionReason: null },
   ];
+
+  it('recognizes both stored AI-disabled formats without relabeling other provider failures', () => {
+    expect(isRecordedAiDisabled(aiDisabled)).toBe(true);
+    expect(isRecordedAiDisabled(`${aiDisabled}. Source: example; subject: Quote.`)).toBe(true);
+    expect(isRecordedAiDisabled('provider_error: Invalid API key.')).toBe(false);
+  });
 
   it('treats one organisation-level condition on many rows as a single notice', () => {
     expect(repeatedExceptionHeads(items)).toEqual([aiDisabled]);

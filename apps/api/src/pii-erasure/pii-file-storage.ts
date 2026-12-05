@@ -40,57 +40,83 @@ export function unlinkErasureFile(storagePath: string, size: number, digest: str
   catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
 }
 
-export async function uniqueErasureStorage(tx: Prisma.TransactionClient, storagePath: string, deadline: number, expectedReferences = 1): Promise<'unique' | 'shared' | 'unresolved' | 'incomplete'> {
-    const target = path.resolve(storagePath);
-    // File identities are compared as bigint: NTFS file IDs exceed 2^53 after record reuse, and as
-    // JavaScript numbers distinct files collide and would be preserved as "shared" (BUG-240).
-    let targetIdentity: fs.BigIntStats | null = null;
-    try { targetIdentity = fs.statSync(target, { bigint: true }); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return 'unresolved'; }
-    let matches = 0;
-    // Cross-tenant identities stay internal. All three native readers use cwd.
-    for (const store of [
-      { table: 'attachments', column: 'storageKey' },
-      { table: 'crm_activity_attachments', column: 'storagePath' },
-      { table: 'wiki_documents', column: 'storagePath' },
-    ]) {
-      let cursor: string | null = null;
-      for (;;) {
-        if (Date.now() >= deadline) return 'incomplete';
-        const rows: Array<{ id: string; identity: string }> = await tx.$queryRaw<Array<{ id: string; identity: string }>>(Prisma.sql`
-          SELECT id::text AS id, ${Prisma.raw('"' + store.column + '"')} AS identity
-          FROM ${Prisma.raw(store.table)}
-          WHERE ${Prisma.raw('"' + store.column + '"')} IS NOT NULL
-            ${cursor ? Prisma.sql`AND id > ${cursor}::uuid` : Prisma.empty}
-          ORDER BY id LIMIT 256`);
-        for (const row of rows) {
-          if (Date.now() >= deadline) return 'incomplete';
-          // Native readers treat empty identities as metadata-only; URLs are not local files.
-          if (!row.identity || /^[a-z][a-z0-9+.-]*:\/\//i.test(row.identity)) continue;
-          if (path.sep === '/' && (row.identity.includes('\\') || /^[A-Za-z]:/.test(row.identity))) return 'unresolved';
-          const candidate = path.resolve(row.identity);
-          if (candidate === target) matches++;
-          else {
-            try {
-              const resolved = fs.realpathSync(candidate), stat = fs.statSync(resolved, { bigint: true });
-              if (resolved === target || (targetIdentity && stat.dev === targetIdentity.dev && stat.ino === targetIdentity.ino)) matches++;
-            } catch (error) {
-              if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return 'unresolved';
-              // Resolve parent aliases even after the target leaf was unlinked.
-              // Other missing referenced bytes make completeness unprovable.
-              try {
-                if (path.join(fs.realpathSync(path.dirname(candidate)), path.basename(candidate)) === target) matches++;
-                else return 'unresolved';
-              } catch { return 'unresolved'; }
-            }
-          }
-          if (matches > expectedReferences) return 'shared';
+type StorageVerdict = 'unique' | 'shared' | 'unresolved' | 'incomplete';
+type StorageLookup = (target: string, references: number) => StorageVerdict;
+
+function fileIdentity(stat: fs.BigIntStats): string {
+  return `${stat.dev}:${stat.ino}`;
+}
+
+// A caller may reuse this index during one read phase. Confirmation and each
+// destructive step build fresh indexes under their own transaction fences.
+export function erasureStorageLookup(tx: Prisma.TransactionClient, deadline: number) {
+  let index: Promise<StorageLookup> | undefined;
+  return async (target: string, references = 1): Promise<StorageVerdict> => {
+    if (Date.now() >= deadline) return 'incomplete';
+    index ??= scanStorage(tx, deadline);
+    const lookup = await index;
+    return Date.now() >= deadline ? 'incomplete' : lookup(path.resolve(target), references);
+  };
+}
+
+async function scanStorage(tx: Prisma.TransactionClient, deadline: number): Promise<StorageLookup> {
+  const counts = new Map<string, number>();
+  const missing = new Map<string, number>();
+  const knownPaths = new Map<string, string>();
+  for (const store of [
+    { table: 'attachments', column: 'storageKey' },
+    { table: 'crm_activity_attachments', column: 'storagePath' },
+    { table: 'wiki_documents', column: 'storagePath' },
+  ]) {
+    let cursor: string | null = null;
+    for (;;) {
+      if (Date.now() >= deadline) return () => 'incomplete';
+      const rows: Array<{ id: string; identity: string }> = await tx.$queryRaw<Array<{ id: string; identity: string }>>(Prisma.sql`
+        SELECT id::text AS id, ${Prisma.raw('"' + store.column + '"')} AS identity
+        FROM ${Prisma.raw(store.table)}
+        WHERE ${Prisma.raw('"' + store.column + '"')} IS NOT NULL
+          ${cursor ? Prisma.sql`AND id > ${cursor}::uuid` : Prisma.empty}
+        ORDER BY id LIMIT 256`);
+      for (const row of rows) {
+        if (Date.now() >= deadline) return () => 'incomplete';
+        // Native readers treat empty identities as metadata-only; URLs are not local files.
+        if (!row.identity || /^[a-z][a-z0-9+.-]*:\/\//i.test(row.identity)) continue;
+        if (path.sep === '/' && (row.identity.includes('\\') || /^[A-Za-z]:/.test(row.identity))) return () => 'unresolved';
+        const candidate = path.resolve(row.identity);
+        try {
+          const key = fileIdentity(fs.statSync(candidate, { bigint: true }));
+          if (knownPaths.has(candidate) && knownPaths.get(candidate) !== key) return () => 'unresolved';
+          knownPaths.set(candidate, key);
+          counts.set(key, (counts.get(key) ?? 0) + 1);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return () => 'unresolved';
+          try {
+            const key = path.join(fs.realpathSync(path.dirname(candidate)), path.basename(candidate));
+            missing.set(key, (missing.get(key) ?? 0) + 1);
+          } catch { return () => 'unresolved'; }
         }
-        if (rows.length < 256) break;
-        const last: { id: string; identity: string } | undefined = rows.at(-1);
-        if (!last) return 'incomplete';
-        cursor = last.id;
       }
+      if (rows.length < 256) break;
+      const last: { id: string; identity: string } | undefined = rows.at(-1);
+      if (!last) return () => 'incomplete';
+      cursor = last.id;
     }
-    return matches === expectedReferences ? 'unique' : 'unresolved';
   }
+  return (target, references) => {
+    // Unknown referenced bytes could belong to any selected file.
+    if (missing.size && !(missing.size === 1 && missing.has(target))) return 'unresolved';
+    let matches = missing.get(target) ?? 0;
+    try {
+      const key = fileIdentity(fs.statSync(target, { bigint: true }));
+      if (missing.has(target) || (knownPaths.has(target) && knownPaths.get(target) !== key)) return 'unresolved';
+      matches += counts.get(key) ?? 0;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || knownPaths.has(target)) return 'unresolved';
+    }
+    return matches === references ? 'unique' : matches > references ? 'shared' : 'unresolved';
+  };
+}
+
+export async function uniqueErasureStorage(tx: Prisma.TransactionClient, storagePath: string, deadline: number, expectedReferences = 1) {
+  return erasureStorageLookup(tx, deadline)(storagePath, expectedReferences);
+}

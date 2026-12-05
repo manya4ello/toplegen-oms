@@ -31,22 +31,9 @@ export class TestUtilsController {
   private checkSecret(header: string | undefined): void {
     const secret = process.env.TEST_CLEANUP_SECRET;
     // If no secret is configured, these endpoints are disabled entirely.
-    if (!secret || !header || header !== secret) {
+    if (process.env.NODE_ENV === 'production' || !secret || !header || header !== secret) {
       throw new ForbiddenException(
         'Test utilities are not enabled or the secret is invalid',
-      );
-    }
-  }
-
-  private checkU5FixtureAccess(header: string | undefined): void {
-    this.checkSecret(header);
-    if (
-      process.env.NODE_ENV !== 'test' ||
-      process.env.PLAYWRIGHT_E2E !== 'true' ||
-      process.env.U5_DB_FIXTURES !== 'true'
-    ) {
-      throw new ForbiddenException(
-        'U5 DB fixtures are only available to the explicit Playwright test harness',
       );
     }
   }
@@ -64,19 +51,6 @@ export class TestUtilsController {
     }
   }
 
-  private checkU18FixtureAccess(header: string | undefined): void {
-    this.checkSecret(header);
-    if (
-      process.env.NODE_ENV !== 'test' ||
-      process.env.PLAYWRIGHT_E2E !== 'true' ||
-      process.env.U18_DB_FIXTURES !== 'true'
-    ) {
-      throw new ForbiddenException(
-        'U18 DB fixtures are only available to the explicit Playwright test harness',
-      );
-    }
-  }
-
   private checkU11FixtureAccess(header: string | undefined): void {
     this.checkSecret(header);
     if (
@@ -88,13 +62,6 @@ export class TestUtilsController {
         'U11 DB fixtures are only available to the explicit Playwright test harness',
       );
     }
-  }
-
-  /** Create the isolated PostgreSQL-backed fixture graph for U5 browser tests. */
-  @Post('u5-rfq-intake/setup')
-  async setupU5RfqIntake(@Headers('x-test-secret') secret: string | undefined) {
-    this.checkU5FixtureAccess(secret);
-    return this.service.setupU5RfqIntake();
   }
 
   /** Create the isolated PostgreSQL-backed fixture graph for U15 browser tests. */
@@ -132,16 +99,6 @@ export class TestUtilsController {
     return this.service.setupU11ReferencePortal();
   }
 
-  /** Create the isolated finance graph used by the U18 management-picture browser contract. */
-  @Post('u18-management-picture/setup')
-  async setupU18ManagementPicture(
-    @Headers('x-test-secret') secret: string | undefined,
-  ) {
-    this.checkU18FixtureAccess(secret);
-    return this.service.setupU18ManagementPicture();
-  }
-
-  /** Create a fresh isolated test tenant + admin user. */
   @Post('setup')
   async setup(@Headers('x-test-secret') secret: string | undefined) {
     this.checkSecret(secret);

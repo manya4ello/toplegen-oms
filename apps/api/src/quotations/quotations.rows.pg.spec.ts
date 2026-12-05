@@ -186,6 +186,7 @@ describePostgres('quotation layout rows PostgreSQL contract', () => {
       { getQuotationWorkspace: jest.fn() } as never,
       { recordEvent: jest.fn().mockResolvedValue(undefined) } as never,
       {
+        getMinimumMarginPct: () => 10,
         getPricingForLine: jest.fn().mockResolvedValue({
           costPrice: 80,
           sellingPrice: 100,

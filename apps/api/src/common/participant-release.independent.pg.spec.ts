@@ -41,7 +41,7 @@ pg('FEAT-131 participants durable lifecycle', () => {
     audit = new AuditService(db, context as never, { get: () => undefined } as never);
     rfqs = new RfqsService({} as never, db, audit, {} as never, context as never, {} as never);
     quotes = new QuotationsService(rfqs, db, {} as never, audit,
-      { getPricingForLine: jest.fn().mockResolvedValue({ costPrice: 20, sellingPrice: 100, markupPct: 400, marginPct: 80, belowMinMargin: false, appliedRule: null }) } as never,
+      { getMinimumMarginPct: () => 10, getPricingForLine: jest.fn().mockResolvedValue({ costPrice: 20, sellingPrice: 100, markupPct: 400, marginPct: 80, belowMinMargin: false, appliedRule: null }) } as never,
       { createAlert: jest.fn(), resolveByEntity: jest.fn() } as never, context as never, { createHandoff: jest.fn() } as never,
       { getRateForDate: jest.fn().mockResolvedValue('1') } as never, new VatService(db, context as never));
     orders = new SalesOrdersService(db, quotes, audit, {} as never, {} as never, context as never, { notifyOrderStatusChange: jest.fn() } as never, { createHandoff: jest.fn() } as never);
@@ -118,7 +118,7 @@ pg('FEAT-131 participants durable lifecycle', () => {
   it('native repricing consumes pricingParty and preserves explicit price override',async()=>{
     const {id,rev}=await fresh(),pricing=(quotes as any).pricingService;
     pricing.getPricingForLine.mockClear();pricing.getPricingForLine.mockResolvedValue({costPrice:20,sellingPrice:150,markupPct:650,marginPct:80,belowMinMargin:false,appliedRule:null});
-    await attach(id,rev);expect(pricing.getPricingForLine).toHaveBeenLastCalledWith(20,undefined,undefined,dealer);
+    await attach(id,rev);expect(pricing.getPricingForLine).toHaveBeenLastCalledWith(20,undefined,undefined,dealer,10);
     const row=await db.salesQuotation.findUniqueOrThrow({where:{id}}),revs=row.revisionsJson as unknown as QuotationRevision[];revs[0]!.lines[0]!.overridePrice='USD 120.00';
     await db.salesQuotation.update({where:{id},data:{revisionsJson:revs as unknown as Prisma.InputJsonValue}});quotes.publishCommittedQuotation();
     pricing.getMarginForPrice=jest.fn().mockReturnValue({marginPct:80,belowMinMargin:false});pricing.getPricingForLine.mockClear();

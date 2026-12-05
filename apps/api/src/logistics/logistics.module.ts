@@ -15,6 +15,8 @@ import { MessengerModule } from '../messenger/messenger.module';
 import { TasksModule } from '../tasks/tasks.module';
 import { OutboundEmailModule } from '../email/outbound-email.module';
 import { LogisticsController } from './logistics.controller';
+import { DeliveryCommitmentsController, DeliveryPerformanceController, ShipmentQualityController } from './delivery-quality.controller';
+import { DeliveryQualityService } from './delivery-quality.service';
 import { LogisticsService } from './logistics.service';
 import { LogisticsMovementService } from './logistics-movement.service';
 import { ShipmentWorkspaceBuilder } from './shipment-workspace-builder.service';
@@ -35,8 +37,8 @@ import { ShipmentWorkspaceBuilder } from './shipment-workspace-builder.service';
     TasksModule,
     OutboundEmailModule,
   ],
-  controllers: [ExternalInboundController, LogisticsController],
-  providers: [ExternalInboundService, LogisticsService, LogisticsMovementService, ShipmentWorkspaceBuilder],
+  controllers: [ExternalInboundController, LogisticsController, DeliveryCommitmentsController, ShipmentQualityController, DeliveryPerformanceController],
+  providers: [ExternalInboundService, LogisticsService, LogisticsMovementService, ShipmentWorkspaceBuilder, DeliveryQualityService],
   exports: [ExternalInboundService, LogisticsService, LogisticsMovementService],
 })
 export class LogisticsModule {}

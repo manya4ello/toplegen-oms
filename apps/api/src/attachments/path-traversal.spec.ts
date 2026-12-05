@@ -3,7 +3,7 @@
  *
  * Original hole: registerAttachment took `storageKey` from the request body and
  * getBinary did fs.readFileSync(storageKey) with no confinement, so any logged-in
- * user could register `storageKey:"/home/oleg/oms/.env.production"` and download
+ * user could register `storageKey:"/srv/example-app/.env.production"` and download
  * the raw file (AUTH_SESSION_SECRET, DATABASE_URL, …).
  *
  * Fix: storageKey is never accepted from clients (server-only, set by
@@ -103,7 +103,7 @@ describe('Attachment path-traversal hardening (BUG-129)', () => {
       fileSize: 10,
       mimeType: 'application/pdf',
       // attacker tries to smuggle an on-disk path through the JSON body
-      storageKey: '/home/oleg/oms/.env.production',
+      storageKey: '/srv/example-app/.env.production',
     } as never;
 
     const rec = await service.registerAttachment(malicious, actor);
@@ -134,7 +134,7 @@ describe('Attachment path-traversal hardening (BUG-129)', () => {
 
   it('getBinary refuses an absolute storageKey outside uploadsDir', async () => {
     const service = makeService();
-    seed(service, makeRecord({ storageKey: '/home/oleg/oms/.env.production' }));
+    seed(service, makeRecord({ storageKey: '/srv/example-app/.env.production' }));
 
     const result = await service.getBinary('att-1', actor);
 

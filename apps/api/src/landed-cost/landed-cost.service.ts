@@ -15,6 +15,7 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service';
 import { TenantContextService } from '../common/tenant-context.service';
 import { stableStringify } from '../common/idempotency.service';
+import { normalizeMoneyInput } from '../common/money-input';
 import { parseMoney } from '../common/money';
 import type { AuthUser } from '../auth/auth.types';
 import { CurrenciesService } from '../currencies/currencies.service';
@@ -202,13 +203,6 @@ export class LandedCostService implements OnModuleInit {
     for (const entry of entries) {
       if (entry.distributionWarning) {
         warnings.push(entry.distributionWarning);
-      } else if (entry.distributionMethod === 'by_weight' && lines.length > 0) {
-        const hasWeights = lines.some((l) => (l.weightKg ?? 0) > 0);
-        if (!hasWeights) {
-          warnings.push(
-            `Entry "${entry.description}" used equal distribution (no weight data available).`,
-          );
-        }
       }
     }
 
@@ -299,7 +293,7 @@ export class LandedCostService implements OnModuleInit {
       linkedEntityNo: input.linkedEntityNo,
       costType: input.costType,
       description: input.description,
-      amount: input.amount,
+      amount: normalizeMoneyInput(input.amount, 'amount'),
       currencyCode: input.currencyCode,
       distributionMethod: input.distributionMethod,
       distributedJson: null,
@@ -322,7 +316,7 @@ export class LandedCostService implements OnModuleInit {
   }
 
   private distributeEntry(entry: LandedCostEntryRecord, lines: EntityLine[]): DistributedCostLine[] {
-    const amount = parseFloat(entry.amount);
+    const amount = new Prisma.Decimal(entry.amount);
     let method = entry.distributionMethod;
 
     // Fix 1: by_value is not meaningful for shipment loads (no price data) — apply fallback
@@ -338,70 +332,31 @@ export class LandedCostService implements OnModuleInit {
         entry.distributionWarning = 'by_value not available for shipments, used equal instead';
       }
       this.logger.warn(`LandedCostService: ${entry.distributionWarning} (entry ${entry.id})`);
-      // Persist the actual method so it survives restarts
-      void this.persistEntry(entry).catch((err) => this.logger.error(`Failed to persist landed cost entry ${entry.id}: ${err instanceof Error ? err.message : String(err)}`));
     }
 
-    if (method === 'by_value') {
-      const totalValueCents = lines.reduce(
-        (sum, l) => sum + Math.round(parseMoney(l.unitPrice) * 100) * l.quantity,
-        0,
-      );
-      if (totalValueCents === 0) return this.distributeEqual(amount, lines);
-
-      const totalCents = Math.round(amount * 100);
-      const shares = lines.map((l) => {
-        const lineValueCents = Math.round(parseMoney(l.unitPrice) * 100) * l.quantity;
-        return Math.round(totalCents * (lineValueCents / totalValueCents));
-      });
-      // Reconcile: add remainder to last line so sum == totalCents exactly
-      const drift = totalCents - shares.reduce((a, b) => a + b, 0);
-      shares[shares.length - 1]! += drift;
-      return lines.map((l, i) => {
-        const costShareCents = shares[i]!;
-        return { lineNo: l.lineNo, productName: l.productName, quantity: l.quantity, costShare: (costShareCents / 100).toFixed(4), costPerUnit: (costShareCents / 100 / l.quantity).toFixed(4) };
-      });
-    }
-
-    if (method === 'by_weight') {
-      const totalWeightUnits = lines.reduce(
-        (sum, l) => sum + Math.round((l.weightKg ?? 0) * 1000) * l.quantity,
-        0,
-      );
-      if (totalWeightUnits === 0) {
-        entry.distributionMethodActual = 'equal';
+    let bases = lines.map((line) => {
+      if (method === 'by_value') return new Prisma.Decimal(parseMoney(line.unitPrice)).mul(line.quantity);
+      if (method === 'by_weight') return new Prisma.Decimal(line.weightKg ?? 0).mul(line.quantity);
+      return new Prisma.Decimal(1);
+    });
+    if (bases.every((basis) => basis.isZero())) {
+      if (method === 'by_weight') {
         entry.distributionWarning = 'by_weight not available (no weights), used equal instead';
-        this.logger.warn(`LandedCostService: by_weight fallback to equal for entry ${entry.id}`);
-        void this.persistEntry(entry).catch((err) => this.logger.error(`Failed to persist landed cost entry ${entry.id}: ${err instanceof Error ? err.message : String(err)}`));
-        return this.distributeEqual(amount, lines);
       }
-
-      const totalCents = Math.round(amount * 100);
-      const shares = lines.map((l) => {
-        const lineWeightUnits = Math.round((l.weightKg ?? 0) * 1000) * l.quantity;
-        return Math.round(totalCents * (lineWeightUnits / totalWeightUnits));
-      });
-      // Reconcile: add remainder to last line so sum == totalCents exactly
-      const drift = totalCents - shares.reduce((a, b) => a + b, 0);
-      shares[shares.length - 1]! += drift;
-      return lines.map((l, i) => {
-        const costShareCents = shares[i]!;
-        return { lineNo: l.lineNo, productName: l.productName, quantity: l.quantity, costShare: (costShareCents / 100).toFixed(4), costPerUnit: (costShareCents / 100 / l.quantity).toFixed(4) };
-      });
+      entry.distributionMethodActual = 'equal';
+      bases = lines.map(() => new Prisma.Decimal(1));
     }
-
-    // equal
-    return this.distributeEqual(amount, lines);
-  }
-
-  private distributeEqual(amount: number, lines: EntityLine[]): DistributedCostLine[] {
-    const totalCents = Math.round(amount * 100);
-    const baseShare = Math.floor(totalCents / lines.length);
-    const remainder = totalCents - baseShare * lines.length;
-    // Last line absorbs the remainder (at most lines.length - 1 cents difference)
-    return lines.map((l, i) => {
-      const costShareCents = i === lines.length - 1 ? baseShare + remainder : baseShare;
-      return { lineNo: l.lineNo, productName: l.productName, quantity: l.quantity, costShare: (costShareCents / 100).toFixed(4), costPerUnit: (costShareCents / 100 / l.quantity).toFixed(4) };
+    const total = bases.reduce((sum, basis) => sum.add(basis), new Prisma.Decimal(0));
+    const shares = this.distributeMoney(amount, bases.map((basis) => basis.div(total)));
+    return lines.map((line, index) => {
+      const share = shares[index]!;
+      return {
+        lineNo: line.lineNo,
+        productName: line.productName,
+        quantity: line.quantity,
+        costShare: share.toFixed(4),
+        costPerUnit: line.quantity > 0 ? share.div(line.quantity).toFixed(4) : '0.0000',
+      };
     });
   }
 
@@ -720,7 +675,7 @@ export class LandedCostService implements OnModuleInit {
     if (!['by_value', 'by_weight', 'equal'].includes(input.distributionMethod)) {
       throw new BadRequestException('Invalid landed-cost distribution method');
     }
-    const amount = this.requiredMoney(input.amount, 'amount');
+    const amount = new Prisma.Decimal(normalizeMoneyInput(input.amount, 'amount'));
     if (amount.lte(0)) {
       throw new BadRequestException('Landed-cost amount must be greater than zero');
     }
@@ -1400,16 +1355,6 @@ export class LandedCostService implements OnModuleInit {
       throw new BadRequestException('actor.id must be a UUID');
     }
     return tenantId;
-  }
-
-  private requiredMoney(value: unknown, field: string): Prisma.Decimal {
-    const normalized = String(value ?? '').trim().replace(/,/g, '');
-    if (!/^\d+(\.\d{1,2})?$/.test(normalized)) {
-      throw new BadRequestException(
-        `${field} must be a non-negative amount with at most 2 decimal places`,
-      );
-    }
-    return new Prisma.Decimal(normalized);
   }
 
   private requiredText(value: unknown, field: string): string {

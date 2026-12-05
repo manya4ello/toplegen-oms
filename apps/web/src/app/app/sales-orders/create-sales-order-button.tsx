@@ -834,6 +834,7 @@ export function CreateSalesOrderButton({
           <SalesOrderDuplicateNotice
             copy={copy.duplicate}
             duplicate={duplicate}
+            sourceFileName={sourceDocument?.name}
           />
         )}
 

@@ -223,6 +223,39 @@ export class CurrenciesService implements OnModuleInit {
       : null;
   }
 
+  /** Historical report rates use the tenant's dated register and the same
+   * source priority as single-document conversion. Load it once per report. */
+  async reportRatesToIls(currencies: string[], through: string) {
+    const rates = await this.prismaService.exchangeRate.findMany({
+      where: { tenantId: this.tenantContext.getTenantId(), fromCurrency: { in: currencies }, toCurrency: 'ILS', rateDate: { lte: new Date(through + 'T00:00:00Z') } },
+      select: { fromCurrency: true, rateDate: true, rate: true, source: true },
+      orderBy: { rateDate: 'asc' },
+    });
+    const index = new Map<string, { rateDate: string; rate: string; source: string }[]>();
+    for (const rate of rates) {
+      const day = rate.rateDate.toISOString().slice(0, 10);
+      const entries = index.get(rate.fromCurrency) ?? [];
+      const prev = entries[entries.length - 1];
+      if (prev?.rateDate === day) {
+        if ((SOURCE_PRIORITY[prev.source] ?? 0) >= (SOURCE_PRIORITY[rate.source] ?? 0)) continue;
+        entries.pop();
+      }
+      entries.push({rateDate:day, rate:rate.rate.toFixed(), source:rate.source});
+      index.set(rate.fromCurrency, entries);
+    }
+    return (currency: string, day: string) => {
+      if (currency === 'ILS') return {rate:'1',rateDate:day,source:'identity'};
+      const entries = index.get(currency) ?? [];
+      let lo = 0, hi = entries.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (entries[mid]!.rateDate <= day) lo = mid + 1;
+        else hi = mid;
+      }
+      return entries[lo - 1] ?? null;
+    };
+  }
+
   async setManualRate(
     input: SetManualRateRequest,
     actor: AuthUser,
@@ -385,10 +418,11 @@ export class CurrenciesService implements OnModuleInit {
 
       for (const [currency, rateVsUsd] of Object.entries(parsed.rates)) {
         if (currency === 'USD' || currency === 'ILS') continue;
-        if (!rateVsUsd || rateVsUsd <= 0) continue;
+        if (!Number.isFinite(rateVsUsd) || rateVsUsd <= 0) continue;
 
         // rate: 1 unit of `currency` = ? ILS
-        const rateToIls = (1 / rateVsUsd) * usdToIls;
+        const rateToIls = usdToIls / rateVsUsd;
+        if (!Number.isFinite(rateToIls) || Number(rateToIls.toFixed(6)) <= 0) continue;
 
         const record = await this.persistRate({
           fromCurrency: currency,

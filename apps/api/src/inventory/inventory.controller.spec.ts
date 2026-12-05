@@ -16,6 +16,7 @@ describe('inventory controller permission boundary', () => {
   it.each([
     ['createManualMovement', ['inventory.read', 'inventory.write']],
     ['allocateInventory', ['inventory.read', 'inventory.write']],
+    ['disposeQuarantine', ['inventory.read', 'inventory.write', 'inventory.dispose_quarantine']],
     ['productOptions', ['inventory.read', 'inventory.write']],
     ['allocationOptions', ['inventory.read', 'inventory.write']],
   ] as const)('requires a warehouse write for %s', (method, expected) => {

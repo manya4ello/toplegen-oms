@@ -1,3 +1,4 @@
+import { parseFinancialAmount } from './money-input';
 import { parseMoney } from './money';
 
 describe('parseMoney (BUG-153)', () => {
@@ -36,5 +37,15 @@ describe('parseMoney (BUG-153)', () => {
     expect(parseMoney(undefined)).toBe(0);
     expect(parseMoney('n/a')).toBe(0);
     expect(parseMoney(NaN)).toBe(0);
+  });
+});
+
+describe('amounts used for financial writes', () => {
+  it.each([['EUR 1,234.50', 1234.5], ['-USD 35.50', -35.5], ['10,50 ₪', 10.5],
+    ['1 200,50', 1200.5], ['ILS 0.00', 0]])('reads %s', (text, amount) => {
+    expect(parseFinancialAmount(text)).toBe(amount);
+  });
+  it.each(['', 'n/a', '12-5', '--12', '1.2.3.4'])('rejects %p', (text) => {
+    expect(() => parseFinancialAmount(text)).toThrow();
   });
 });

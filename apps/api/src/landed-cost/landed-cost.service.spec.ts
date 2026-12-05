@@ -104,6 +104,14 @@ const cents = (amounts: string[]) =>
 
 describe('LandedCostService allocation (in-memory mode)', () => {
   describe('equal split', () => {
+    it('distributes a decimal-comma amount in cents', async () => {
+      const h = makeHarness();
+      purchaseOrderLines(h, [{ quantity: 1 }, { quantity: 1 }]);
+      const entry = await h.service.addEntry(request({ amount: '12,50' }), actor);
+      expect(entry.amount).toBe('12.50');
+      expect(shares(entry)).toEqual(['6.2500', '6.2500']);
+    });
+
     it('splits evenly', async () => {
       const h = makeHarness();
       purchaseOrderLines(h, [{ quantity: 1 }, { quantity: 1 }]);
@@ -114,11 +122,11 @@ describe('LandedCostService allocation (in-memory mode)', () => {
     });
 
     it.each([
-      ['100.00', 3, ['33.3300', '33.3300', '33.3400']],
-      ['0.01', 3, ['0.0000', '0.0000', '0.0100']],
-      ['0.02', 3, ['0.0000', '0.0000', '0.0200']],
+      ['100.00', 3, ['33.3400', '33.3300', '33.3300']],
+      ['0.01', 3, ['0.0100', '0.0000', '0.0000']],
+      ['0.02', 3, ['0.0100', '0.0100', '0.0000']],
     ])(
-      'gives the odd cents of %s over %i lines to the last line, so the shares add up exactly',
+      'spreads the odd cents of %s across %i lines in stable order',
       async (amount, lineCount, expected) => {
         const h = makeHarness();
         purchaseOrderLines(
@@ -187,7 +195,7 @@ describe('LandedCostService allocation (in-memory mode)', () => {
       expect(shares(entry)).toEqual(['30.0000', '30.0000']);
     });
 
-    it('gives the rounding remainder to the last line', async () => {
+    it('breaks equal rounding remainders by line order', async () => {
       const h = makeHarness();
       purchaseOrderLines(h, [
         { quantity: 1, unitCost: '100' },
@@ -197,7 +205,7 @@ describe('LandedCostService allocation (in-memory mode)', () => {
 
       const entry = await h.service.addEntry(byValue('10.00'), actor);
 
-      expect(shares(entry)).toEqual(['3.3300', '3.3300', '3.3400']);
+      expect(shares(entry)).toEqual(['3.3400', '3.3300', '3.3300']);
     });
   });
 

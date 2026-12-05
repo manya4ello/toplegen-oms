@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { AuthUser } from '../auth/auth.types';
 import { PrismaService } from '../database/prisma.service';
 import { RfqsService } from '../rfqs/rfqs.service';
+import { QuotationDeliveryService } from './quotation-delivery.service';
 import { QuotationsService } from './quotations.service';
 import type { QuotationRevision } from './quotations.types';
 
@@ -19,6 +20,7 @@ describePostgres('awarded quotation PostgreSQL snapshot roundtrip', () => {
     displayName: 'U15 Award Quotation PG User',
     roles: ['sales_manager'],
     permissions: [
+      'quotation.manage', 'email.send',
       'pricing.cost.read',
       'pricing.margin.read',
       'pricing.supplier_terms.read',
@@ -35,6 +37,7 @@ describePostgres('awarded quotation PostgreSQL snapshot roundtrip', () => {
     cancelPendingForEntity: jest.fn().mockResolvedValue(0),
   };
   const pricing = {
+    getMinimumMarginPct: () => 10,
     getPricingForLine: jest.fn(async (costPrice: number) => ({
       costPrice,
       sellingPrice: 100,
@@ -239,6 +242,7 @@ describePostgres('awarded quotation PostgreSQL snapshot roundtrip', () => {
 
   afterAll(async () => {
     if (connected) {
+      await prisma.supplierMarginFloor.deleteMany({ where: { tenantId } });
       await prisma.salesQuotation.deleteMany({ where: { tenantId } });
       await prisma.procDemandAward.deleteMany({ where: { tenantId } });
       await prisma.procDemandAwardOperation.deleteMany({ where: { tenantId } });
@@ -269,6 +273,25 @@ describePostgres('awarded quotation PostgreSQL snapshot roundtrip', () => {
     const service = createQuotationsService(createRfqsService());
     const created = await service.createFromRfq(ids.rfqId, actor);
     const line = created.currentRevision.lines[0]!;
+    expect(line.marginPct).toBe(20);
+    expect(created.quotation.approvalRequired).toBe(false);
+    // The draft predates a change to the supplier's policy.
+    await prisma.supplierMarginFloor.create({ data: { tenantId, supplierCompanyId: ids.supplierCompanyId, minMarginPct: 25 } });
+    const workspace = await service.getQuotationWorkspace(created.quotation.id, actor);
+    expect(workspace.pricingPreview.approvalRequired).toBe(true);
+    expect(workspace.currentRevisionSnapshotHash).toBe(created.currentRevisionSnapshotHash);
+    const email = { listIdentities: jest.fn().mockResolvedValue([]), resolveIdentity: jest.fn().mockResolvedValue({}),
+      submit: jest.fn() };
+    const delivery = new QuotationDeliveryService(prisma, tenantContext as never, email as never, audit as never,
+      createRfqsService(), service, {} as never);
+    const context = await delivery.getContext(created.quotation.id, actor);
+    expect(context.quotation.currentRevision).toMatchObject({ approvalRequired: true, approvalValid: false });
+    await expect(delivery.createDelivery(created.quotation.id, {
+      revisionId: created.currentRevision.revisionId, revisionNo: created.currentRevision.revisionNo,
+      generatedDocumentId: randomUUID(), recipientCandidateId: 'contact:' + randomUUID(), senderIdentityId: 'test-sender',
+      language: 'en', subject: 'Quotation', bodyText: 'Quotation attached',
+    }, actor, randomUUID())).rejects.toMatchObject({ response: { code: 'CURRENT_REVISION_APPROVAL_REQUIRED' } });
+    expect(await prisma.salesQuotationDelivery.count({ where: { quotationId: created.quotation.id } })).toBe(0);
 
     await service.updateRevisionRows(
       created.quotation.id,
@@ -289,7 +312,10 @@ describePostgres('awarded quotation PostgreSQL snapshot roundtrip', () => {
       },
       actor,
     );
-    await service.recalculatePricing(created.quotation.id, actor);
+    const repriced = await service.recalculatePricing(created.quotation.id, actor);
+    expect(repriced.currentRevision.lines[0]?.floorBreached).toBe(true);
+    expect(repriced.quotation.approvalRequired).toBe(true);
+    expect(alerts.createAlert).toHaveBeenCalledWith(expect.objectContaining({ category: 'low_margin_warning', detail: expect.stringContaining('25%') }));
     await service.createRevision(created.quotation.id, actor);
 
     const durable = await prisma.salesQuotation.findFirstOrThrow({

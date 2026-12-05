@@ -1,3 +1,4 @@
+import { quotationMarginBreaches } from './quotation-margin-floor';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   BadRequestException,
@@ -122,10 +123,12 @@ export class QuotationDeliveryService {
     this.assertDatabase();
     const quotation = await this.loadQuotation(this.prisma, quotationId);
     const revision = this.currentRevision(quotation.revisionsJson);
+    const approvalRequired = quotation.approvalRequired ||
+      (await quotationMarginBreaches(this.prisma, this.tenantId, revision.lines)).size > 0;
     const revisionHash = this.revisionSnapshotHash(revision);
     const approval = this.approvalContext(quotation.approvalContextJson);
     const approvalValid = this.approvalValid(
-      quotation.approvalRequired,
+      approvalRequired,
       quotation.approvalState,
       approval,
       revision,
@@ -202,7 +205,7 @@ export class QuotationDeliveryService {
         message: 'The exact current revision requires valid approval',
       });
     }
-    if (!this.quotationStatusSendable(quotation.status, quotation.approvalRequired)) {
+    if (!this.quotationStatusSendable(quotation.status, approvalRequired)) {
       blockers.push({
         code: 'QUOTATION_NOT_SENDABLE',
         message: 'Quotation state does not allow customer delivery',
@@ -238,7 +241,7 @@ export class QuotationDeliveryService {
           revisionId: revision.revisionId,
           revisionNo: revision.revisionNo,
           snapshotHash: revisionHash,
-          approvalRequired: quotation.approvalRequired,
+          approvalRequired,
           approvalValid,
         },
         customerCompanyId: recipientCompanyId,
@@ -668,6 +671,8 @@ export class QuotationDeliveryService {
           }
           const quotation = await this.loadQuotation(tx, quotationId);
           const revision = this.currentRevision(quotation.revisionsJson);
+          const approvalRequired = quotation.approvalRequired ||
+            (await quotationMarginBreaches(tx, this.tenantId, revision.lines)).size > 0;
           const revisionHash = this.revisionSnapshotHash(revision);
           if (
             revision.revisionId !== body.revisionId ||
@@ -681,7 +686,7 @@ export class QuotationDeliveryService {
           const approval = this.approvalContext(quotation.approvalContextJson);
           if (
             !this.approvalValid(
-              quotation.approvalRequired,
+              approvalRequired,
               quotation.approvalState,
               approval,
               revision,
@@ -693,7 +698,7 @@ export class QuotationDeliveryService {
               message: 'The exact current revision is not validly approved',
             });
           }
-          if (!this.quotationStatusSendable(quotation.status, quotation.approvalRequired)) {
+          if (!this.quotationStatusSendable(quotation.status, approvalRequired)) {
             throw new ConflictException({
               code: 'QUOTATION_NOT_SENDABLE',
               message: 'Quotation state does not allow customer delivery',

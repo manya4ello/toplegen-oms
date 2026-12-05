@@ -3,6 +3,7 @@ import { notFound, redirect } from 'next/navigation';
 import { ApiError, apiFetch } from '@/lib/api';
 import { getSessionToken } from '@/lib/session';
 import { TicketThread } from './ticket-thread';
+import { QualitySourceTasks } from '@/components/quality-source-tasks';
 
 export const metadata = { title: 'Ticket | Toplegen' };
 
@@ -80,6 +81,7 @@ export default async function TicketDetailPage({ params }: { params: Promise<{ t
         </header>
 
         <TicketThread ticketId={t.id} messages={t.messages} />
+        <QualitySourceTasks kind="support_ticket" reference={t.id} />
       </section>
     </main>
   );

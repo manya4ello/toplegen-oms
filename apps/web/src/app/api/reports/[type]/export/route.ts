@@ -2,6 +2,10 @@ import { NextResponse } from 'next/server';
 import { getServerApiUrl } from '@/lib/api';
 import { getSessionToken } from '@/lib/session';
 
+const excelReportTypes = new Set([
+  'sales', 'ar', 'ap', 'shipment-delays', 'open-obligations', 'rfq-conversion', 'margin',
+]);
+
 const API_BASE_URL = getServerApiUrl();
 
 export async function GET(
@@ -15,6 +19,9 @@ export async function GET(
   }
 
   const { type } = await params;
+  if (!excelReportTypes.has(type)) {
+    return NextResponse.json({ message: 'Unknown report type' }, { status: 404 });
+  }
   const { search } = new URL(request.url);
 
   const upstream = await fetch(

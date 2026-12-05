@@ -52,6 +52,6 @@ export function parseRefMarker(subject: string): ParsedRef | null {
  */
 export function appendRefMarker(subject: string, entityRef: string): string {
   const marker = `[ref:${entityRef.toUpperCase()}]`;
-  if (subject.includes(marker)) return subject;
+  if (subject.toLowerCase().includes(marker.toLowerCase())) return subject;
   return `${subject} ${marker}`.trim();
 }

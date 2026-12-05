@@ -11,11 +11,12 @@ import { Prisma } from '@prisma/client';
 import Handlebars from 'handlebars';
 import { PrismaService } from '../database/prisma.service';
 import { LogisticsService } from '../logistics/logistics.service';
+import { quotationVatAmount } from '../quotations/quotation-vat';
 import { QuotationsService } from '../quotations/quotations.service';
 import { SalesOrdersService } from '../sales-orders/sales-orders.service';
 import { AuditService } from '../users/audit.service';
 import { SettingsService } from '../settings/settings.service';
-import { parseMoney } from '../common/money';
+import { parseFinancialAmount } from '../common/money-input';
 import { TenantContextService } from '../common/tenant-context.service';
 import { VatService } from '../vat/vat.service';
 import type { AuthUser } from '../auth/auth.types';
@@ -880,12 +881,10 @@ export class DocumentGenerationService implements OnModuleInit {
     // promising a step that never ran.
     const quotationVat = revision.vat ?? null;
     const quotationVatAmountNumeric = quotationVat
-      ? Math.round(
-          parseMoney(revision.subtotal) * (quotationVat.ratePct / 100) * 100,
-        ) / 100
+      ? quotationVatAmount(parseFinancialAmount(revision.subtotal), quotationVat.ratePct)
       : 0;
     const quotationGrandTotalNumeric =
-      parseMoney(revision.subtotal) + quotationVatAmountNumeric;
+      parseFinancialAmount(revision.subtotal) + quotationVatAmountNumeric;
     const quotationVatData =
       quotationVat && quotationVat.basis !== 'undetermined'
         ? {
@@ -932,7 +931,7 @@ export class DocumentGenerationService implements OnModuleInit {
     };
 
     const vatData = req.documentType === 'invoice'
-      ? await this.resolveVatData(counterpartyCompanyId, parseMoney(revision.subtotal))
+      ? await this.resolveVatData(counterpartyCompanyId, parseFinancialAmount(revision.subtotal))
       : {};
     const invoiceVatAmount =
       typeof vatData['vatAmount'] === 'string' ? vatData['vatAmount'] : null;

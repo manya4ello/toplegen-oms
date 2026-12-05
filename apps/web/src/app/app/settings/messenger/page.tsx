@@ -354,8 +354,8 @@ function Step4({ workspace, onBack }: { workspace: MessengerWorkspace; onBack: (
           </svg>
         </div>
         <div>
-          <h2 className="text-xl font-semibold tracking-[-0.03em]">{m.step4Heading}</h2>
-          <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">{m.step4Desc}</p>
+          <h2 className="text-xl font-semibold tracking-[-0.03em]">{transportReady ? m.step4Heading : m.step4NeedsAttention}</h2>
+          {transportReady && <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">{m.step4Desc}</p>}
         </div>
       </div>
 

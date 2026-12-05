@@ -1,4 +1,5 @@
 import { assertLegacyPurchaseOrder, assertOperationalPurchaseOrder, type PurchaseOrderOrigin } from './purchase-order-origin';
+import { checkPurchaseOrder } from './supplier-qualification';
 import { assertOperationalSalesOrder, isHistoricalSalesOrder } from '../sales-orders/sales-order-history';
 import { randomUUID } from 'node:crypto';
 import {
@@ -248,15 +249,18 @@ export class ProcurementService implements OnModuleInit {
     offerId: string,
     actor: AuthUser,
   ): Promise<PurchaseOrderWorkspace> {
-    const inFlight = this.poFromOfferInFlight.get(offerId);
+    const tenantId = this.tenantContext.getTenantId();
+    if (actor.tenantId !== tenantId) throw new ForbiddenException('Actor tenant does not match active tenant');
+    const flightKey = tenantId + ':' + offerId;
+    const inFlight = this.poFromOfferInFlight.get(flightKey);
     if (inFlight) return inFlight;
 
     const promise = this.createPurchaseOrderFromOfferImpl(offerId, actor).finally(
       () => {
-        this.poFromOfferInFlight.delete(offerId);
+        this.poFromOfferInFlight.delete(flightKey);
       },
     );
-    this.poFromOfferInFlight.set(offerId, promise);
+    this.poFromOfferInFlight.set(flightKey, promise);
     return promise;
   }
 
@@ -341,6 +345,7 @@ export class ProcurementService implements OnModuleInit {
           id: `po-line-${purchaseOrderId.slice(0, 8)}`,
           requestedText: sourceLine.requestedText,
           productName: sourceLine.productName,
+          productId: sourceLine.productId ?? null,
           quantity: Math.max(sourceLine.openQty - sourceLine.reservedQty, 0),
           receivedQty: 0,
           uom: sourceLine.uom,
@@ -388,6 +393,8 @@ export class ProcurementService implements OnModuleInit {
     // When the DB is disabled (unit tests) the tx is skipped and caches update.
     if (this.prismaService.connectionEnabled) {
       await this.prismaService.$transaction(async (tx) => {
+        await checkPurchaseOrder(tx, { id: purchaseOrderId, supplierCompanyId: null, sourceOfferId: offerId,
+          linesJson: record.lines as unknown as Prisma.JsonArray }, actor, 'create_from_offer');
         await this.writePurchaseOrderWith(tx, record);
         const offerWritten = await this.writeOfferStatusWith(tx, offer.id, 'selected');
         // BUG-168: a 0-row offer UPDATE means the offer is missing for this
@@ -538,12 +545,16 @@ export class ProcurementService implements OnModuleInit {
     if (this.prismaService.connectionEnabled) {
       const tenantId = this.tenantContext.getTenantId();
       const audit = await this.prismaService.$transaction(async (tx) => {
+        if (actor.tenantId !== tenantId) throw new ForbiddenException('Actor tenant does not match active tenant');
         await tx.$executeRaw(Prisma.sql`SELECT pg_advisory_xact_lock(hashtext(${purchaseOrderInboundLockKey(tenantId, poId)}))`);
         const po = await tx.procPurchaseOrder.findFirst({ where: { id: poId, tenantId } });
         if (!po) throw new NotFoundException('Purchase order not found');
         assertLegacyPurchaseOrder(po);
         if (po.sourceDemandGroupId) throw new ConflictException('Award-backed purchase orders must use the evidence-backed send, amend, confirm, exception, cancel, or logistics actions');
         const allowed = PO_TRANSITIONS[po.status] ?? [];
+        if (newStatus !== po.status && (newStatus === 'sent' || newStatus === 'confirmed_by_supplier')) {
+          await checkPurchaseOrder(tx, po, actor, 'legacy_' + newStatus, newStatus === 'confirmed_by_supplier' && po.status !== 'draft');
+        }
         if (newStatus !== po.status && !allowed.includes(newStatus)) throw new BadRequestException(`Cannot change purchase order status from '${po.status}' to '${newStatus}'. Allowed: ${allowed.join(', ') || 'none'}`);
         await tx.procPurchaseOrder.update({ where: { id: poId, tenantId }, data: { status: newStatus, timelineJson: [{ at: new Date().toISOString(), label: `Status changed: ${po.status} → ${newStatus}`, actor: actor.displayName || actor.login }, ...(Array.isArray(po.timelineJson) ? po.timelineJson : [])] as Prisma.InputJsonValue } });
         return this.auditService.recordEventDurably({ actorUserId: actor.id, actorLogin: actor.login, action: 'purchase_order.status_changed', entityType: 'purchase_order', entityId: poId, entityLabel: po.poNo, detail: { oldStatus: po.status, newStatus } }, randomUUID(), tx);
@@ -747,6 +758,37 @@ export class ProcurementService implements OnModuleInit {
       throw new BadRequestException('alternativeProductName must be a string or null');
     }
 
+    const trimmed = alternativeProductName?.trim().slice(0, 500) || null;
+    if (this.prismaService.connectionEnabled) {
+      const tenantId = this.tenantContext.getTenantId();
+      const event = await this.prismaService.$transaction(async (tx) => {
+        if (actor.tenantId !== tenantId) throw new ForbiddenException('Actor tenant does not match active tenant');
+        await tx.$executeRaw(Prisma.sql`SELECT pg_advisory_xact_lock(hashtext(${purchaseOrderInboundLockKey(tenantId, poId)}))`);
+        const po = await tx.procPurchaseOrder.findFirst({ where: { id: poId, tenantId } });
+        if (!po) throw new NotFoundException('Purchase order not found');
+        assertLegacyPurchaseOrder(po);
+        const lines = Array.isArray(po.linesJson) ? structuredClone(po.linesJson) : [];
+        const line = lines.find((value) => value && typeof value === 'object' && !Array.isArray(value) && value.id === lineId);
+        if (!line || typeof line !== 'object' || Array.isArray(line)) throw new NotFoundException('Purchase order line not found');
+        line.alternativeProductName = trimmed;
+        line.isSubstitution = trimmed !== null;
+        await checkPurchaseOrder(tx, { ...po, linesJson: lines }, actor, 'substitution');
+        const label = trimmed ? `Substitution set: "${line.requestedText}" → "${trimmed}"` : `Substitution removed for "${line.requestedText}"`;
+        await tx.procPurchaseOrder.update({ where: { id: poId, tenantId }, data: {
+          linesJson: lines as Prisma.InputJsonArray, timelineJson: [
+            { at: new Date().toISOString(), label, actor: actor.displayName || actor.login },
+            ...(Array.isArray(po.timelineJson) ? po.timelineJson : []),
+          ] as Prisma.InputJsonArray,
+        } });
+        return this.auditService.recordEventDurably({ actorUserId: actor.id, actorLogin: actor.login,
+          action: 'purchase_order.line_substitution', entityType: 'purchase_order', entityId: poId,
+          entityLabel: po.poNo, detail: { lineId, alternativeProductName: trimmed, isSubstitution: trimmed !== null } }, randomUUID(), tx);
+      });
+      this.invalidateCurrentTenantBucket();
+      this.auditService.rememberEvent(event);
+      return this.getPurchaseOrderWorkspace(poId);
+    }
+
     const bucket = await this.getBucket();
     const record = bucket.purchaseOrders.find((r) => r.purchaseOrder.id === poId);
     if (!record) throw new NotFoundException('Purchase order not found');
@@ -754,7 +796,6 @@ export class ProcurementService implements OnModuleInit {
     const line = record.lines.find((l) => l.id === lineId);
     if (!line) throw new NotFoundException('Purchase order line not found');
 
-    const trimmed = alternativeProductName?.trim().slice(0, 500) || null;
     line.alternativeProductName = trimmed;
     line.isSubstitution = line.alternativeProductName !== null;
 

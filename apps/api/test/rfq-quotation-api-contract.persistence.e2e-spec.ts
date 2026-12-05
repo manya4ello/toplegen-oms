@@ -91,7 +91,7 @@ persistenceDescribe('BUG-231 actual guarded HTTP/PostgreSQL contract', () => {
     rfqs = new RfqsService({} as never, prisma, audit, alerts as never,
       tenantContext, handoffs);
     quotations = new QuotationsService(rfqs, prisma, {} as never, audit,
-      { getPricingForLine: async () => ({ sellingPrice: 0, marginPct: 0,
+      { getMinimumMarginPct: () => 10, getPricingForLine: async () => ({ sellingPrice: 0, marginPct: 0,
         belowMinMargin: false, appliedRule: null }),
         getMarginForPrice: () => ({ marginPct: 0, belowMinMargin: false }) } as never,
       alerts as never, tenantContext, handoffs,

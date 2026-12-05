@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
   OnModuleInit,
@@ -15,7 +16,7 @@ import { AuditService } from '../users/audit.service';
 import { AlertsService } from '../alerts/alerts.service';
 import { HandoffsService } from '../handoffs/handoffs.service';
 import { InventoryService } from '../inventory/inventory.service';
-import { lockInventoryStock } from '../inventory/inventory-stock-lock';
+import { claimReceiptOptions, postClaimInventoryReturn, validateReceiptLines, type ClaimReturnCommand } from './claim-inventory-return';
 import {
   cloneDefaultClaims,
   DEFAULT_CLAIMS,
@@ -30,6 +31,7 @@ import type {
   ClaimWorkspace,
   CloseClaimRequest,
   CreateClaimRequest,
+  ReceiveClaimRequest,
   ReviewClaimRequest,
   ResolveClaimRequest,
 } from './claims.types';
@@ -305,15 +307,16 @@ export class ClaimsService implements OnModuleInit {
     input: ResolveClaimRequest,
     actor: AuthUser,
   ): Promise<ClaimWorkspace> {
+    const requested = input.postInventoryReturn === true;
+    if (requested && input.decision === 'accepted') this.requireWarehousePermission(actor);
     return this.transitionClaim({
       claimId, actor, target: input.decision, expectedUpdatedAt: input.expectedUpdatedAt,
       auditAction: `claim.${input.decision}`,
       auditDetail: {
         resolutionType: input.resolutionType ?? null,
         resolutionNote: input.resolutionNote ?? null,
-        inventoryReturnPosted: input.postInventoryReturn ?? false,
       },
-      postInventoryReturn: input.postInventoryReturn === true && input.decision === 'accepted',
+      inventoryReturn: { requested, eligible: input.decision === 'accepted' },
       apply: (record, now) => {
         record.claim.resolutionType = input.resolutionType ?? null;
         record.claim.resolutionNote = input.resolutionNote ?? null;
@@ -324,6 +327,41 @@ export class ClaimsService implements OnModuleInit {
           label: `Claim ${input.decision}. Resolution: ${input.resolutionType ?? 'none'}.${input.resolutionNote ? ` Note: ${input.resolutionNote}` : ''}`,
           actor: actor.displayName,
         });
+      },
+    });
+  }
+
+  private requireWarehousePermission(actor: AuthUser): void {
+    if (!actor.permissions.includes('inventory.write')) {
+      throw new ForbiddenException({ code: 'MISSING_PERMISSION', missingPermissions: ['inventory.write'],
+        message: 'Recording a physical return requires inventory.write' });
+    }
+  }
+
+  async getReceiptOptions(claimId: string) {
+    const record = await this.getRecord(claimId);
+    if (record.claim.claimType !== 'from_customer' || !this.prismaService.connectionEnabled) {
+      throw new ConflictException('Receipt options require a customer claim and durable warehouse records');
+    }
+    return claimReceiptOptions(record, this.tenantContext.getTenantId(), this.prismaService);
+  }
+
+  async receiveReturn(claimId: string, input: ReceiveClaimRequest, actor: AuthUser): Promise<ClaimWorkspace> {
+    this.requireWarehousePermission(actor);
+    if (typeof input?.expectedUpdatedAt !== 'string' || !input.expectedUpdatedAt) {
+      throw new BadRequestException('A physical return requires the current claim version');
+    }
+    const lines = validateReceiptLines(input.lines);
+    if (!this.prismaService.connectionEnabled) {
+      throw new ConflictException('A physical receipt requires durable warehouse and shipment records');
+    }
+    return this.transitionClaim({
+      claimId, actor, expectedUpdatedAt: input.expectedUpdatedAt,
+      auditAction: 'claim.return_received', auditDetail: {},
+      inventoryReturn: { requested: true, eligible: true, lines },
+      apply: (record, at) => {
+        if (record.claim.claimType !== 'from_customer') throw new BadRequestException('Select a customer claim');
+        record.timeline.unshift({ at, actor: actor.displayName, label: 'Customer return receipt requested' });
       },
     });
   }
@@ -371,11 +409,11 @@ export class ClaimsService implements OnModuleInit {
   private async transitionClaim(input: {
     claimId: string;
     actor: AuthUser;
-    target: ClaimStatus;
+    target?: ClaimStatus;
     expectedUpdatedAt?: string;
     auditAction: string;
     auditDetail: Record<string, unknown>;
-    postInventoryReturn?: boolean;
+    inventoryReturn?: ClaimReturnCommand;
     apply: (record: ClaimRecord, now: string) => void;
   }): Promise<ClaimWorkspace> {
     return this.withClaimTransitionLock(input.claimId, async () => {
@@ -389,21 +427,33 @@ export class ClaimsService implements OnModuleInit {
         current: ClaimRecord,
         status: string,
         version: string,
-        postInventory: boolean,
         tx?: Prisma.TransactionClient,
       ) => {
-        this.assertTransition(status, input.target);
+        if (input.target) this.assertTransition(status, input.target);
         if (input.expectedUpdatedAt !== undefined && input.expectedUpdatedAt !== version) {
           throw noIdempotencyEffect(new ConflictException({ code: 'STALE_CLAIM_VERSION', message: 'Claim changed. Reload before retrying.' }));
         }
         const next = structuredClone(current);
         const nextAt = new Date(Math.max(Date.now(), Date.parse(version) + 1)).toISOString();
-        next.claim.status = input.target;
+        if (input.target) next.claim.status = input.target;
         next.claim.updatedAt = nextAt;
         input.apply(next, nextAt);
         next.claim.isOverdue = this.isOverdue(next.claim);
-        if (postInventory) await this.postClaimInventoryReturn(next, input.actor, tx);
+        if (input.inventoryReturn) {
+          const event = next.timeline[0];
+          if (!event || event.at !== nextAt) throw new Error('Claim transition has no current timeline event');
+          const receipt = await postClaimInventoryReturn(next, input.inventoryReturn, this.inventoryService,
+            tenantId, input.actor.displayName, tx);
+          event.inventoryReturn = receipt;
+          if (input.inventoryReturn.lines && receipt.posted) event.label = 'Customer return received';
+        }
         return next;
+      };
+
+      const auditDetail = (draft: ClaimRecord) => {
+        const receipt = draft.timeline[0]?.inventoryReturn;
+        return receipt ? { ...input.auditDetail, inventoryReturnRequested: receipt.requested,
+          inventoryReturnPosted: receipt.posted, inventoryReturn: receipt } : input.auditDetail;
       };
 
       let next: ClaimRecord;
@@ -428,7 +478,7 @@ export class ClaimsService implements OnModuleInit {
           current.claim.resolvedAt = row.resolvedAt?.toISOString() ?? null;
           current.timeline = structuredClone(row.timelineJson as ClaimRecord['timeline']);
           const draft = await transition(
-            current, row.status, row.updatedAt.toISOString(), input.postInventoryReturn === true, tx,
+            current, row.status, row.updatedAt.toISOString(), tx,
           );
           const changed = await tx.claim.updateMany({
             where: { id: input.claimId, tenantId, status: row.status, updatedAt: row.updatedAt },
@@ -450,17 +500,16 @@ export class ClaimsService implements OnModuleInit {
             entityType: 'claim',
             entityId: input.claimId,
             entityLabel: draft.claim.claimNo,
-            detail: input.auditDetail,
+            detail: auditDetail(draft),
           }, randomUUID(), tx);
           return { draft, auditEvent };
         }, { timeout: 30_000 });
         next = result.draft;
         this.auditService.rememberEvent(result.auditEvent);
-        if (input.postInventoryReturn) this.inventoryService.invalidateCache();
+        if (next.timeline[0]?.inventoryReturn?.posted) this.inventoryService.invalidateCache();
       } else {
         next = await transition(
           cached, cached.claim.status, cached.claim.updatedAt,
-          input.postInventoryReturn === true,
         );
         await this.auditService.recordEvent({
           actorUserId: input.actor.id,
@@ -469,37 +518,12 @@ export class ClaimsService implements OnModuleInit {
           entityType: 'claim',
           entityId: input.claimId,
           entityLabel: next.claim.claimNo,
-          detail: input.auditDetail,
+          detail: auditDetail(next),
         });
       }
       claims[index] = next;
       return { claim: next.claim, items: next.items, timeline: next.timeline };
     });
-  }
-
-  private async postClaimInventoryReturn(
-    record: ClaimRecord, actor: AuthUser, tx?: Prisma.TransactionClient,
-  ): Promise<void> {
-    if (tx) {
-      const products = record.items.flatMap((item) => item.productId ? [{ productId: item.productId }] : []);
-      await lockInventoryStock(tx, this.tenantContext.getTenantId(), products);
-    }
-    for (const item of record.items) {
-      if (!item.productId) continue;
-      const movement = {
-        claimId: record.claim.id,
-        claimNo: record.claim.claimNo,
-        productId: item.productId,
-        productName: item.productName,
-        quantity: item.quantity,
-        uomCode: item.uomCode,
-        eventType: record.claim.claimType === 'from_customer'
-          ? 'return_from_customer' : 'return_to_supplier',
-        actorName: actor.displayName,
-      } as const;
-      if (tx) await this.inventoryService.createClaimMovement(movement, tx);
-      else await this.inventoryService.createClaimMovement(movement);
-    }
   }
 
   private toListItem(claim: ClaimDetail, items: ClaimItemRecord[]): ClaimListItem {

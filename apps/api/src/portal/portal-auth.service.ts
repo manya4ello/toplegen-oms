@@ -113,6 +113,10 @@ export class PortalAuthService {
     const normalizedEmail = email.toLowerCase().trim();
     const lockoutId = `portal:${normalizedEmail}`;
     if (recovery?.userType === 'portal_user' && recovery.recoveryTenantId) {
+      const beforeLock = await this.prisma.portalUser.findUnique({
+        where: { id: recovery.userId }, select: { passwordHash: true },
+      });
+      const proof = { hash: beforeLock?.passwordHash, matched: verifyLoginPassword(password, beforeLock?.passwordHash) };
       const result = await this.prisma.$transaction(async (tx) => {
         if (!(await lockPortalUserFence(tx, recovery.userId))) return null;
         const current = await tx.portalUser.findUnique({
@@ -141,6 +145,7 @@ export class PortalAuthService {
           context,
           tx,
           recovery.recoveryTenantId!,
+          proof,
         );
       });
       if (result) return result;
@@ -167,9 +172,10 @@ export class PortalAuthService {
     context?: { ip?: string | null; userAgent?: string | null },
     transaction?: Prisma.TransactionClient,
     recoveryTenantId?: string,
+    checked?: { hash?: string | null; matched: boolean },
   ): Promise<{ token: string; tenants: TenantSummary[] }> {
     if (!user || !user.passwordHash) {
-      verifyLoginPassword(password);
+      if (!checked) verifyLoginPassword(password);
       await this.loginLockout.record({
         ...context,
         identifier: lockoutId,
@@ -178,7 +184,9 @@ export class PortalAuthService {
       throw new UnauthorizedException('Invalid email or password');
     }
 
-    if (!verifyLoginPassword(password, user.passwordHash)) {
+    const matched = checked ? checked.matched && checked.hash === user.passwordHash
+      : verifyLoginPassword(password, user.passwordHash);
+    if (!matched) {
       await this.loginLockout.record({
         ...context,
         identifier: lockoutId,
@@ -573,11 +581,18 @@ export class PortalAuthService {
     password: string,
   ): Promise<{ token: string }> {
     const initial = await this.findValidMembership(token);
+    const previousHash = initial.portalUser.passwordHash;
+    const verified = previousHash ? verifyPassword(password, previousHash) : false;
+    if (!previousHash) assertNewPassword(password);
+    const newHash = previousHash ? null : hashPassword(password);
     return this.prisma.$transaction(async (tx) => {
       if (!(await lockPortalUserFence(tx, initial.portalUserId)))
         throw new NotFoundException('Invite not found');
       const membership = await this.findValidMembership(token, tx);
 
+      if (membership.portalUserId !== initial.portalUserId || membership.portalUser.passwordHash !== previousHash) {
+        throw new UnauthorizedException('Account credentials changed. Retry the invitation.');
+      }
       // BUG-141: a PortalUser is GLOBAL (one row per email, shared across every
       // supplier/tenant). Accepting an invite must NEVER overwrite an existing
       // password — otherwise a tenant owner who invites a victim's email could set
@@ -585,7 +600,7 @@ export class PortalAuthService {
       // victim's other suppliers' data).
       if (membership.portalUser.passwordHash) {
         // Returning user: require their EXISTING password to accept; do not change it.
-        if (!verifyPassword(password, membership.portalUser.passwordHash)) {
+        if (!verified) {
           throw new UnauthorizedException(
             'An account already exists for this email. Enter your existing portal password to accept the invitation.',
           );
@@ -596,11 +611,10 @@ export class PortalAuthService {
         });
       } else {
         // First-time setup: set the password the user just chose.
-        assertNewPassword(password);
         await tx.portalUser.update({
           where: { id: membership.portalUserId },
           data: {
-            passwordHash: hashPassword(password),
+            passwordHash: newHash,
             lastLoginAt: new Date(),
           },
         });

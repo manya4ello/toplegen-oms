@@ -202,7 +202,7 @@ describePostgres.each([
       const loadedBy = async (tenantId: string) => {
         const fresh = settings();
         await as(tenantId, () => fresh.loadFromDb());
-        return fresh.get('min_margin_pct');
+        return as(tenantId, () => fresh.get('min_margin_pct'));
       };
 
       await expect(loadedBy(tenantB)).resolves.toBe('15');

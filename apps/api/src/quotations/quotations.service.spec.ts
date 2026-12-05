@@ -342,7 +342,7 @@ describe('QuotationsService', () => {
   let prisma: any;
   let audit: { recordEvent: jest.Mock };
   let alerts: { createAlert: jest.Mock };
-  let pricing: { getMarginForPrice: jest.Mock; getPricingForLine: jest.Mock };
+  let pricing: { getMinimumMarginPct: () => number; getMarginForPrice: jest.Mock; getPricingForLine: jest.Mock };
   let rfqs: Record<string, jest.Mock>;
   let currencies: { getRateForDate: jest.Mock; convertCross: jest.Mock };
   let vat: { list: jest.Mock; getDefaultForCountry: jest.Mock };
@@ -358,6 +358,7 @@ describe('QuotationsService', () => {
     companies = [];
     prisma = {
       connectionEnabled: false,
+      supplierMarginFloor: { findMany: jest.fn().mockResolvedValue([]) },
       procDemandGroup: { findFirst: jest.fn().mockResolvedValue(null) },
       catalogProduct: { findFirst: jest.fn().mockResolvedValue(null) },
       tenant: { findUnique: jest.fn().mockResolvedValue({ country: 'IL' }) },
@@ -405,6 +406,7 @@ describe('QuotationsService', () => {
         marginPct: ((price - cost) / price) * 100,
         belowMinMargin: ((price - cost) / price) * 100 < 10,
       })),
+      getMinimumMarginPct: () => 10,
       getPricingForLine: jest.fn().mockResolvedValue(aPrice(100)),
     };
     rfqs = {

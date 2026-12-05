@@ -13,6 +13,7 @@ import { LandedCostSection } from '@/app/app/landed-cost-section';
 import { TasksSection } from '@/components/tasks-section';
 import { LoadBucketActions } from './load-bucket-actions';
 import { LoadHoldActions } from './load-hold-actions';
+import { ShipmentQualityPanel } from '@/components/delivery-quality-panels';
 import { LoadPriorityActions } from './load-priority-actions';
 import { ShipmentDocumentsPanel } from './shipment-documents-panel';
 import { ShipmentExecutionForm } from './shipment-execution-form';
@@ -497,6 +498,7 @@ export default async function ShipmentDetailPage({
               </div>
             </article>
 
+            <ShipmentQualityPanel workspace={workspace} token={token} locale={locale}/>
             <TasksSection
               entityParam="shipmentId"
               entityId={workspace.shipment.id}

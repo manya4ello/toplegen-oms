@@ -11,6 +11,8 @@ import { PurchaseOrderCommitmentService } from './purchase-order-commitment.serv
 import { purchaseOrderInboundLockKey } from './purchase-order-inbound-lock';
 import { ProcurementService } from './procurement.service';
 import { stableStringify } from '../common/idempotency.service';
+import { ProcurementComparisonService } from './comparison.service';
+import { SupplierQualificationController } from './supplier-qualification.controller';
 
 jest.setTimeout(90_000);
 
@@ -385,10 +387,14 @@ describePostgres('purchase-order commitment PostgreSQL contract', () => {
       });
       await prisma.procSupplierOffer.deleteMany({ where: { tenantId } });
       await prisma.procSupplierInquiry.deleteMany({ where: { tenantId } });
-      await prisma.procDemandGroupItem.deleteMany({ where: { demandGroupId } });
+      await prisma.procDemandGroupItem.deleteMany({ where: { demandGroup: { tenantId } } });
       await prisma.procDemandGroup.deleteMany({ where: { tenantId } });
       await prisma.authAuditEvent.deleteMany({ where: { tenantId } });
       await prisma.salesOrder.deleteMany({ where: { tenantId } });
+      await prisma.procSupplierQualificationCheck.deleteMany({ where: { tenantId } });
+      await prisma.procSupplierQualificationDecision.deleteMany({ where: { tenantId } });
+      await prisma.procSupplierQualificationScope.deleteMany({ where: { tenantId } });
+      await prisma.catalogProduct.deleteMany({ where: { tenantId } });
       await prisma.crmCompany.deleteMany({ where: { tenantId } });
       await prisma.authUser.deleteMany({ where: { tenantId } });
       await prisma.$disconnect();
@@ -938,6 +944,122 @@ describePostgres('purchase-order commitment PostgreSQL contract', () => {
     expect(await prisma.procPurchaseOrderOperation.count({ where: { tenantId, purchaseOrderId, kind: 'cancel' } })).toBe(0);
   });
 
+  it('checks the current decision at reviewed-line award, PO conversion and actual send, with atomic refusal and retry', async () => {
+    const qualifications = new SupplierQualificationController(prisma, audit);
+    const matrix = new ProcurementComparisonService(prisma, tenantContext as never, audit, {} as never);
+    await prisma.crmCompanyRole.createMany({ data: [supplierAId,supplierBId].map((companyId) => ({companyId, roleType: 'supplier'})) });
+    const sku = await prisma.catalogProduct.create({ data: { tenantId, defaultName: 'Qualification test valve', baseUomCode: 'pcs', categoryName: 'Valves' } });
+    const orderId = randomUUID(), orderNo = 'SO-QUAL-' + orderId, sourceLineId = randomUUID();
+    const sourceLine = {id:sourceLineId,requestedText:'Valve',productName:'Valve',productId:sku.id,quantity:1,
+      openQty:1,reservedQty:0,procuredQty:0,uom:'pcs'};
+    await prisma.salesOrder.create({data:{id:orderId,tenantId,orderNo,status:'confirmed',companyId:customerCompanyId,
+      customerCompanyName:'Qualification customer',responsibleUserId:actor.id,responsibleUserName:actor.displayName,
+      currencyCode:'USD',totalAmount:'USD 20.00',promisedDate:'2099-09-30',linkedQuotationNo:'',linkedRfqNo:'',
+      paymentTerms:'Net 30',incoterm:'EXW',balanceSummary:'',nextAction:'Source valve',origin:'direct',
+      sourceType:'customer_purchase_order',sourceReference:'QUAL-' + orderId,linesJson:[sourceLine],
+      fulfillmentJson:{openQty:1},linkedQuotationJson:{},linkedShipmentsJson:[],timelineJson:[],confirmedAt:new Date()}});
+    const group = await prisma.procDemandGroup.create({ data: { tenantId, label: 'Additional sourcing', status: 'open',
+      baseCurrency: 'USD', sourceSalesOrderId: orderId, sourceSalesOrderNoSnapshot: orderNo } });
+    const item = await prisma.procDemandGroupItem.create({ data: { demandGroupId: group.id, description: 'Valve', needQty: 1,
+      awardedQty: 0, uom: 'pcs', sourceType: 'sales_order_line', sourceId: sourceLineId } });
+    const inquiry = await prisma.procSupplierInquiry.create({ data: { tenantId, inquiryNo: randomUUID(), status: 'answered',
+      supplierCompanyId: supplierAId, supplierCompanyName: 'Disposable Supplier A', linkedOrderNo: orderNo, demandGroupId: group.id,
+      responsibleUser: actor.displayName, requestedAt: new Date(), linesCount: 1 } });
+    const offer = await prisma.procSupplierOffer.create({ data: { tenantId, offerNo: randomUUID(), inquiryId: inquiry.id,
+      supplierInquiryId: inquiry.id, supplierCompanyName: inquiry.supplierCompanyName, status: 'reviewed', totalAmount: 'USD 20.00',
+      currencyCode: 'USD', leadTimeDays: 1, linkedOrderNo: orderNo, paymentTerms: 'Net 30', incoterm: 'EXW' } });
+    const line = await prisma.procSupplierOfferLine.create({ data: {offerId: offer.id, demandItemId: item.id,
+      description: 'Valve', unitPrice: 20, currency: 'USD'} });
+    const scope = await qualifications.setScope({ kind: 'category', value: 'Valves', enabled: true,
+      expectedRevision: 0, reason: 'Inspect safety-critical valves' },actor);
+    const base = { scopeId: scope.id, criteria: 'Valve matches specification', evidence: 'Receiving Q-42',
+      reason: 'Inspector decision', reviewDueAt: '2099-01-01T00:00:00Z' };
+    const decide = (id: string, revision: number, outcome: string, dates = {}) => qualifications.recordDecision(id,
+      { ...base, expectedRevision: revision, outcome, ...dates }, actor);
+    const award = () => matrix.award(group.id, {awards: [{offerLineId: line.id, qty: 1}]}, actor, 'qualification-award');
+    await expect(award()).rejects.toMatchObject({response: { reason: 'product_unverified' }});
+    await prisma.procSupplierOfferLine.update({where: {id: line.id}, data: { productId: sku.id }});
+    await decide(supplierBId,0,'approved');
+    await expect(award()).rejects.toMatchObject({response: {reason: 'not_evaluated'}});
+    const replacement = await prisma.catalogProduct.create({data: {tenantId,defaultName:'Alternative kit',categoryName:'Kits',baseUomCode:'pcs'}});
+    await prisma.procDemandGroupItem.update({where: {id:item.id},data: {productId:sku.id}});
+    await prisma.procSupplierOfferLine.update({where: {id:line.id},data: {alternativeProductId:replacement.id}});
+    expect((await matrix.getComparison(group.id)).cells[0]?.qualification).toEqual({allowed:false,reason:'not_evaluated'});
+    await expect(award()).rejects.toMatchObject({response:{reason:'not_evaluated'}});
+    expect(await prisma.procDemandAward.count({where: {tenantId, demandGroupId: group.id}})).toBe(0);
+    await decide(supplierAId,0,'approved');
+    const awardResult = await award();
+    expect(awardResult.awardIds).toHaveLength(1);
+    await decide(supplierAId,1,'blocked');
+    const convert = () => service.convertAwards(group.id,actor,'qualification-convert');
+    await expect(convert()).rejects.toMatchObject({response: {reason:'blocked'}});
+    expect(await prisma.procPurchaseOrder.count({where: {tenantId, sourceDemandGroupId: group.id}})).toBe(0);
+    await decide(supplierAId,2,'exception',{validUntil: '2099-01-01T00:00:00Z'});
+    const converted = await convert();
+    expect(converted.purchaseOrders).toHaveLength(1);
+    const poId = converted.purchaseOrders[0]!.id;
+    await decide(supplierAId,3,'exception',{validFrom:'2020-01-01T00:00:00Z',validUntil:'2020-02-01T00:00:00Z'});
+    const message = evidence(1,'qualification-send');
+    const send = () => service.send(poId,message,actor,'qualification-send');
+    await expect(send()).rejects.toMatchObject({response: {reason:'expired'}});
+    expect(await prisma.procPurchaseOrderCommunication.count({where: {tenantId,purchaseOrderId:poId}})).toBe(0);
+    // Hold the real decision transaction after its insert, before COMMIT.
+    // The concurrent send must wait for the exclusive qualification lock.
+    const reviewFirst = holdTransactionBeforeCommit();
+    const heldReview = new SupplierQualificationController(reviewFirst.client,audit);
+    const block = heldReview.recordDecision(supplierAId,{ ...base, expectedRevision:4, outcome:'blocked' },actor);
+    await Promise.race([reviewFirst.staged,block]);
+    const racingSend = send().then(() => null, (error: unknown) => error);
+    try {
+      expect(await observesAdvisoryLockWait('supplier-qualification:' + tenantId,racingSend)).toBe(true);
+    } finally { reviewFirst.release(); }
+    await block;
+    expect(await racingSend).toMatchObject({response: {reason:'blocked'}});
+    expect(await prisma.procSupplierQualificationCheck.count({where:{tenantId,subjectId:poId,action:'send'}})).toBe(0);
+    expect(await prisma.procPurchaseOrderCommunication.count({where:{tenantId,purchaseOrderId:poId}})).toBe(0);
+    await expect(send()).rejects.toMatchObject({response: {reason:'blocked'}});
+    await decide(supplierAId,5,'exception',{validUntil:'2099-01-01T00:00:00Z'});
+    // Reverse the order. The send has written its evidence in an uncommitted
+    // real transaction; the next review cannot change the decision it used.
+    const sendFirst = holdTransactionBeforeCommit();
+    const heldSend = new PurchaseOrderCommitmentService(sendFirst.client,tenantContext as never,audit,
+      new TasksService(prisma,tenantContext as never,audit,{createHandoff:jest.fn(),cancelPendingForEntity:jest.fn()} as never),alerts);
+    const sending = heldSend.send(poId,message,actor,'qualification-send');
+    await Promise.race([sendFirst.staged,sending]);
+    const nextBlock = decide(supplierAId,6,'blocked');
+    try {
+      expect(await observesAdvisoryLockWait('supplier-qualification:' + tenantId,nextBlock)).toBe(true);
+    } finally { sendFirst.release(); }
+    await expect(sending).resolves.toMatchObject({purchaseOrder: {status:'sent'}});
+    await nextBlock;
+    const snapshot = await prisma.procSupplierQualificationCheck.findMany({where: {tenantId,subjectId: {in:[poId,...awardResult.awardIds]}}});
+    expect(snapshot).toHaveLength(3);
+    expect(snapshot).toEqual(expect.arrayContaining([
+      expect.objectContaining({action:'award',evidenceJson:[expect.objectContaining({revision:1,result:'approved'})]}),
+      expect.objectContaining({action:'create_from_award',evidenceJson:[expect.objectContaining({revision:3,result:'exception'})]}),
+      expect.objectContaining({action:'send',evidenceJson:[expect.objectContaining({revision:6,result:'exception'})]}),
+    ]));
+
+    const legacyOffer = await prisma.procSupplierOffer.create({ data: { tenantId, offerNo: randomUUID(), inquiryId: inquiry.id,
+      supplierCompanyName: inquiry.supplierCompanyName, status: 'reviewed', totalAmount: 'USD 20.00',
+      currencyCode: 'USD', leadTimeDays: 1, linkedOrderNo: orderNo, paymentTerms: 'Net 30', incoterm: 'EXW' } });
+    const salesProjection = { order: { id: orderId, orderNo, status: 'confirmed' }, lines: [sourceLine] };
+    const legacy = new ProcurementService({ listSalesOrders: async () => [salesProjection.order],
+      getSalesOrderWorkspace: async () => salesProjection } as never, prisma, audit, alerts, tenantContext as never,
+      { createHandoff: jest.fn() } as never, {} as never);
+    await expect(legacy.createPurchaseOrderFromOffer(legacyOffer.id,actor)).rejects.toMatchObject({response: {reason:'blocked'}});
+    expect(await prisma.procPurchaseOrder.count({where: {tenantId,sourceOfferId:legacyOffer.id}})).toBe(0);
+    await decide(supplierAId,7,'approved');
+    const direct = await legacy.createPurchaseOrderFromOffer(legacyOffer.id,actor);
+    expect(direct.purchaseOrder.status).toBe('draft');
+    await decide(supplierAId,8,'blocked');
+    await expect(legacy.updatePurchaseOrderStatus(direct.purchaseOrder.id,'sent',actor)).rejects.toMatchObject({response: {reason:'blocked'}});
+    await decide(supplierAId,9,'approved');
+    await expect(legacy.updatePurchaseOrderStatus(direct.purchaseOrder.id,'sent',actor)).resolves.toMatchObject({purchaseOrder: {status:'sent'}});
+    await expect(legacy.setLineSubstitution(direct.purchaseOrder.id,direct.lines[0]!.id,'Unmapped substitute',actor))
+      .rejects.toMatchObject({response: {reason:'product_unverified'}});
+  });
+
   async function workspaceFor(supplierCompanyId: string, currencyCode: string) {
     const purchaseOrder = purchaseOrders.find(
       (row) =>
@@ -971,9 +1093,30 @@ describePostgres('purchase-order commitment PostgreSQL contract', () => {
   }
 
   async function observesPurchaseOrderLockWait(purchaseOrderId: string, contender: Promise<unknown>) {
-    const lockKey = purchaseOrderInboundLockKey(tenantId, purchaseOrderId);
+    return observesAdvisoryLockWait(purchaseOrderInboundLockKey(tenantId,purchaseOrderId),contender);
+  }
+
+  function holdTransactionBeforeCommit() {
+    let stage!: () => void, release!: () => void;
+    const staged = new Promise<void>((done) => { stage = done; });
+    const barrier = new Promise<void>((done) => { release = done; });
+    const client = new Proxy(prisma, { get(target,key) {
+      if (key === '$transaction') return <T>(callback: (tx: Prisma.TransactionClient) => Promise<T>) =>
+        target.$transaction(async (tx) => {
+          const result = await callback(tx);
+          stage();
+          await barrier;
+          return result;
+        }, {timeout:30000});
+      const value = Reflect.get(target,key,target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    }});
+    return {client,staged,release};
+  }
+
+  async function observesAdvisoryLockWait(lockKey: string, contender: Promise<unknown>) {
     let completed = false;
-    void contender.then(() => { completed = true; });
+    void contender.then(() => { completed = true; }, () => { completed = true; });
     const deadline = Date.now() + 2_000;
     while (!completed && Date.now() < deadline) {
       const [result] = await prisma.$queryRaw<Array<{ waiting: boolean }>>(Prisma.sql`

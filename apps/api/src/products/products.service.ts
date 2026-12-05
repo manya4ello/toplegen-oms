@@ -23,6 +23,7 @@ import { stableStringify } from '../common/idempotency.service';
 import type { PagedResponse } from '../common/pagination';
 import { cloneDefaultProducts, DEFAULT_PRODUCTS } from './products.seed';
 import { normalizeCreateProductInput, normalizeUpdateProductInput } from './products.input';
+import { productStockProjection, unavailableStock } from './product-stock-projection';
 import { lockInventoryStock } from '../inventory/inventory-stock-lock';
 import {
   heldQuantities,
@@ -328,7 +329,9 @@ export class ProductsService implements OnModuleInit {
       if (!product) {
         throw new NotFoundException('Product not found');
       }
-      return this.toProductWorkspace(product, actor);
+      const workspace = this.toProductWorkspace(product, actor);
+      const {availability,openPurchaseOrders} = await productStockProjection(this.prismaService,product.tenantId,productId,actor);
+      return {...workspace,availability,procurementContext:{...workspace.procurementContext, openPurchaseOrders}};
     }
 
     await this.ensureCache();
@@ -340,7 +343,7 @@ export class ProductsService implements OnModuleInit {
       throw new NotFoundException('Product not found');
     }
 
-    return product;
+    return {...product,availability:unavailableStock(),procurementContext:{...product.procurementContext,openPurchaseOrders:null}};
   }
 
   async findProductsByBarcode(barcode: string): Promise<
@@ -953,19 +956,12 @@ export class ProductsService implements OnModuleInit {
           ? `${link.lastPriceCurrencyCode ?? ''} ${link.lastKnownPrice.toString()}`.trim()
           : '',
       })),
-      availability: (product.availabilityJson as
-        | ProductWorkspace['availability']
-        | null) ?? {
-        onHand: 0,
-        reserved: 0,
-        available: 0,
-      },
-      procurementContext: (product.procurementContextJson as
-        | ProductWorkspace['procurementContext']
-        | null) ?? {
+      availability: unavailableStock(),
+      procurementContext: {
         activeRfqs: 0,
-        openPurchaseOrders: 0,
         pendingSupplierOffers: 0,
+        ...(product.procurementContextJson as Partial<ProductWorkspace['procurementContext']> | null),
+        openPurchaseOrders: null,
       },
     };
   }

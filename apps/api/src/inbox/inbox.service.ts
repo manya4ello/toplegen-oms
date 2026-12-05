@@ -34,6 +34,8 @@ import {
 import type { IncomingMessengerMessage } from '../messenger/messenger.interface';
 import { SseService } from '../events/sse.service';
 import { InboxClassifierService } from './inbox-classifier.service';
+import { InboxWorkMatchService, matchWindow } from './inbox-work-match.service';
+import { recheckSince, type WorkMatch } from './inbox-work-match';
 import { InboxEntityLinkService } from './inbox-entity-link.service';
 import { CaptureService } from '../capture/capture.service';
 import type {
@@ -90,6 +92,7 @@ export class InboxService implements OnModuleInit {
     private readonly emailConnectorAccess?: EmailConnectorAccessService,
     @Optional()
     private readonly machineMessagePolicy?: InboxMachineMessagePolicyService,
+    @Optional() private readonly workMatches?: InboxWorkMatchService,
   ) {}
 
   private readonly captureActor: CaptureActor = {
@@ -107,6 +110,10 @@ export class InboxService implements OnModuleInit {
 
     // Buckets load lazily per tenant via getThreads(); only seed at startup.
     await this.seedIfNeeded();
+    if(this.workMatches && process.env.NODE_ENV !== 'test') {
+      this.matchTimer=setInterval(()=>{void this.recheckWork().catch(()=>this.logger.warn('Inbox work recheck deferred'));},600000);
+      this.matchTimer.unref();
+    }
   }
 
   /**
@@ -114,6 +121,32 @@ export class InboxService implements OnModuleInit {
    * read AND write goes through this, so all access is scoped to the requesting
    * tenant and never sees/mutates another tenant's thread (BUG-135 Phase B).
    */
+  private matchTimer?: NodeJS.Timeout;
+  private matching = false;
+  onModuleDestroy(){ if(this.matchTimer) clearInterval(this.matchTimer); }
+  private async recheckWork(){
+    if(this.matching||!this.workMatches) return;
+    this.matching=true;
+    try {
+      const since=recheckSince(new Date(),matchWindow());
+      const tenants=await this.prismaService.tenant.findMany({where:{status:{in:['active','trial_active']}},select:{id:true}});
+      for(const tenant of tenants) await this.tenantContext.run(tenant.id,async()=>{
+        let after:string|undefined;
+        for(;;){
+          const threads=await this.prismaService.salesIntakeThread.findMany({where:{tenantId:tenant.id,sourceType:'email',status:{not:'archived'},createdAt:{gte:since},workMatchState:{not:null},workMatchRevokedAt:null,workMatchAppliedAt:null,...(after?{id:{gt:after}}:{})},select:{id:true},orderBy:{id:'asc'},take:50});
+          if(!threads.length)break;
+          const captures=await this.prismaService.captureRecord.findMany({where:{tenantId:tenant.id,sourceType:'email',primaryEntityType:'inbox_thread',primaryEntityId:{in:threads.map(t=>t.id)},disposition:{in:['controlled_new','clarification_visible']}},select:{id:true,primaryEntityId:true}});
+          for(const c of captures){if(!c.primaryEntityId)continue;
+            try {const decision=await this.workMatches!.evaluate(c.primaryEntityId,c.id,true);if(decision.closed||decision.changed)this.invalidateCommittedThreadCache(c.primaryEntityId);}
+            catch {this.logger.warn('Inbox work recheck deferred for capture '+c.id);}
+          }
+          if(threads.length<50)break;
+          after=threads[threads.length-1]!.id;
+        }
+      });
+    }finally{this.matching=false;}
+  }
+
   private getThreads(): Promise<InboxThreadRecord[]> {
     const tid = this.tenantContext.getTenantId();
     return this.threadsByTenant.get(tid) ?? this.loadBucket(tid);
@@ -278,6 +311,9 @@ export class InboxService implements OnModuleInit {
     );
     await this.markThreadRead(threadId, actor, observedInboundWatermark);
     workspace.thread.isUnread = false;
+    if(workspace.thread.sourceType==='email' && this.workMatches && this.prismaService.connectionEnabled){
+      workspace.workMatch=await this.workMatches.decision(threadId);
+    }
     return workspace;
   }
 
@@ -1238,7 +1274,7 @@ export class InboxService implements OnModuleInit {
     });
 
     // Auto-link if subject contains a [ref:TYPE-NUMBER] marker
-    if (data.subject && this.entityLinkService) {
+    if (data.subject && this.entityLinkService && (!this.prismaService.connectionEnabled || !(await this.workMatches?.decision(persisted.threadId))?.applied)) {
       this.entityLinkService
         .autoLinkFromSubject(threadId, data.subject)
         .catch((err) =>
@@ -1672,6 +1708,7 @@ export class InboxService implements OnModuleInit {
     result: import('./inbox-classifier.service').ClassificationResult,
     captureId?: string,
     durableSourceId?: string,
+    workMatch?: WorkMatch,
   ): Promise<void> {
     if (result.status === 'failed') {
       if (captureId && this.captureService) {
@@ -1703,7 +1740,7 @@ export class InboxService implements OnModuleInit {
             reason: `${result.failureCause}: ${result.failureMessage}. Source: ${sender}; subject: ${subject}.`,
             title: `Review message from ${sender}: ${subject}`,
             sourceLabel: `${sender} — ${subject}`,
-            nextAction:
+            nextAction: workMatch?.state==='differences' ? [workMatch.target?.number,...workMatch.reasons].join(' · ') :
               'Open the source thread and choose: no action required, link existing work, or create an RFQ',
             processKey: 'inbox',
           },
@@ -2273,17 +2310,29 @@ export class InboxService implements OnModuleInit {
       return;
     }
 
+    let workMatch:WorkMatch|undefined;
+    const checkWork=async()=>{
+      if(input.sourceType!=='email'||!capture||!this.workMatches||!this.prismaService.connectionEnabled)return false;
+      try{
+        const decision=await this.workMatches.evaluate(input.threadId,capture.capture.id);
+        workMatch=decision.result;
+        if(decision.closed||decision.changed)this.invalidateCommittedThreadCache(input.threadId);
+        return decision.closed;
+      }catch{this.logger.warn('Inbox matching deferred; keeping the item visible');return false;}
+    };
     if (!capture || capture.capture.classificationStatus !== 'succeeded') {
       const classification = await this.classifierService.classify(
         input.text,
         input.sourceType,
       );
+      if(await checkWork())return;
       try {
         await this.applyClassification(
           input.threadId,
           classification,
           capture?.capture.id,
           input.durableSourceId,
+          workMatch,
         );
       } catch (error) {
         if (!(error instanceof ConflictException) || !capture) throw error;
@@ -2292,7 +2341,7 @@ export class InboxService implements OnModuleInit {
         if (current?.classificationStatus !== 'succeeded') throw error;
       }
       if (classification.status === 'failed') return;
-    }
+    } else if(await checkWork())return;
 
     if (capture) {
       try {
@@ -2302,6 +2351,7 @@ export class InboxService implements OnModuleInit {
           input.senderLabel,
           input.threadId,
           input.durableSourceId,
+          workMatch,
         );
       } catch (error) {
         if (!(error instanceof ConflictException)) throw error;
@@ -2334,6 +2384,7 @@ export class InboxService implements OnModuleInit {
     senderLabel: string,
     existingThreadId?: string,
     durableSourceId?: string,
+    match?: WorkMatch,
   ): Promise<void> {
     if (!this.captureService) return;
     const threadId = record?.thread.id ?? existingThreadId;
@@ -2344,7 +2395,7 @@ export class InboxService implements OnModuleInit {
       {
         title:
           record?.thread.subject ?? `Review inbox message from ${senderLabel}`,
-        detail: record?.thread.latestMessagePreview,
+        detail: match?.target && match.state==='differences' ? [record?.thread.latestMessagePreview,match.target.number,...match.reasons].filter(Boolean).join(' · ') : record?.thread.latestMessagePreview,
         nextAction:
           'Review and classify the inbound request, then complete or hand off its operational task',
         responsibleRoleCode: 'sales',

@@ -14,6 +14,7 @@ import { AuditService } from '../users/audit.service';
 import { HandoffsService } from '../handoffs/handoffs.service';
 import type { AuthUser } from '../auth/auth.types';
 import { toTaskItem } from './task-mapper';
+import { canReviewQuality, resolveQualitySource, startQuality, transitionQuality, type QualityRecord, type QualityStart } from './corrective-action';
 import {
   ACTIVE_TASK_STATUSES,
   ACTIVE_TASK_STATUS_SET,
@@ -426,13 +427,25 @@ export class TasksService {
       shipmentId?: string;
       companyId?: string;
       claimId?: string;
+      inventoryMovementId?: string;
+      supportTicketId?: string;
     },
     actor: AuthUser,
   ): Promise<TaskItem[]> {
+    const { inventoryMovementId, supportTicketId, ...entityFilters } = filters;
+    if (inventoryMovementId && supportTicketId) throw new BadRequestException('Select one corrective-action source');
+    const sourceId = inventoryMovementId || supportTicketId;
+    if (sourceId && !actor.permissions.includes(inventoryMovementId ? 'inventory.read' : 'dashboard.read')) {
+      throw new ForbiddenException('Permission to read the source is required');
+    }
     const rows = await this.prismaService.task.findMany({
       where: {
         tenantId: this.tenantId,
-        ...filters,
+        ...entityFilters,
+        ...(sourceId && { AND: [
+          { correctiveActionJson: { path: ['sourceKind'], equals: inventoryMovementId ? 'inventory_movement' : 'support_ticket' } },
+          { correctiveActionJson: { path: ['reference'], equals: sourceId } },
+        ] }),
         ...this.visibilityWhere(actor),
       },
       include: { alerts: { where: { status: 'open' }, select: { id: true } } },
@@ -467,9 +480,18 @@ export class TasksService {
       ...(row as unknown as Record<string, unknown>),
       sourceThreadId: row.captures?.[0]?.primaryEntityId ?? null,
     });
+    const history = new Map((row.events ?? []).map(event => [event.id, event]));
+    if (item.correctiveAction && history.size >= 100) {
+      const qualityEvents = await this.prismaService.taskEvent.findMany({
+        where: { tenantId: this.tenantId, taskId: id, eventType: { startsWith: 'corrective_action_' } },
+      });
+      for (const event of qualityEvents) history.set(event.id, event);
+    }
     return {
       ...item,
-      history: (row.events ?? []).map((event) => ({
+      canManageCorrectiveAction: Boolean(actor?.permissions.includes('tasks.write') && this.canManage(item, actor)),
+      canReviewCorrectiveAction: Boolean(actor && item.correctiveAction && canReviewQuality(actor, item.assigneeId, item.correctiveAction.sourceKind)),
+      history: [...history.values()].sort((a,b) => b.createdAt.getTime() - a.createdAt.getTime()).map((event) => ({
         id: event.id,
         eventType: event.eventType,
         actorType: event.actorType,
@@ -537,11 +559,20 @@ export class TasksService {
     this.assertEnumValue(request.executorType, EXECUTOR_TYPES, 'executorType');
     this.assertEnumValue(request.sourceType, PUBLIC_SOURCE_TYPES, 'sourceType');
     const nextAction = this.assertNextAction(request.nextAction);
+    if (request.processKey?.trim() === 'corrective_action' && !request.correctiveAction) {
+      throw new BadRequestException('Start a corrective-action assessment to use this process');
+    }
     const assignee = await this.resolveAssignee(request.assigneeId);
     this.assertRoleAssignment(request.responsibleRoleCode, assignee.roles);
     const executorType = request.executorType ?? 'human';
 
     const row = await this.createWithTaskNumber(async (tx, taskNumber) => {
+      let quality: QualityRecord | undefined;
+      if (request.correctiveAction !== undefined) {
+        this.assertQualityTask(request.sourceType ?? 'manual', request.sourceId);
+        quality = await startQuality(request.correctiveAction, this.tenantId, actor, tx);
+        this.assertQualityClaim(quality, request.claimId, request.claimNo);
+      }
       const task = await tx.task.create({
         data: {
           id: randomUUID(),
@@ -585,8 +616,9 @@ export class TasksService {
           shipmentNo: request.shipmentNo || null,
           companyId: request.companyId || null,
           companyName: request.companyName || null,
-          claimId: request.claimId || null,
-          claimNo: request.claimNo || null,
+          claimId: quality?.sourceKind === 'claim' ? quality.reference : request.claimId || null,
+          claimNo: quality?.sourceKind === 'claim' ? quality.label : request.claimNo || null,
+          ...(quality && { correctiveActionJson: quality, processKey: 'corrective_action' }),
         },
       });
       await tx.taskEvent.create({
@@ -595,6 +627,7 @@ export class TasksService {
           executorType,
           nextAction,
           sourceType: request.sourceType ?? 'manual',
+          ...(quality && { correctiveAction: quality }),
         }),
       });
       if (task.assigneeId && task.assigneeId !== actor.id) {
@@ -634,6 +667,19 @@ export class TasksService {
     return this.getTask(row.id, actor);
   }
 
+  private assertQualityTask(sourceType: string, sourceId?: string | null) {
+    if (sourceType !== 'manual' || sourceId) throw new BadRequestException('Use a manually controlled task for a corrective action');
+  }
+
+  private assertQualityClaim(record: QualityRecord, claimId?: string | null, claimNo?: string | null) {
+    if (record.sourceKind !== 'claim' && (claimId || claimNo)) {
+      throw new BadRequestException('A secondary claim link is not supported on this quality task');
+    }
+    if (claimId && record.reference !== claimId) {
+      throw new BadRequestException('The quality source must match the linked claim');
+    }
+  }
+
   async updateTask(
     id: string,
     request: UpdateTaskRequest,
@@ -671,8 +717,37 @@ export class TasksService {
       }
     }
 
-    const targetStatus = request.status ?? existing.status;
-    if (existing.status === 'waiting' && targetStatus === 'done') {
+    let quality: QualityRecord | undefined;
+    let qualityDueDate: Date | undefined;
+    let qualityStatus: TaskStatus | undefined;
+    if (request.processKey?.trim() === 'corrective_action' && !existing.correctiveAction) {
+      throw new BadRequestException('Start a corrective-action assessment to use this process');
+    }
+    if (request.correctiveAction !== undefined) {
+      if (Object.keys(request).some(key => key !== 'correctiveAction')) throw new BadRequestException('Submit the corrective-action decision separately');
+      if (!existing.controlVersion || !ACTIVE_TASK_STATUS_SET.has(existing.status) || !existing.assigneeId) throw new ConflictException('An active, assigned task is required');
+      this.assertQualityTask(existing.sourceType, existing.sourceId);
+      if (existing.correctiveAction) {
+        if ((request.correctiveAction?.action === 'verify' || request.correctiveAction?.action === 'not_required')
+          && !canReviewQuality(actor, existing.assigneeId, existing.correctiveAction.sourceKind)) {
+          throw new ForbiddenException('An assigned human or work overseer with access to the source must review this decision');
+        }
+        const result = transitionQuality(existing.correctiveAction, request.correctiveAction, actor);
+        quality = result.record;
+        qualityDueDate = result.dueDate;
+        qualityStatus = result.status;
+      }
+    } else if (existing.correctiveAction) {
+      const terminal = existing.correctiveAction.phase === 'closed';
+      if ((request.status && (['done', 'canceled'].includes(request.status) || (terminal && request.status !== existing.status)))
+        || (request.processKey !== undefined && request.processKey !== 'corrective_action')
+        || (existing.correctiveAction.plan && request.dueDate !== undefined
+          && this.parseDate(request.dueDate, 'dueDate')?.toISOString() !== existing.dueDate)) {
+        throw new ConflictException('Use the corrective-action assessment or verification to complete this task');
+      }
+    }
+    const targetStatus = qualityStatus ?? request.status ?? existing.status;
+    if (!quality && existing.status === 'waiting' && targetStatus === 'done') {
       throw new BadRequestException('Resume waiting work before completing it');
     }
 
@@ -750,9 +825,9 @@ export class TasksService {
       data.waitingReason = null;
     }
 
-    if (request.status !== undefined && request.status !== existing.status) {
-      data.status = request.status;
-      data.completedAt = request.status === 'done' ? new Date() : null;
+    if (targetStatus !== existing.status) {
+      data.status = targetStatus;
+      data.completedAt = targetStatus === 'done' ? new Date() : null;
     }
 
     const resultingNextAction =
@@ -764,14 +839,34 @@ export class TasksService {
       this.assertNextAction(resultingNextAction);
     }
 
-    const eventType = this.updateEventType(request, existing.status);
+    const eventType = request.correctiveAction ? 'corrective_action_' + request.correctiveAction.action : this.updateEventType(request, existing.status);
 
     const row = await this.prismaService.$transaction(async (tx) => {
+      if (request.correctiveAction !== undefined && !quality) {
+        quality = await startQuality(request.correctiveAction as QualityStart, this.tenantId, actor, tx);
+        this.assertQualityClaim(quality, existing.claimId, existing.claimNo);
+        if (quality.sourceKind === 'claim') {
+          data.claimId = quality.reference;
+          data.claimNo = quality.label;
+        }
+      }
+      if (quality) {
+        if (request.correctiveAction?.action === 'verify' || request.correctiveAction?.action === 'not_required') {
+          const source = await resolveQualitySource(quality.sourceKind, quality.reference, this.tenantId, actor, tx);
+          if (source.reference !== quality.reference) throw new ConflictException('The original source reference has changed');
+        }
+        data.correctiveActionJson = quality;
+        data.processKey = 'corrective_action';
+        if (qualityDueDate) data.dueDate = qualityDueDate;
+      }
       const write = await tx.task.updateMany({
         where: {
           id,
           tenantId: this.tenantId,
           updatedAt: new Date(existing.updatedAt),
+          correctiveActionJson: existing.correctiveAction
+            ? { equals: existing.correctiveAction }
+            : { equals: Prisma.DbNull },
           controlVersion: existing.controlVersion,
           status: existing.status,
         },
@@ -788,6 +883,7 @@ export class TasksService {
       await tx.taskEvent.create({
         data: this.eventData(id, eventType, actor, {
           previousStatus: existing.status,
+          ...(quality && { correctiveAction: quality, dueDate: updated.dueDate?.toISOString() ?? null, assigneeId: updated.assigneeId }),
           status: updated.status,
           responsibleRoleCode: updated.responsibleRoleCode,
           executorType: updated.executorType,
@@ -858,6 +954,7 @@ export class TasksService {
     }
     if (existing.controlVersion >= 1)
       throw new ConflictException('Task is already controlled');
+    if (request.processKey?.trim() === 'corrective_action') throw new BadRequestException('Start the assessment on an active manual task');
     this.assertEnumValue(request.status, STATUSES, 'status');
     this.assertEnumValue(request.priority, PRIORITIES, 'priority');
     this.assertEnumValue(request.executorType, EXECUTOR_TYPES, 'executorType');

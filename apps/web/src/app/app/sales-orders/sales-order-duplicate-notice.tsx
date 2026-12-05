@@ -17,9 +17,11 @@ import type { SalesOrderSourceDuplicate } from './create-sales-order-model';
 export function SalesOrderDuplicateNotice({
   copy,
   duplicate,
+  sourceFileName,
 }: {
   copy: Dict['pages']['salesOrders']['createOrder']['duplicate'];
   duplicate: SalesOrderSourceDuplicate;
+  sourceFileName?: string;
 }) {
   return (
     <div
@@ -30,6 +32,9 @@ export function SalesOrderDuplicateNotice({
       <p className="mt-1">
         {copy.description.replace('{orderNo}', duplicate.orderNo)}
       </p>
+      {sourceFileName && (
+        <p className="mt-1 break-words">{copy.sourceFileNotice.replace('{file}', () => sourceFileName)}</p>
+      )}
       <Link
         href={`/app/sales-orders/${duplicate.salesOrderId}`}
         className="mt-2 inline-flex h-8 items-center justify-center rounded-input border border-tone-warning-bd bg-surface px-3 text-xs font-medium text-text-1 transition hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-border"

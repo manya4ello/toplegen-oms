@@ -1,0 +1,468 @@
+import Link from 'next/link';
+import { notFound, redirect } from 'next/navigation';
+import { apiFetch, ApiError } from '@/lib/api';
+import { getSessionToken } from '@/lib/session';
+import { getServerLocale } from '@/lib/server-locale';
+import { PurchaseDetail, type PurchaseDetailData } from '../purchase-detail';
+import { TradeTrends, type Trends } from '../trade-trends';
+import { reportPeriod } from '../period';
+
+type Query = Record<string, string | undefined>;
+type Group = {
+  key: string;
+  label: string;
+  amount: string | null;
+  documents: number;
+  average: string | null;
+  share: string | null;
+  unpriced: number;
+  previous: string | null;
+  delta: string | null;
+  native: Record<string, string>;
+  quantities: Record<string, string>;
+};
+type Summary = Trends &
+  PurchaseDetailData & {
+    groups: Group[];
+    missingDateDocuments: number;
+    missingRateLines: number;
+    unknownAmountLines: number;
+    possibleDuplicateDocuments: number;
+    possibleDuplicateBaseAmount: string | null;
+    invoiceEnabled: boolean;
+  };
+type Detail = {
+  number: string;
+  href: string;
+  date: string;
+  company: string;
+  product: string | null;
+  amount: string | null;
+  currency: string;
+  baseAmount: string | null;
+  rateDate: string | null;
+  possibleDuplicate: boolean;
+};
+const field =
+  'rounded-input border border-border-2 bg-surface px-2 py-1.5 text-text-1';
+const cell = 'border-b border-border-1 px-3 py-2 text-start align-top';
+const dims = [
+  'company',
+  'month',
+  'manager',
+  'product',
+  'brand',
+  'category',
+  'country',
+  'currency',
+];
+const dimensionNames = {
+  ru: [
+    'Контрагент',
+    'Месяц',
+    'Менеджер',
+    'Товар',
+    'Бренд',
+    'Категория',
+    'Страна',
+    'Валюта',
+  ],
+  en: [
+    'Company',
+    'Month',
+    'Manager',
+    'Product',
+    'Brand',
+    'Category',
+    'Country',
+    'Currency',
+  ],
+  he: ['חברה', 'חודש', 'מנהל', 'מוצר', 'מותג', 'קטגוריה', 'מדינה', 'מטבע'],
+};
+
+export default async function TradeReport({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ report: string }>;
+  searchParams: Promise<Query>;
+}) {
+  const { report } = await params;
+  if (report !== 'sales' && report !== 'purchases') notFound();
+  const token = await getSessionToken();
+  if (!token) redirect('/login');
+  const { locale } = await getServerLocale();
+  const tr = (ru: string, en: string, he: string) =>
+    locale === 'ru' ? ru : locale === 'he' ? he : en;
+  const p = await searchParams,
+    { from, to } = reportPeriod(p);
+  const by = dims.includes(p.by ?? '') ? p.by! : 'company';
+  const qp = (data: Query) =>
+    new URLSearchParams(
+      Object.entries(data).filter(
+        (pair): pair is [string, string] => typeof pair[1] === 'string',
+      ),
+    ).toString();
+  const root = '/app/reports/analytics/' + report;
+  const href = (over: Query = {}) => root + '?' + qp({ ...p, ...over });
+  const base = '/api/v1/analytics/trade/' + report;
+  const get = <T,>(q: Query) =>
+    apiFetch<T>(base + '?' + qp(q), {
+      headers: { Authorization: 'Bearer ' + token },
+      cache: 'no-store',
+    });
+  const q = {
+    from,
+    to,
+    by,
+    basis: p.basis,
+    companyId: p.companyId,
+    q: p.q,
+    searchBy: p.searchBy ?? by,
+    compare: p.compare,
+    productKey: by === 'product' ? p.group : undefined,
+  };
+  const title =
+    report === 'sales'
+      ? tr('Продажи', 'Sales', 'מכירות')
+      : tr('Закупки', 'Purchases', 'רכש');
+  const fmt = (value: string | null) =>
+    value === null
+      ? '—'
+      : Number(value).toLocaleString(locale, { maximumFractionDigits: 2 });
+  let summary: Summary, detail: { rows: Detail[]; total: number } | undefined;
+  const page = Number(p.offset ?? 0);
+  const focus = p.group !== undefined;
+  try {
+    [summary, detail] = await Promise.all([
+      get<Summary>({ ...q, view: 'dashboard' }),
+      focus
+        ? get<{ rows: Detail[]; total: number }>({
+            ...q,
+            view: 'facts',
+            group: p.group,
+            rank: p.rank,
+            offset: String(page),
+            limit: '100',
+          })
+        : undefined,
+    ]);
+  } catch (error) {
+    const message =
+      error instanceof ApiError && error.status === 403
+        ? tr('Нет доступа к этому отчёту', 'Access denied', 'אין הרשאה לדוח')
+        : tr(
+            'Не удалось получить данные. Проверьте период и повторите запрос.',
+            'Could not load data. Check the dates and try again.',
+            'טעינת הנתונים נכשלה. בדקו את התאריכים ונסו שוב.',
+          );
+    return (
+      <main className="p-6">
+        <h1>{title}</h1>
+        <p role="alert">{message}</p>
+        <Link href={root}>
+          {tr('Сбросить фильтры', 'Reset filters', 'איפוס מסננים')}
+        </Link>
+      </main>
+    );
+  }
+  const name = (g: Group) =>
+    g.label || tr('Не распределено', 'Unassigned', 'ללא שיוך');
+  const sorted = [...summary.groups];
+  if (p.sort === 'name')
+    sorted.sort((a, b) => name(a).localeCompare(name(b), locale));
+  if (by === 'month') sorted.sort((a, b) => a.key.localeCompare(b.key));
+  const comparison = tr('Предыдущий период', 'Previous period', 'תקופה קודמת');
+  const dimLabel = dimensionNames[locale][dims.indexOf(by)];
+  const totalTitle = tr('Сумма, ₪', 'Amount, ₪', 'סכום, ₪');
+  return (
+    <main
+      dir={locale === 'he' ? 'rtl' : undefined}
+      className="mx-auto max-w-7xl space-y-5 p-4 text-text-1 sm:p-6"
+    >
+      <nav className="text-sm">
+        <Link href="/app/reports">{tr('Отчёты', 'Reports', 'דוחות')}</Link>
+        {report === 'sales' && (
+          <Link className="ms-4 text-accent" href="/app/reports/sales">
+            {tr('Список заказов', 'Order list', 'רשימת הזמנות')}
+          </Link>
+        )}
+      </nav>
+      <h1 className="text-3xl font-semibold">{title}</h1>
+      <form className="flex flex-wrap items-end gap-3 rounded-input border border-border-1 bg-surface p-4">
+        {p.companyId && (
+          <input type="hidden" name="companyId" value={p.companyId} />
+        )}
+        <label>
+          {tr('Период', 'Period', 'תקופה')}
+          <select
+            className={field}
+            name="preset"
+            defaultValue={p.preset ?? (p.from ? 'custom' : 'year')}
+          >
+            {['month', 'quarter', 'year', 'custom'].map((v, i) => (
+              <option key={v} value={v}>
+                {
+                  [
+                    tr('Месяц', 'Month', 'חודש'),
+                    tr('Квартал', 'Quarter', 'רבעון'),
+                    tr('Год', 'Year', 'שנה'),
+                    tr('Свой период', 'Custom', 'מותאם'),
+                  ][i]
+                }
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          {tr('С', 'From', 'מתאריך')}{' '}
+          <input
+            className={field}
+            type="date"
+            name="from"
+            defaultValue={from}
+          />
+        </label>
+        <label>
+          {tr('По', 'To', 'עד תאריך')}{' '}
+          <input className={field} type="date" name="to" defaultValue={to} />
+        </label>
+        <label>
+          {tr('Разрез', 'Group by', 'קיבוץ')}{' '}
+          <select className={field} name="by" defaultValue={by}>
+            {dims.map((d, i) => (
+              <option key={d} value={d}>
+                {dimensionNames[locale][i]}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          {tr('Сравнение', 'Compare', 'השוואה')}{' '}
+          <select
+            name="compare"
+            defaultValue={p.compare ?? 'period'}
+            className={field}
+          >
+            <option value="period">{comparison}</option>
+            <option value="year">
+              {tr('Прошлый год', 'Last year', 'שנה קודמת')}
+            </option>
+          </select>
+        </label>
+        {summary.invoiceEnabled && (
+          <label>
+            {tr('Основание', 'Basis', 'בסיס')}{' '}
+            <select
+              className={field}
+              name="basis"
+              defaultValue={p.basis ?? 'commitment'}
+            >
+              <option value="commitment">
+                {tr('По заказам', 'Orders', 'הזמנות')}
+              </option>
+              <option value="invoices">
+                {tr('По счетам iCount', 'iCount invoices', 'חשבוניות iCount')}
+              </option>
+            </select>
+          </label>
+        )}
+        <label>
+          {tr('Поиск', 'Search', 'חיפוש')}{' '}
+          <input className={field} name="q" defaultValue={p.q} />
+        </label>
+        <button className="rounded-input bg-accent px-3 py-2 text-text-inverse">
+          {tr('Применить', 'Apply', 'החלה')}
+        </button>
+      </form>
+      <div className="flex flex-wrap justify-between gap-3 text-sm">
+        <span>
+          {from} — {to} · ILS
+        </span>
+        <a
+          className="text-accent"
+          href={
+            '/api/proxy' +
+            base +
+            '/excel?' +
+            qp({ ...q, group: p.group, rank: p.rank })
+          }
+        >
+          Excel ↓
+        </a>
+      </div>
+      {(summary.missingRateLines > 0 ||
+        summary.unknownAmountLines > 0 ||
+        summary.missingDateDocuments > 0 ||
+        summary.possibleDuplicateDocuments > 0) && (
+        <div
+          role="status"
+          className="rounded-input border border-border-2 p-3 text-sm"
+        >
+          {tr('Строк без курса', 'Lines without FX', 'שורות ללא שער')}:{' '}
+          {summary.missingRateLines} ·{' '}
+          {tr('Без суммы', 'Unknown amount', 'ללא סכום')}:{' '}
+          {summary.unknownAmountLines} ·{' '}
+          {tr('Документов без даты', 'Undated documents', 'מסמכים ללא תאריך')}:{' '}
+          {summary.missingDateDocuments} ·{' '}
+          {tr(
+            'Возможные дубли в обороте',
+            'Possible duplicates included',
+            'כפילויות אפשריות במחזור',
+          )}
+          : {summary.possibleDuplicateDocuments} (
+          {fmt(summary.possibleDuplicateBaseAmount)} ₪)
+        </div>
+      )}
+      {
+        <TradeTrends
+          data={summary}
+          locale={locale}
+          href={href}
+          by={q.searchBy}
+          side={report}
+        />
+      }
+      <div className="overflow-x-auto">
+        <table className="w-full text-sm tabular-nums">
+          <thead>
+            <tr>
+              {[
+                dimLabel,
+                totalTitle,
+                tr('Документы', 'Documents', 'מסמכים'),
+                tr('Средний чек, ₪', 'Average, ₪', 'ממוצע, ₪'),
+                tr('Доля, %', 'Share, %', 'נתח, %'),
+                (p.compare === 'year'
+                  ? tr('Годом ранее', 'One year earlier', 'שנה קודם')
+                  : comparison) + ' · ₪',
+                tr('Изменение, ₪', 'Change, ₪', 'שינוי, ₪'),
+                ...(report === 'purchases'
+                  ? [
+                      tr(
+                        'В валюте закупки',
+                        'In purchase currency',
+                        'במטבע הרכש',
+                      ),
+                      tr('Количество', 'Quantity', 'כמות'),
+                    ]
+                  : []),
+              ].map((h, i) => (
+                <th className={cell} key={h}>
+                  {i < 2 ? (
+                    <Link href={href({ sort: i === 0 ? 'name' : 'amount' })}>
+                      {h} ↕
+                    </Link>
+                  ) : (
+                    h
+                  )}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {sorted.map((g) => (
+              <tr key={g.key}>
+                <td className={cell}>
+                  <Link
+                    className="text-accent"
+                    href={
+                      href({
+                        group: g.key,
+                        rank: undefined,
+                        offset: undefined,
+                      }) + '#facts'
+                    }
+                  >
+                    {name(g)}
+                  </Link>
+                </td>
+                <td className={cell}>{fmt(g.amount)}</td>
+                <td className={cell}>{g.documents}</td>
+                <td className={cell}>{fmt(g.average)}</td>
+                <td className={cell}>{fmt(g.share)}</td>
+                <td className={cell}>{fmt(g.previous)}</td>
+                <td className={cell}>{fmt(g.delta)}</td>
+                {report === 'purchases' && (
+                  <>
+                    <td className={cell}>
+                      {Object.entries(g.native)
+                        .map(([unit, n]) => fmt(n) + ' ' + unit)
+                        .join(' · ') || '—'}
+                    </td>
+                    <td className={cell}>
+                      {Object.entries(g.quantities)
+                        .map(([unit, n]) => fmt(n) + ' ' + unit)
+                        .join(' · ') || '—'}
+                    </td>
+                  </>
+                )}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {!sorted.length && (
+        <p>
+          {tr(
+            'За выбранный период данных нет.',
+            'No records for this period.',
+            'אין נתונים בתקופה שנבחרה.',
+          )}
+        </p>
+      )}
+      {report === 'purchases' && (
+        <PurchaseDetail locale={locale} data={summary} />
+      )}
+      {detail && (
+        <section id="facts" className="space-y-2">
+          <h2 className="text-xl font-semibold">
+            {tr('Исходные документы', 'Source documents', 'מסמכי מקור')} ·{' '}
+            {detail.total}
+          </h2>
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              {detail.rows.map((r, i) => (
+                <tbody key={i}>
+                  <tr>
+                    {[
+                      r.date,
+                      <Link key="link" className="text-accent" href={r.href}>
+                        {r.number}
+                      </Link>,
+                      r.company,
+                      r.product,
+                      fmt(r.amount) + ' ' + r.currency,
+                      fmt(r.baseAmount) + ' ₪',
+                      r.possibleDuplicate ? '⚑' : '',
+                    ].map((v, j) => (
+                      <td key={j} className={cell}>
+                        {v}
+                      </td>
+                    ))}
+                  </tr>
+                </tbody>
+              ))}
+            </table>
+          </div>
+          <nav>
+            {page > 0 && (
+              <Link
+                href={
+                  href({ offset: String(Math.max(0, page - 100)) }) + '#facts'
+                }
+              >
+                ← 100{' '}
+              </Link>
+            )}
+            {page + 100 < detail.total && (
+              <Link href={href({ offset: String(page + 100) }) + '#facts'}>
+                100 →
+              </Link>
+            )}
+          </nav>
+        </section>
+      )}
+    </main>
+  );
+}

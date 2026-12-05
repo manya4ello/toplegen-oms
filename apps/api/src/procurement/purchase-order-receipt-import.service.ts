@@ -30,6 +30,7 @@ import { purchaseOrderInboundLockKey } from './purchase-order-inbound-lock';
 import { lockInventoryStock } from '../inventory/inventory-stock-lock';
 import { receiptReversalSummary, receiptWorkflowHash } from './purchase-order-receipt-reversal.service';
 import { positionFromMovements } from '../inventory/product-position';
+import { receiptInspectionRequired, receiptStockBucket, stagedReceiptInspection } from './purchase-order-receipt-inspection';
 
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
 const MAX_ROWS = 2_000;
@@ -406,6 +407,10 @@ export class PurchaseOrderReceiptImportService {
       if (staged.previewHash !== request.previewHash) {
         throw new ConflictException('Preview changed; upload and review the workbook again');
       }
+      const inspectionRequired = stagedReceiptInspection(staged.mappingJson);
+      if (inspectionRequired !== receiptInspectionRequired()) {
+        throw new ConflictException({code: 'PO_RECEIPT_INSPECTION_CHANGED', message: 'Warehouse inspection policy changed. Preview the workbook again.'});
+      }
       const rows = this.rowsFromJson(staged.rowsJson);
       const matchedRows = rows.filter((row) => row.status === 'matched');
       const excludedRows = rows.length - matchedRows.length;
@@ -485,13 +490,15 @@ export class PurchaseOrderReceiptImportService {
               toBucket: true,
             },
           });
-          if (positionFromMovements(held).onHand.gt(0)) {
+          const position = positionFromMovements(held);
+          if (position.onHand.gt(0) || position.quarantine.gt(0)) {
             throw new ConflictException(
               `Serial ${row.serialNumber} is already on hand; a serial number identifies one unit and cannot be received twice`,
             );
           }
         }
         const movementId = randomUUID();
+        const toBucket = receiptStockBucket(row.condition, inspectionRequired);
         movementIds.push(movementId);
         await tx.logInventoryMovement.create({
           data: {
@@ -508,7 +515,7 @@ export class PurchaseOrderReceiptImportService {
             serialNumber: row.serialNumber,
             batchNumber: row.batchNumber,
             fromBucket: 'supplier',
-            toBucket: 'main_warehouse_on_hand',
+            toBucket,
             effectiveAt: now,
             createdAt: now,
             referenceLabel: `${purchaseOrder.poNo} Excel receipt`,
@@ -516,7 +523,7 @@ export class PurchaseOrderReceiptImportService {
               request.note ||
               `Imported from ${staged.fileName}, row ${row.rowNumber}, at ${location}.`,
             actor: actor.displayName || actor.login,
-            inventoryEffect: `On-hand increased by ${quantity.toString()} ${line.uom} from purchase-order receipt import.`,
+            inventoryEffect: `${toBucket === 'quarantine' ? 'Quarantine' : 'On-hand'} increased by ${quantity.toString()} ${line.uom} from purchase-order receipt import.`,
             linkedShipmentJson: Prisma.JsonNull,
             linkedPurchaseOrderJson: {
               id: purchaseOrder.id,
@@ -524,6 +531,7 @@ export class PurchaseOrderReceiptImportService {
               importId,
               attachmentId: staged.attachmentId,
               sourceRowNumber: row.rowNumber,
+              ...(inspectionRequired ? { inspectionRequired, condition: row.condition ?? 'PendingInspection' } : {}),
               location,
             },
             linkedSalesOrderJson: Prisma.JsonNull,
@@ -641,6 +649,7 @@ export class PurchaseOrderReceiptImportService {
       quantity: string | null;
       serialNumber: string | null;
       batchNumber: string | null;
+      condition: PurchaseOrderReceiptPreviewRow['condition'];
       errors: string[];
     }>;
   }> {
@@ -676,6 +685,7 @@ export class PurchaseOrderReceiptImportService {
     const quantityColumn = this.columnNumber(resolvedMapping.quantity)!;
     const serialColumn = this.columnNumber(resolvedMapping.serialNumber);
     const batchColumn = this.columnNumber(resolvedMapping.batchNumber);
+    const conditionColumn = this.columnNumber(resolvedMapping.condition ?? null);
     const rows: Array<{
       rowNumber: number;
       supplierCode: string;
@@ -683,6 +693,7 @@ export class PurchaseOrderReceiptImportService {
       quantity: string | null;
       serialNumber: string | null;
       batchNumber: string | null;
+      condition: PurchaseOrderReceiptPreviewRow['condition'];
       errors: string[];
     }> = [];
     for (
@@ -711,6 +722,12 @@ export class PurchaseOrderReceiptImportService {
       }
       const quantity = this.parseQuantity(quantityText);
       const errors: string[] = [];
+      const value = this.optionalCell(row, conditionColumn)?.toLowerCase();
+      let condition: PurchaseOrderReceiptPreviewRow['condition'] = null;
+      if (!value && resolvedMapping.inspectionRequired) condition = 'PendingInspection';
+      else if (!conditionColumn || value === 'ok') condition = 'OK';
+      else if (value === 'damaged') condition = 'Damaged';
+      if (!condition) errors.push('Condition must be OK or Damaged');
       if (!supplierCode && !internalSku) {
         errors.push('Provide a supplier code or internal SKU');
       }
@@ -724,6 +741,7 @@ export class PurchaseOrderReceiptImportService {
         quantity,
         serialNumber,
         batchNumber,
+        condition,
         errors,
       });
     }
@@ -858,6 +876,7 @@ export class PurchaseOrderReceiptImportService {
         quantity: row.quantity,
         serialNumber: row.serialNumber,
         batchNumber: row.batchNumber,
+        condition: row.condition,
         status:
           row.errors.length > 0 || tracking.length > 0
             ? 'invalid'
@@ -879,7 +898,7 @@ export class PurchaseOrderReceiptImportService {
       if (row.status !== 'matched' || !row.purchaseOrderLineId) continue;
       const key = JSON.stringify([
         row.purchaseOrderLineId,
-        serialTrackedLineIds.has(row.purchaseOrderLineId) ? row.serialNumber : null,
+        serialTrackedLineIds.has(row.purchaseOrderLineId) ? row.serialNumber : [row.batchNumber, row.condition],
       ]);
       const group = duplicates.get(key) ?? [];
       group.push(row);
@@ -906,6 +925,8 @@ export class PurchaseOrderReceiptImportService {
       quantity: this.optionalColumn(input?.quantity) ?? '',
       serialNumber: this.optionalColumn(input?.serialNumber),
       batchNumber: this.optionalColumn(input?.batchNumber),
+      condition: this.optionalColumn(input?.condition),
+      ...(receiptInspectionRequired() ? { inspectionRequired: true as const } : {}),
       headerRow: this.positiveInteger(input?.headerRow, 'headerRow'),
       dataStartRow: this.positiveInteger(input?.dataStartRow, 'dataStartRow'),
     };
@@ -950,6 +971,7 @@ export class PurchaseOrderReceiptImportService {
       serialNumber:
         mapping.serialNumber ??
         detect(['serialnumber', 'serial', 'серийныйномер', 'серийный', 'מספרסידורי']),
+      condition: mapping.condition ?? detect(['condition','состояние','מצב']),
       batchNumber:
         mapping.batchNumber ??
         detect(['batch', 'batchnumber', 'lot', 'lotnumber', 'партия', 'номерпартии', 'אצווה']),

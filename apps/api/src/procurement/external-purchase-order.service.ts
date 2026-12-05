@@ -6,6 +6,7 @@ import {
   NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
+import { checkPurchasingQualification } from './supplier-qualification';
 import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import type { AuthUser } from '../auth/auth.types';
@@ -258,6 +259,9 @@ export class ExternalPurchaseOrderService {
           },
         });
         if (!historical) {
+          await checkPurchasingQualification(tx, actor, { subjectId: po.id, action: 'record_external_issue',
+            supplierCompanyId: supplier.id, productIds: input.lines.map((line) => line.productId ?? null),
+            recordExistingFact: true });
           for (const line of input.lines)
             await tx.procPurchaseOrderLine.create({
               data: {

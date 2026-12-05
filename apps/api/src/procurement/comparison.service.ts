@@ -1,4 +1,5 @@
 import { assertOperationalSalesOrder } from '../sales-orders/sales-order-history';
+import { checkPurchasingQualification, previewQualifications, qualificationProducts } from './supplier-qualification';
 /**
  * Procurement comparison matrix service (FEAT-088 / Brief 2).
  *
@@ -231,7 +232,7 @@ export class ProcurementComparisonService {
     const itemIds = items.map((i) => i.id);
     const offerLines = itemIds.length
       ? await this.prismaService.procSupplierOfferLine.findMany({
-          where: { demandItemId: { in: itemIds } },
+          where: { demandItemId: { in: itemIds }, offer: { tenantId } },
         })
       : [];
 
@@ -240,9 +241,15 @@ export class ProcurementComparisonService {
     const offers = offerIds.length
       ? await this.prismaService.procSupplierOffer.findMany({
           where: { id: { in: offerIds }, tenantId },
+          include: { supplierInquiry: { select: { supplierCompanyId: true } } },
         })
       : [];
     const itemById = new Map(items.map((item) => [item.id, item]));
+    const parties = new Map(offers.map((offer) => [offer.id, offer.supplierInquiry?.supplierCompanyId ?? null]));
+    const qualifications = await previewQualifications(this.prismaService, tenantId, offerLines.map((line) => ({
+      id: line.id, supplierCompanyId: parties.get(line.offerId) ?? null,
+      productIds: qualificationProducts(line.alternativeProductId ?? line.productId, itemById.get(line.demandItemId ?? '')?.productId),
+    })));
     const linesByOffer = new Map<
       string,
       typeof offerLines
@@ -253,14 +260,23 @@ export class ProcurementComparisonService {
       else linesByOffer.set(line.offerId, [line]);
     }
 
+    const offerById = new Map(offers.map((offer) => [offer.id, offer]));
+    const basePrice = (line: typeof offerLines[number]) =>
+      line.currency === group.baseCurrency ? line.unitPrice : line.unitPriceBase;
+
     const suppliers: ComparisonSupplier[] = offers.map((offer) => {
       const linesForOffer = linesByOffer.get(offer.id) ?? [];
-      const totalAmount = linesForOffer.reduce((sum, line) => {
-        const itemQty = line.demandItemId
-          ? (itemById.get(line.demandItemId)?.needQty ?? 0)
-          : 0;
-        return sum + Number(line.unitPrice) * itemQty;
-      }, 0);
+      const mixedCurrencies = linesForOffer.some((line) => line.currency !== offer.currencyCode);
+      let total: Prisma.Decimal | null = new Prisma.Decimal(0);
+      for (const line of linesForOffer) {
+        const price = mixedCurrencies ? basePrice(line) : line.unitPrice;
+        if (price == null) {
+          total = null;
+          break;
+        }
+        const quantity = itemById.get(line.demandItemId ?? '')?.needQty ?? 0;
+        total = total.add(new Prisma.Decimal(price).mul(quantity));
+      }
       const leadTimes = linesForOffer
         .map((l) => l.leadDays)
         .filter((v): v is number => v !== null && v !== undefined);
@@ -268,51 +284,27 @@ export class ProcurementComparisonService {
       return {
         offerId: offer.id,
         inquiryId: offer.inquiryId,
+        supplierCompanyId: parties.get(offer.id),
         name: offer.supplierCompanyName,
-        currency: offer.currencyCode,
+        currency: mixedCurrencies ? group.baseCurrency : offer.currencyCode,
         respondedAt: offer.createdAt.toISOString(),
-        totalOffer: totalAmount.toFixed(2),
+        totalOffer: total?.toFixed(2) ?? null,
         leadTimeAggregate,
         status: offer.status,
       };
     });
 
-    // Compute base-currency price per cell. The DB column `unitPriceBase`
-    // is the snapshot at offer-receive time (when set); for the comparison
-    // view we recompute on the fly so a freshly imported FX rate is
-    // reflected without re-saving every offer line. Falling back to the
-    // persisted value keeps existing rows visible if conversion fails.
-    const baseCurrency = group.baseCurrency;
-    const quotedCurrencies = Array.from(
-      new Set(
-        offerLines
-          .map((line) => line.currency)
-          .filter((currency) => currency !== baseCurrency),
-      ),
-    );
-    const rateEntries = await Promise.all(
-      quotedCurrencies.map(async (currency) => [
-        currency,
-        await this.currenciesService.getCrossRate(currency, baseCurrency),
-      ] as const),
-    );
-    const rateByCurrency = new Map(rateEntries);
     const cells: ComparisonCell[] = offerLines
       .filter((line) => line.demandItemId !== null)
       .map((line) => {
           const unitPrice = Number(line.unitPrice);
-          const persistedBase = line.unitPriceBase ? Number(line.unitPriceBase) : null;
-          let unitPriceBase: number | null = persistedBase;
-          if (line.currency === baseCurrency) {
-            unitPriceBase = unitPrice;
-          } else {
-            const rate = rateByCurrency.get(line.currency);
-            if (rate !== null && rate !== undefined) {
-              unitPriceBase = parseFloat((unitPrice * rate).toFixed(2));
-            }
-          }
+          const snapshot = basePrice(line);
+          const unitPriceBase = snapshot == null ? null : Number(snapshot);
+          const offerExpiry = offerById.get(line.offerId)?.validUntil;
+          const deadlines = [offerExpiry, line.validUntil].filter((date): date is Date => date != null);
           return {
             offerLineId: line.id,
+            qualification: qualifications.get(line.id),
             demandItemId: line.demandItemId!,
             offerId: line.offerId,
             unitPrice,
@@ -321,7 +313,7 @@ export class ProcurementComparisonService {
             leadDays: line.leadDays,
             moq: line.moq ? Number(line.moq) : null,
             multiples: line.multiples ? Number(line.multiples) : null,
-            validUntil: line.validUntil ? line.validUntil.toISOString() : null,
+            validUntil: deadlines.length ? new Date(Math.min(...deadlines.map((d) => d.getTime()))).toISOString() : null,
             alternativeProductId: line.alternativeProductId,
           };
         });
@@ -468,7 +460,7 @@ export class ProcurementComparisonService {
           demandItem: { demandGroupId },
           offer: { tenantId },
         },
-        include: { offer: true, demandItem: true },
+        include: { offer: { include: { supplierInquiry: { select: { supplierCompanyId: true } } } }, demandItem: true },
       });
       if (lines.length !== normalized.length) {
         throw new ConflictException(
@@ -603,6 +595,13 @@ export class ProcurementComparisonService {
         awardIds: awardRows.map((row) => row.id),
         demandGroupStatus: resultingStatus,
       };
+
+      for (const row of awardRows) {
+        const line = lineById.get(row.offerLineId)!;
+        await checkPurchasingQualification(tx, actor, { subjectId: row.id, action: 'award',
+          supplierCompanyId: line.offer.supplierInquiry?.supplierCompanyId ?? null,
+          productIds: qualificationProducts(line.alternativeProductId ?? line.productId, line.demandItem?.productId) });
+      }
 
       await tx.procDemandAwardOperation.create({
         data: {

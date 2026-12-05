@@ -9,6 +9,7 @@ import {
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type { AuthUser } from '../auth/auth.types';
+import { normalizeMoneyInput } from '../common/money-input';
 import { stableStringify } from '../common/idempotency.service';
 import { TenantContextService } from '../common/tenant-context.service';
 import { PrismaService } from '../database/prisma.service';
@@ -1104,8 +1105,10 @@ export class FinanceLedgerService {
         document.entityType === entry.referenceType ||
         (referenceSuffix !== '' &&
           document.documentNo.includes(referenceSuffix)) ||
-        title.includes(entry.companyName.toLowerCase()) ||
-        title.includes(entry.referenceNo.toLowerCase());
+        [entry.companyName, entry.referenceNo].some((value) => {
+          const term = value.trim().toLowerCase();
+          return term.length > 0 && title.includes(term);
+        });
       if (!eligible) {
         throw new BadRequestException(
           'Evidence document is not an eligible reconciliation candidate',
@@ -1146,16 +1149,7 @@ export class FinanceLedgerService {
   }
 
   private money(value: unknown, field: string): Prisma.Decimal {
-    if (typeof value !== 'string' && typeof value !== 'number') {
-      throw new BadRequestException(`${field} must be a number`);
-    }
-    const normalized = String(value).trim().replace(/,/g, '');
-    if (!/^\d+(\.\d{1,2})?$/.test(normalized)) {
-      throw new BadRequestException(
-        `${field} must be a non-negative amount with at most 2 decimal places`,
-      );
-    }
-    return new Prisma.Decimal(normalized);
+    return new Prisma.Decimal(normalizeMoneyInput(value, field));
   }
 
   private returnCreditAmount(
@@ -1166,7 +1160,6 @@ export class FinanceLedgerService {
     const normalized = value
       .replace(new RegExp(currencyCode, 'gi'), '')
       .replace(/[^0-9.,-]/g, '')
-      .replace(/,/g, '')
       .trim();
     const amount = this.money(normalized, 'return.totalAmount');
     if (amount.lte(0)) {

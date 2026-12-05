@@ -1,5 +1,6 @@
 import {
   Body,
+  BadRequestException,
   Controller,
   Get,
   Headers,
@@ -20,6 +21,7 @@ import { applySort } from '../common/sort';
 import type {
   CloseClaimRequest,
   CreateClaimRequest,
+  ReceiveClaimRequest,
   ReviewClaimRequest,
   ResolveClaimRequest,
 } from './claims.types';
@@ -51,7 +53,7 @@ export class ClaimsController {
   ) {}
 
   private async runStatusAction<T>(
-    id: string, action: 'review' | 'resolve' | 'close', body: unknown,
+    id: string, action: 'review' | 'resolve' | 'close' | 'receipts', body: unknown,
     actor: AuthUser, key: string | undefined, run: () => Promise<T>,
   ): Promise<T> {
     const result = await this.idempotencyService.run({
@@ -134,5 +136,24 @@ export class ClaimsController {
   ) {
     return this.runStatusAction(id, 'close', body, actor, key,
       () => this.claimsService.closeClaim(id, body, actor));
+  }
+
+  @Get(':id/receipt-options')
+  @RequirePermissions('claim.write', 'inventory.write')
+  getReceiptOptions(@Param('id') id: string) {
+    return this.claimsService.getReceiptOptions(id);
+  }
+
+  @Post(':id/receipts')
+  @RequirePermissions('claim.write', 'inventory.write')
+  receiveReturn(
+    @Param('id') id: string,
+    @Body() body: ReceiveClaimRequest,
+    @CurrentUser() actor: AuthUser,
+    @Headers('idempotency-key') key?: string,
+  ) {
+    if (!key?.trim()) throw new BadRequestException('Idempotency-Key is required for a physical return');
+    return this.runStatusAction(id, 'receipts', body, actor, key,
+      () => this.claimsService.receiveReturn(id, body, actor));
   }
 }

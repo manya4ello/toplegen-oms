@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { generateText, stepCountIs, tool } from 'ai';
 import { z } from 'zod';
 import { AiClientFactory } from '../ai-client.factory';
+import { isGpt6Luna } from '../ai-chat-parameters';
 import { AiEmployeeService, type AiInterventionReason } from './ai-employee.service';
 import { AgentAuditService } from './agent-audit.service';
 import { OperationalSnapshotService } from './operational-snapshot.service';
@@ -165,7 +166,9 @@ export class AgentService {
         messages: [{ role: 'user', content: userContent }],
         tools,
         stopWhen: stepCountIs(6),
-        temperature: 0.1,
+        ...(isGpt6Luna(model)
+          ? { providerOptions: { openai: { reasoningEffort: 'none' } } }
+          : { temperature: 0.1 }),
       });
 
       resultText = result.text?.trim() ?? '';

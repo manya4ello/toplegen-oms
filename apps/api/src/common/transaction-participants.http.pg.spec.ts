@@ -53,7 +53,7 @@ pg('FEAT-131 participants durable lifecycle', () => {
     audit = new AuditService(db, context as never, { get: () => undefined } as never);
     rfqs = new RfqsService({} as never, db, audit, {} as never, context as never, {} as never);
     quotes = new QuotationsService(rfqs, db, {} as never, audit,
-      { getPricingForLine: jest.fn().mockResolvedValue({ costPrice: 20, sellingPrice: 100, markupPct: 400, marginPct: 80, belowMinMargin: false, appliedRule: null }) } as never,
+      { getMinimumMarginPct: () => 10, getPricingForLine: jest.fn().mockResolvedValue({ costPrice: 20, sellingPrice: 100, markupPct: 400, marginPct: 80, belowMinMargin: false, appliedRule: null }) } as never,
       { createAlert: jest.fn(), resolveByEntity: jest.fn() } as never, context as never, { createHandoff: jest.fn() } as never,
       { getRateForDate: jest.fn().mockResolvedValue('1') } as never, new VatService(db, context as never));
     orders = new SalesOrdersService(db, quotes, audit, {} as never, {} as never, context as never, { notifyOrderStatusChange: jest.fn() } as never, { createHandoff: jest.fn() } as never);
@@ -123,7 +123,7 @@ describeIndependentParticipantsPg('FEAT-131 participants durable lifecycle', () 
     audit = new AuditService(db, context as never, { get: () => undefined } as never);
     rfqs = new RfqsService({} as never, db, audit, {} as never, context as never, {} as never);
     quotes = new QuotationsService(rfqs, db, {} as never, audit,
-      { getPricingForLine: jest.fn().mockResolvedValue({ costPrice: 20, sellingPrice: 100, markupPct: 400, marginPct: 80, belowMinMargin: false, appliedRule: null }) } as never,
+      { getMinimumMarginPct: () => 10, getPricingForLine: jest.fn().mockResolvedValue({ costPrice: 20, sellingPrice: 100, markupPct: 400, marginPct: 80, belowMinMargin: false, appliedRule: null }) } as never,
       { createAlert: jest.fn(), resolveByEntity: jest.fn() } as never, context as never, { createHandoff: jest.fn() } as never,
       { getRateForDate: jest.fn().mockResolvedValue('1') } as never, new VatService(db, context as never));
     orders = new SalesOrdersService(db, quotes, audit, {} as never, {} as never, context as never, { notifyOrderStatusChange: jest.fn() } as never, { createHandoff: jest.fn() } as never);

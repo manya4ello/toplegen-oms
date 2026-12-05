@@ -1,4 +1,6 @@
 import { externalInboundSourceView, inboundSourceRecord } from './external-inbound-source-view';
+import { byRevision, consumeQualityRelease, fingerprint, lockQualityOrder, lockQualityShipment,requireLegacyIssueIdentity } from './delivery-quality-controls';
+import type { CommitmentLine } from '../sales-orders/delivery-performance';
 import { assertLegacyPurchaseOrder, assertOperationalPurchaseOrder, assertOperationalShipment, type PurchaseOrderOrigin } from '../procurement/purchase-order-origin';
 import { assertOperationalSalesOrder } from '../sales-orders/sales-order-history';
 import { createHash, randomUUID } from 'node:crypto';
@@ -13,7 +15,7 @@ import {
   NotFoundException,
   OnModuleInit,
 } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Prisma, type LogShipment } from '@prisma/client';
 import type { AuthUser } from '../auth/auth.types';
 import { PrismaService } from '../database/prisma.service';
 import { InventoryService } from '../inventory/inventory.service';
@@ -568,7 +570,10 @@ export class LogisticsService implements OnModuleInit {
       actor: actor.displayName || actor.login,
     });
 
-    await this.persistShipment(shipment);
+    await this.persistMetadata(shipment, {
+      billOfLadingNo:shipment.shipment.billOfLadingNo,vesselName:shipment.shipment.vesselName,voyageNo:shipment.shipment.voyageNo,
+      portOfLoading:shipment.shipment.portOfLoading,portOfDischarge:shipment.shipment.portOfDischarge,containerNo:shipment.shipment.containerNo,
+    },shipment.timeline[0]!);
     return this.getShipmentWorkspace(shipmentId);
   }
 
@@ -612,6 +617,20 @@ export class LogisticsService implements OnModuleInit {
       });
       const current = persisted ?? shipment.shipment;
       const previousStatus = current.status as ShipmentStatus;
+      const sourceOrderId = persisted?.sourceSalesOrderId ?? shipment.linkedSalesOrder?.id;
+      if (tx && sourceOrderId && input.status !== previousStatus &&
+        ['partially_delivered_to_customer','delivered_to_customer','closed'].includes(input.status)) {
+        await lockQualityOrder(tx,tenantId,sourceOrderId);
+        const agreement = await tx.salesDeliveryCommitment.findFirst({ where:{tenantId,orderId:sourceOrderId}, orderBy:byRevision });
+        if (agreement) {
+          const controlled = (agreement.linesJson as unknown as CommitmentLine[]).filter(line => line.releaseCriteria);
+          const loads = (persisted?.loadsJson ?? shipment.loads) as unknown as ShipmentWorkspace['loads'];
+          const relevant = loads.filter(load => controlled.some(line => line.id === load.linkedSalesOrderLineId));
+          if (relevant.length && (input.status !== 'closed' || relevant.some(line => line.deliveredQty < line.quantity))) {
+            throw new ConflictException('Record physical delivery of controlled loads before advancing the customer status');
+          }
+        }
+      }
       const allowed = SHIPMENT_TRANSITIONS[previousStatus] ?? [];
       if (input.status !== previousStatus && !allowed.includes(input.status)) {
         throw new BadRequestException(
@@ -1767,11 +1786,35 @@ export class LogisticsService implements OnModuleInit {
     shipmentId: string,
     input: RegisterShipmentExecutionRequest,
     actor: AuthUser,
+    operationKey?: string,
   ): Promise<ShipmentWorkspace> {
+    return this.serializeLegacyShipmentMutation(shipmentId, async () => {
+      if (!this.prismaService.connectionEnabled) return this.postLegacyDelivery(shipmentId,input,actor);
+      const afterCommit: Array<() => void> = [];
+      const result = await this.prismaService.$transaction(async tx => {
+        await lockQualityShipment(tx,this.tenantContext.getTenantId(),shipmentId);
+        return this.postLegacyDelivery(shipmentId,input,actor,{tx,afterCommit,operationKey});
+      });
+      for (const notify of afterCommit) notify();
+      return result;
+    });
+  }
+
+  private async postLegacyDelivery(shipmentId: string,input: RegisterShipmentExecutionRequest,actor: AuthUser,
+    transaction?: { tx: Prisma.TransactionClient; afterCommit: Array<() => void>; operationKey?: string }): Promise<ShipmentWorkspace> {
     const cachedShipment = await this.getShipmentRecord(shipmentId);
     // Do not publish delivery quantities before the linked order accepts them.
-    const shipment = structuredClone(cachedShipment);
+    const shipment = transaction ? await this.lockedLegacyShipment(transaction.tx,shipmentId) : structuredClone(cachedShipment);
     const quantity = this.validateExecutionInput(input);
+    const operationKeyHash = transaction?.operationKey ? fingerprint([actor.id,transaction.operationKey]) : undefined;
+    const requestHash = fingerprint([input.loadId,quantity,input.location,input.note]);
+    if (transaction) {
+      const already = operationKeyHash && shipment.receipts.find(row => row.operationKeyHash === operationKeyHash);
+      if (already) {
+        if (already.requestHash !== requestHash) throw new ConflictException('Delivery operation has a different payload');
+        return shipment;
+      }
+    }
     const targetLoad = this.getExecutionLoad(
       shipment,
       'delivery',
@@ -1779,6 +1822,11 @@ export class LogisticsService implements OnModuleInit {
     );
     const availableForDelivery =
       targetLoad.receivedQty - targetLoad.deliveredQty;
+    const qualityReleases = transaction && shipment.linkedSalesOrder
+      ? await consumeQualityRelease(transaction.tx,this.tenantContext.getTenantId(),shipmentId,{id:targetLoad.id,
+        orderLineId:targetLoad.linkedSalesOrderLineId,productId:targetLoad.productId,uom:targetLoad.uom},shipment.linkedSalesOrder.id,new Prisma.Decimal(quantity))
+      : [];
+    if(transaction && qualityReleases.length)await requireLegacyIssueIdentity(transaction.tx,this.tenantContext.getTenantId(),targetLoad.productId);
 
     if (quantity > availableForDelivery) {
       throw new BadRequestException(
@@ -1787,7 +1835,9 @@ export class LogisticsService implements OnModuleInit {
     }
 
     shipment.receipts.unshift({
-      id: `delivery-${Date.now()}`,
+      id: `delivery-${randomUUID()}`,
+      ...(operationKeyHash ? { operationKeyHash, requestHash } : {}),
+      ...(qualityReleases.length ? { qualityReleases } : {}),
       eventType: 'delivery',
       loadId: targetLoad.id,
       loadRef: targetLoad.loadRef,
@@ -1837,6 +1887,7 @@ export class LogisticsService implements OnModuleInit {
         actorName: actor.displayName,
       },
       actor,
+      ...(transaction ? [transaction.tx] : []),
     );
 
     if (shipment.linkedSalesOrder) {
@@ -1846,15 +1897,23 @@ export class LogisticsService implements OnModuleInit {
         targetLoad.linkedSalesOrderLineId,
         this.workspaceBuilder.buildShipmentLink(shipment),
         actor,
+        ...(transaction ? [transaction] : []),
       );
     }
 
     this.workspaceBuilder.hydrateShipmentWorkspace(shipment);
-    this.workspaceBuilder.syncLinkedWorkspaces(shipment);
-    const persisted = await this.persistShipment(shipment);
+    const persisted = await this.persistShipment(shipment,transaction?.tx);
     if (!persisted) throw new NotFoundException('Shipment not found');
-    Object.assign(cachedShipment, shipment);
-    await this.auditService.recordEvent({
+    const publish = () => {
+      Object.assign(cachedShipment,shipment);
+      if (transaction) {
+        this.inventoryService.invalidateCache();
+        if (shipment.linkedPurchaseOrder) void this.procurementService.syncShipmentSummary(shipment.linkedPurchaseOrder.id,this.workspaceBuilder.buildShipmentLink(shipment));
+      } else this.workspaceBuilder.syncLinkedWorkspaces(shipment);
+    };
+    if (transaction) transaction.afterCommit.push(publish);
+    else publish();
+    const audit = {
       actorUserId: actor.id,
       actorLogin: actor.login,
       action: 'shipment.delivery_posted',
@@ -1867,7 +1926,9 @@ export class LogisticsService implements OnModuleInit {
         loadId: targetLoad.id,
         deliveredQty: shipment.summary.deliveredQty,
       },
-    });
+    };
+    if (transaction) await this.auditService.recordEventDurably(audit,randomUUID(),transaction.tx);
+    else await this.auditService.recordEvent(audit);
 
     if (shipment.linkedSalesOrder) {
       const source = await this.salesOrdersService.getSalesOrderWorkspace(shipment.linkedSalesOrder.id);
@@ -1983,171 +2044,73 @@ export class LogisticsService implements OnModuleInit {
     return this.workspaceBuilder.hydrateShipmentWorkspace(shipment);
   }
 
-  async holdLoad(
-    shipmentId: string,
-    input: UpdateShipmentLoadHoldRequest,
-    actor: AuthUser,
-  ): Promise<ShipmentWorkspace> {
-    const shipment = await this.getShipmentRecord(shipmentId);
-    const targetLoad = this.requireLoadById(shipment, input.loadId);
-    const reason =
-      input.reason?.trim() || 'Operator hold applied from shipment workspace.';
-
-    targetLoad.operatorHoldReason = reason;
-    shipment.timeline.unshift({
-      at: new Date().toISOString(),
-      label: `Load ${targetLoad.loadRef} placed on hold`,
-      actor: actor.displayName,
+  async holdLoad(shipmentId:string, input:UpdateShipmentLoadHoldRequest, actor:AuthUser) {
+    return this.updateLoadControl(shipmentId,input.loadId,actor,'shipment.load_held',load=>{
+      const reason=input.reason?.trim() || 'Operator hold applied from shipment workspace.';
+      load.operatorHoldReason=reason;
+      return {label:'Load '+load.loadRef+' placed on hold',detail:{reason}};
     });
-
-    this.workspaceBuilder.hydrateShipmentWorkspace(shipment);
-    this.workspaceBuilder.syncLinkedWorkspaces(shipment);
-    await this.persistShipment(shipment);
-    await this.auditService.recordEvent({
-      actorUserId: actor.id,
-      actorLogin: actor.login,
-      action: 'shipment.load_held',
-      entityType: 'shipment',
-      entityId: shipment.shipment.id,
-      entityLabel: shipment.shipment.shipmentNo,
-      detail: {
-        loadId: targetLoad.id,
-        loadRef: targetLoad.loadRef,
-        reason,
-      },
-    });
-
-    if (shipment.linkedSalesOrder) {
-      const source = await this.salesOrdersService.getSalesOrderWorkspace(shipment.linkedSalesOrder.id);
-      assertOperationalSalesOrder(source.order);
-    }
-    return this.workspaceBuilder.hydrateShipmentWorkspace(shipment);
   }
 
-  async releaseLoad(
-    shipmentId: string,
-    input: UpdateShipmentLoadHoldRequest,
-    actor: AuthUser,
-  ): Promise<ShipmentWorkspace> {
-    const shipment = await this.getShipmentRecord(shipmentId);
-    const targetLoad = this.requireLoadById(shipment, input.loadId);
-
-    if (!targetLoad.operatorHoldReason) {
-      throw new BadRequestException('Selected load is not on operator hold');
-    }
-
-    const previousReason = targetLoad.operatorHoldReason;
-    targetLoad.operatorHoldReason = null;
-    shipment.timeline.unshift({
-      at: new Date().toISOString(),
-      label: `Load ${targetLoad.loadRef} released from hold`,
-      actor: actor.displayName,
+  async releaseLoad(shipmentId:string,input:UpdateShipmentLoadHoldRequest,actor:AuthUser) {
+    return this.updateLoadControl(shipmentId,input.loadId,actor,'shipment.load_released',load=>{
+      const previousReason=load.operatorHoldReason;
+      if (!previousReason) throw new BadRequestException('Selected load is not on operator hold');
+      load.operatorHoldReason=null;
+      return {label:'Load '+load.loadRef+' released from hold',detail:{previousReason}};
     });
-
-    this.workspaceBuilder.hydrateShipmentWorkspace(shipment);
-    this.workspaceBuilder.syncLinkedWorkspaces(shipment);
-    await this.persistShipment(shipment);
-    await this.auditService.recordEvent({
-      actorUserId: actor.id,
-      actorLogin: actor.login,
-      action: 'shipment.load_released',
-      entityType: 'shipment',
-      entityId: shipment.shipment.id,
-      entityLabel: shipment.shipment.shipmentNo,
-      detail: {
-        loadId: targetLoad.id,
-        loadRef: targetLoad.loadRef,
-        previousReason,
-      },
-    });
-
-    if (shipment.linkedSalesOrder) {
-      const source = await this.salesOrdersService.getSalesOrderWorkspace(shipment.linkedSalesOrder.id);
-      assertOperationalSalesOrder(source.order);
-    }
-    return this.workspaceBuilder.hydrateShipmentWorkspace(shipment);
   }
 
-  async updateLoadPriority(
-    shipmentId: string,
-    input: UpdateShipmentLoadPriorityRequest,
-    actor: AuthUser,
-  ): Promise<ShipmentWorkspace> {
-    const shipment = await this.getShipmentRecord(shipmentId);
-    const targetLoad = this.requireLoadById(shipment, input.loadId);
-    const previousPriority = targetLoad.operatorPriority ?? 'normal';
-
-    targetLoad.operatorPriority = input.operatorPriority;
-    shipment.timeline.unshift({
-      at: new Date().toISOString(),
-      label: `Load ${targetLoad.loadRef} priority updated from ${previousPriority} to ${input.operatorPriority}`,
-      actor: actor.displayName,
+  async updateLoadPriority(shipmentId:string,input:UpdateShipmentLoadPriorityRequest,actor:AuthUser) {
+    return this.updateLoadControl(shipmentId,input.loadId,actor,'shipment.load_priority_updated',load=>{
+      const previousPriority=load.operatorPriority ?? 'normal';
+      load.operatorPriority=input.operatorPriority;
+      return {label:`Load ${load.loadRef} priority updated from ${previousPriority} to ${input.operatorPriority}`,
+        detail:{previousPriority,nextPriority:input.operatorPriority}};
     });
-
-    this.workspaceBuilder.hydrateShipmentWorkspace(shipment);
-    this.workspaceBuilder.syncLinkedWorkspaces(shipment);
-    await this.persistShipment(shipment);
-    await this.auditService.recordEvent({
-      actorUserId: actor.id,
-      actorLogin: actor.login,
-      action: 'shipment.load_priority_updated',
-      entityType: 'shipment',
-      entityId: shipment.shipment.id,
-      entityLabel: shipment.shipment.shipmentNo,
-      detail: {
-        loadId: targetLoad.id,
-        loadRef: targetLoad.loadRef,
-        previousPriority,
-        nextPriority: input.operatorPriority,
-      },
-    });
-
-    if (shipment.linkedSalesOrder) {
-      const source = await this.salesOrdersService.getSalesOrderWorkspace(shipment.linkedSalesOrder.id);
-      assertOperationalSalesOrder(source.order);
-    }
-    return this.workspaceBuilder.hydrateShipmentWorkspace(shipment);
   }
 
-  async updateLoadBucket(
-    shipmentId: string,
-    input: UpdateShipmentLoadBucketRequest,
-    actor: AuthUser,
-  ): Promise<ShipmentWorkspace> {
-    const shipment = await this.getShipmentRecord(shipmentId);
-    const targetLoad = this.requireLoadById(shipment, input.loadId);
-    const previousBucket = targetLoad.operatorBucket ?? 'standard';
-
-    targetLoad.operatorBucket = input.operatorBucket;
-    shipment.timeline.unshift({
-      at: new Date().toISOString(),
-      label: `Load ${targetLoad.loadRef} bucket updated from ${previousBucket} to ${input.operatorBucket}`,
-      actor: actor.displayName,
+  async updateLoadBucket(shipmentId:string,input:UpdateShipmentLoadBucketRequest,actor:AuthUser) {
+    return this.updateLoadControl(shipmentId,input.loadId,actor,'shipment.load_bucket_updated',load=>{
+      const previousBucket=load.operatorBucket ?? 'standard';
+      load.operatorBucket=input.operatorBucket;
+      return {label:`Load ${load.loadRef} bucket updated from ${previousBucket} to ${input.operatorBucket}`,
+        detail:{previousBucket,nextBucket:input.operatorBucket}};
     });
+  }
 
-    this.workspaceBuilder.hydrateShipmentWorkspace(shipment);
-    this.workspaceBuilder.syncLinkedWorkspaces(shipment);
-    await this.persistShipment(shipment);
-    await this.auditService.recordEvent({
-      actorUserId: actor.id,
-      actorLogin: actor.login,
-      action: 'shipment.load_bucket_updated',
-      entityType: 'shipment',
-      entityId: shipment.shipment.id,
-      entityLabel: shipment.shipment.shipmentNo,
-      detail: {
-        loadId: targetLoad.id,
-        loadRef: targetLoad.loadRef,
-        previousBucket,
-        nextBucket: input.operatorBucket,
-      },
+  private updateLoadControl(shipmentId:string,loadId:string,actor:AuthUser,action:string,
+    change:(load:ShipmentWorkspace['loads'][number])=>{label:string;detail:Record<string,string>}) {
+    return this.serializeLegacyShipmentMutation(shipmentId,async()=>{
+      const cached=await this.getShipmentRecord(shipmentId);
+      const execute=async(tx?:Prisma.TransactionClient)=>{
+        const shipment=tx ? await this.lockedLegacyShipment(tx,shipmentId) : structuredClone(cached);
+        const load=this.requireLoadById(shipment,loadId);
+        const {label,detail}=change(load);
+        if(action!=='shipment.load_priority_updated')load.qualityControlEpoch=randomUUID();
+        shipment.timeline.unshift({at:new Date().toISOString(),label,actor:actor.displayName});
+        this.workspaceBuilder.hydrateShipmentWorkspace(shipment);
+        const audit={actorUserId:actor.id,actorLogin:actor.login,action,entityType:'shipment',entityId:shipmentId,
+          entityLabel:shipment.shipment.shipmentNo,detail:{loadId,loadRef:load.loadRef,...detail}};
+        if (!await this.persistShipment(shipment,tx)) throw new NotFoundException('Shipment not found');
+        if(tx) await this.auditService.recordEventDurably(audit,randomUUID(),tx);
+        else await this.auditService.recordEvent(audit);
+        return shipment;
+      };
+      const result=this.prismaService.connectionEnabled ? await this.prismaService.$transaction(execute) : await execute();
+      Object.assign(cached,result);
+      return result;
     });
+  }
 
-    if (shipment.linkedSalesOrder) {
-      const source = await this.salesOrdersService.getSalesOrderWorkspace(shipment.linkedSalesOrder.id);
-      assertOperationalSalesOrder(source.order);
-    }
-    return this.workspaceBuilder.hydrateShipmentWorkspace(shipment);
+  private async lockedLegacyShipment(tx:Prisma.TransactionClient,shipmentId:string) {
+    const tenantId=this.tenantContext.getTenantId();
+    await lockQualityShipment(tx,tenantId,shipmentId);
+    const row=await tx.logShipment.findFirst({where:{id:shipmentId,tenantId}});
+    if(!row)throw new NotFoundException('Shipment not found');
+    assertOperationalShipment(row);
+    if(row.direction!=='legacy')throw new ConflictException('Use normalized shipment controls');
+    return this.workspaceBuilder.hydrateShipmentWorkspace(this.storedShipment(row));
   }
 
   async listShipmentsForPurchaseOrder(purchaseOrderId: string): Promise<ShipmentListItem[]> {
@@ -2314,8 +2277,8 @@ export class LogisticsService implements OnModuleInit {
     loadId?: string,
   ): ShipmentWorkspace['loads'][number] & { productId: string } {
     const orderedLoads = this.orderLoadsForMode(shipment, mode);
-    const targetLoad =
-      orderedLoads.find((load) => load.id === loadId) ?? orderedLoads[0];
+    const targetLoad = loadId === undefined ? orderedLoads[0] : orderedLoads.find((load) => load.id === loadId);
+    if (loadId !== undefined && !targetLoad) throw new BadRequestException('Unknown shipment load for this operation');
 
     if (!targetLoad) {
       throw new BadRequestException(
@@ -2429,41 +2392,39 @@ export class LogisticsService implements OnModuleInit {
   // Returns the number of rows written (updateMany count, or 1 when the DB is
   // disabled). Mutation callers that must not leave the cache ahead of the DB
   // use it to detect a no-op write (0 rows) and revert (BUG-139).
-  private async persistShipment(shipment: ShipmentRecord): Promise<number> {
+  private async persistShipment(shipment: ShipmentRecord, tx?: Prisma.TransactionClient): Promise<number> {
     if (!this.prismaService.connectionEnabled) {
       return 1;
     }
 
     // Tenant-scoped update (BUG-131/U1): foreign-id write affects 0 rows.
-    const res = await this.prismaService.logShipment.updateMany({
+    const res = await (tx ?? this.prismaService).logShipment.updateMany({
       where: { id: shipment.shipment.id, tenantId: this.tenantContext.getTenantId() },
       data: {
         status: shipment.shipment.status,
         customsState: shipment.shipment.customsState,
         completionSummary: shipment.shipment.completionSummary,
         nextAction: shipment.shipment.nextAction,
-        billOfLadingNo: shipment.shipment.billOfLadingNo,
-        vesselName: shipment.shipment.vesselName,
-        voyageNo: shipment.shipment.voyageNo,
-        portOfLoading: shipment.shipment.portOfLoading,
-        portOfDischarge: shipment.shipment.portOfDischarge,
-        containerNo: shipment.shipment.containerNo,
-        linkedPurchaseOrderJson:
-          shipment.linkedPurchaseOrder as unknown as Prisma.InputJsonValue,
-        linkedSalesOrderJson:
-          shipment.linkedSalesOrder as unknown as Prisma.InputJsonValue,
         milestonesJson: shipment.milestones as Prisma.InputJsonValue,
         loadsJson: shipment.loads as Prisma.InputJsonValue,
         receiptsJson: shipment.receipts as Prisma.InputJsonValue,
-        // BUG-139: packagingJson was omitted from the update payload, so every
-        // add/remove packaging unit was lost on the next restart even though the
-        // in-memory record showed it. Persist it like every other JSON column.
-        packagingJson: shipment.packaging as unknown as Prisma.InputJsonValue,
         summaryJson: shipment.summary as Prisma.InputJsonValue,
         timelineJson: shipment.timeline as Prisma.InputJsonValue,
       },
     });
     return res.count;
+  }
+
+  private async persistMetadata(shipment:ShipmentRecord,changes:Prisma.LogShipmentUpdateManyMutationInput,entry:ShipmentWorkspace['timeline'][number]){
+    if(!this.prismaService.connectionEnabled)return 1;
+    const tenantId=this.tenantContext.getTenantId(),id=shipment.shipment.id;
+    return this.prismaService.$transaction(async tx=>{
+      await lockQualityShipment(tx,tenantId,id);
+      const old=await tx.logShipment.findFirst({where:{tenantId,id},select:{timelineJson:true}});
+      if(!old)return 0;
+      const result=await tx.logShipment.updateMany({where:{tenantId,id},data:{...changes,timelineJson:[entry,...old.timelineJson as ShipmentWorkspace['timeline']]}});
+      return result.count;
+    });
   }
 
   async seedIfNeeded(force = false): Promise<void> {
@@ -2554,7 +2515,11 @@ export class LogisticsService implements OnModuleInit {
       orderBy: { shipmentNo: 'desc' },
     });
 
-    return shipments.map((entry) => ({
+    return shipments.map(entry=>this.storedShipment(entry));
+  }
+
+  private storedShipment(entry:LogShipment):ShipmentRecord {
+    return {
       shipment: {
         id: entry.id,
         shipmentNo: entry.shipmentNo,
@@ -2607,7 +2572,7 @@ export class LogisticsService implements OnModuleInit {
       summary: entry.summaryJson as ShipmentWorkspace['summary'],
       packaging: (entry.packagingJson as unknown as ShipmentWorkspace['packaging']) ?? [],
       timeline: entry.timelineJson as ShipmentWorkspace['timeline'],
-    }));
+    };
   }
 
   async addPackagingUnit(
@@ -2647,11 +2612,7 @@ export class LogisticsService implements OnModuleInit {
     // then mutate the live record only after the write lands. A failed/no-op
     // write leaves the cache untouched, so there is no revert that could clobber
     // a concurrent committed change.
-    const written = await this.persistShipment({
-      ...shipment,
-      packaging: [...shipment.packaging, unit],
-      timeline: [entry, ...shipment.timeline],
-    });
+    const written = await this.persistMetadata(shipment, {packagingJson:[...shipment.packaging,unit] as unknown as Prisma.InputJsonValue},entry);
     if (written === 0) {
       throw new NotFoundException('Shipment not found for the current tenant');
     }
@@ -2692,11 +2653,7 @@ export class LogisticsService implements OnModuleInit {
     // then apply the removal to the live record on success. A failed/no-op write
     // leaves the cache untouched. On success we re-derive the removal from the
     // CURRENT live array so a concurrent add is not clobbered.
-    const written = await this.persistShipment({
-      ...shipment,
-      packaging: nextPackaging,
-      timeline: [entry, ...shipment.timeline],
-    });
+    const written = await this.persistMetadata(shipment,{packagingJson:nextPackaging as unknown as Prisma.InputJsonValue},entry);
     if (written === 0) {
       throw new NotFoundException('Shipment not found for the current tenant');
     }

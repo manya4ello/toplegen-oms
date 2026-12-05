@@ -147,7 +147,7 @@ suite('erasure of Wiki, RFQ, quotation and intake files on PostgreSQL and the re
       const unlink=storage.unlinkErasureFile;storage.unlinkErasureFile=(...args)=>{unlink(...args);process.exit(81);};
       const residual=new PiiResidualErasureService(db,c,r,a,new EmailConnectorAccessService(db),{},{},undefined,undefined,undefined,undefined,auth),s=new PiiFileErasureService(db,residual,a);
       await c.run(p.tenantId,()=>r.run({requestId:'synthetic',auth:{source:'session',actorUserId:p.actor.id,authorizationEpoch:0}},()=>s.confirm(p.jobId,p.operationId,{previewDigest:p.previewDigest},p.actor)));throw Error('Checkpoint not reached');})().catch(e=>{console.error(e.message);process.exitCode=1;});`;
-    await expect(promisify(execFile)(process.execPath, ['-e', child], { cwd: process.cwd(), env: { ...process.env, SYNTHETIC_PROOF_INPUT: JSON.stringify({ tenantId, actor, jobId, ...p }) }, timeout: 20000 })).rejects.toMatchObject({ code: 81 });
+    await expect(promisify(execFile)(process.execPath, ['-e', child], { cwd: process.cwd(), env: { ...process.env, SYNTHETIC_PROOF_INPUT: JSON.stringify({ tenantId, actor, jobId, ...p }) }, timeout: 90_000 })).rejects.toMatchObject({ code: 81 });
     expect(fs.existsSync(row.storagePath!)).toBe(false);
     expect((await base.wikiDocument.findUniqueOrThrow({ where: { id: row.id } })).piiErasureOperationId).toBe(p.operationId);
     fs.writeFileSync(row.storagePath!, 'replacement data');
@@ -156,7 +156,7 @@ suite('erasure of Wiki, RFQ, quotation and intake files on PostgreSQL and the re
     fs.unlinkSync(row.storagePath!);
     expect((await run(() => service.retry(jobId, p.operationId, actor))).state).toBe('completed_with_exceptions');
     expect(await quota()).toBe(before - 15n);
-  }, 30000);
+  }, 180_000); // the child loads the compiled API before it crashes itself; 20 s was not enough on a busy host
 
   it.each(['rfq', 'quotation', 'sales_intake_message'] as const)('deletes a selected draft %s file; pending intent protects parent transitions', async kind => {
     let id: string;

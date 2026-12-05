@@ -7,10 +7,11 @@ import { stableStringify } from '../common/idempotency.service';
 import { TenantContextService } from '../common/tenant-context.service';
 import { PrismaService } from '../database/prisma.service';
 import { InventoryService } from '../inventory/inventory.service';
-import { inventoryBalanceEffect, ON_HAND_BUCKET } from '../inventory/inventory-balance-rule';
+import { inventoryBalanceEffect } from '../inventory/inventory-balance-rule';
 import type { InventoryMovementType } from '../inventory/inventory.types';
 import { assertFreeInventory, lockInventoryStock } from '../inventory/inventory-stock-lock';
 import { positionFromMovements } from '../inventory/product-position';
+import { receiptStockBucket, stagedReceiptInspection } from './purchase-order-receipt-inspection';
 import { AuditService } from '../users/audit.service';
 import { purchaseOrderInboundLockKey } from './purchase-order-inbound-lock';
 import type { PurchaseOrderReceiptImportHistory, PurchaseOrderReceiptImportResult, PurchaseOrderReceiptPreviewRow, PurchaseOrderReceiptReversalResult, PurchaseOrderReceiptReversalSummary, ReversePurchaseOrderReceiptImportRequest } from './purchase-order-receipt-import.types';
@@ -108,44 +109,63 @@ export class PurchaseOrderReceiptReversalService {
       const remainingRows = [...matched];
       const linesById = new Map(po.lines.map((line) => [line.id, line]));
       const lineTotals = new Map<string, Prisma.Decimal>();
-      const identities = new Map<string, { productId: string; serialNumber: string | null; batchNumber: string | null; quantity: Prisma.Decimal }>();
+      const identities = new Map<string, { productId: string; serialNumber: string | null; batchNumber: string | null; quantity: Prisma.Decimal; damaged: Prisma.Decimal }>();
       const productTotals = new Map<string, Prisma.Decimal>();
+      const freeTotals = new Map<string, Prisma.Decimal>();
       for (const movement of movements) {
         const link = movement.linkedPurchaseOrderJson as Record<string, unknown> | null;
         const line = movement.purchaseOrderLineId ? linesById.get(movement.purchaseOrderLineId) : undefined;
-        const index = remainingRows.findIndex((row) => row.purchaseOrderLineId === movement.purchaseOrderLineId && row.productId === movement.productId && row.quantity && new Prisma.Decimal(row.quantity).equals(movement.quantity) && row.serialNumber === movement.serialNumber && row.batchNumber === movement.batchNumber && row.rowNumber === link?.sourceRowNumber);
-        if (!line || movement.movementType !== 'purchase_order_receipt_import' || movement.shipmentId || movement.toBucket !== ON_HAND_BUCKET || movement.fromBucket !== 'supplier' || movement.quantity.lte(0) || movement.uom !== line.uom || (line.productId ?? line.id) !== movement.productId || link?.importId !== importId || link?.id !== po.id || link?.attachmentId !== source.attachmentId || index < 0) invalid();
+        const index = remainingRows.findIndex((row) => row.purchaseOrderLineId === movement.purchaseOrderLineId && row.productId === movement.productId && row.quantity && new Prisma.Decimal(row.quantity).equals(movement.quantity) && row.serialNumber === movement.serialNumber && row.batchNumber === movement.batchNumber && row.rowNumber === link?.sourceRowNumber && movement.toBucket === receiptStockBucket(row.condition, stagedReceiptInspection(source.mappingJson)));
+        if (!line || movement.movementType !== 'purchase_order_receipt_import' || movement.shipmentId || movement.fromBucket !== 'supplier' || movement.quantity.lte(0) || movement.uom !== line.uom || (line.productId ?? line.id) !== movement.productId || link?.importId !== importId || link?.id !== po.id || link?.attachmentId !== source.attachmentId || index < 0) invalid();
         remainingRows.splice(index, 1);
         lineTotals.set(line!.id, (lineTotals.get(line!.id) ?? new Prisma.Decimal(0)).add(movement.quantity));
         productTotals.set(movement.productId, (productTotals.get(movement.productId) ?? new Prisma.Decimal(0)).add(movement.quantity));
         const key = stableStringify([movement.productId, movement.serialNumber, movement.batchNumber]);
         const existingIdentity = identities.get(key);
-        identities.set(key, { productId: movement.productId, serialNumber: movement.serialNumber, batchNumber: movement.batchNumber, quantity: (existingIdentity?.quantity ?? new Prisma.Decimal(0)).add(movement.quantity) });
+        const damaged = movement.toBucket === 'quarantine';
+        if (!damaged) freeTotals.set(movement.productId, (freeTotals.get(movement.productId) ?? new Prisma.Decimal(0)).add(movement.quantity));
+        identities.set(key, { productId: movement.productId, serialNumber: movement.serialNumber, batchNumber: movement.batchNumber, quantity: (existingIdentity?.quantity ?? new Prisma.Decimal(0)).add(damaged ? 0 : movement.quantity), damaged: (existingIdentity?.damaged ?? new Prisma.Decimal(0)).add(damaged ? movement.quantity : 0) });
       }
       const total = [...productTotals.values()].reduce((sum, quantity) => sum.add(quantity), new Prisma.Decimal(0));
       if (!total.equals(applied.appliedQuantity)) invalid();
       for (const [id, quantity] of lineTotals) if (linesById.get(id)!.receivedQty.lt(quantity)) this.conflict('PO_RECEIPT_SOURCE_INVALID', 'Receipt exceeds the order received quantity. Reconcile the purchase order lines.');
       const baseline = await this.baseline(tx, po, source, activeImports);
       await lockInventoryStock(tx, tenantId, [...identities.values()]);
-      for (const [productId, quantity] of productTotals) {
+      if (await tx.logInventoryMovement.count({ where: { tenantId, sourceMovementId: { in: applied.movementIds } } })) {
+        this.conflict('PO_RECEIPT_STOCK_UNAVAILABLE', 'An inspection decision already used stock from this receipt.');
+      }
+      for (const productId of productTotals.keys()) {
         const product = await tx.catalogProduct.findFirst({ where: { id: productId, tenantId } });
         if (!product) invalid();
-        await assertFreeInventory(tx, tenantId, productId, quantity);
+        const free = freeTotals.get(productId);
+        if (free) await assertFreeInventory(tx, tenantId, productId, free);
       }
       for (const identity of identities.values()) {
-        await assertFreeInventory(tx, tenantId, identity.productId, identity.quantity, identity);
+        if (identity.quantity.gt(0)) await assertFreeInventory(tx, tenantId, identity.productId, identity.quantity, identity);
+        if (identity.damaged.gt(0)) {
+          const held = await tx.logInventoryMovement.findMany({ where: { tenantId, productId: identity.productId, serialNumber: identity.serialNumber, batchNumber: identity.batchNumber } });
+          if (positionFromMovements(held).quarantine.lt(identity.damaged)) this.conflict('PO_RECEIPT_STOCK_UNAVAILABLE', 'Quarantined receipt stock is unavailable for this identity.');
+        }
         const trustedChronology = !!source.baselineJson && source.applicationOrder != null;
         const history = await tx.logInventoryMovement.findMany({ where: { tenantId, productId: identity.productId, AND: [
           ...(identity.serialNumber ? [{ OR: [{ serialNumber: null }, { serialNumber: identity.serialNumber }] }] : []),
           ...(identity.batchNumber ? [{ OR: [{ batchNumber: null }, { batchNumber: identity.batchNumber }] }] : []),
         ], ...(trustedChronology ? { createdAt: { gte: source.appliedAt! } } : {}), id: { notIn: applied.movementIds } } });
-        const debits = history.filter((row) => inventoryBalanceEffect(row.movementType as InventoryMovementType, row).onHand < 0);
+        const debits = history.filter((row) => {
+          const effect = inventoryBalanceEffect(row.movementType as InventoryMovementType, row);
+          return (identity.quantity.gt(0) && effect.onHand < 0) || (identity.damaged.gt(0) && effect.quarantine < 0);
+        });
         const reversalIds = debits.filter((row) => row.movementType === 'purchase_order_receipt_import_reversal').flatMap((row) => {
           const id = (row.linkedPurchaseOrderJson as Record<string, unknown> | null)?.reversalId;
           return typeof id === 'string' && UUID.test(id) ? [id] : [];
         });
         const proofs = reversalIds.length ? await tx.procPurchaseOrderReceiptReversal.findMany({ where: { tenantId, id: { in: reversalIds } } }) : [];
         const unprovenDebit = debits.some((row) => {
+          // A disposition of a different identified receipt cannot consume this one.
+          if (row.sourceMovementId && row.fromBucket === 'quarantine' &&
+            ['quarantine_release', 'quarantine_write_off', 'quarantine_return_to_supplier'].includes(row.movementType)) {
+            return applied.movementIds.includes(row.sourceMovementId);
+          }
           if (row.movementType !== 'purchase_order_receipt_import_reversal') return true;
           const link = row.linkedPurchaseOrderJson as Record<string, unknown> | null;
           const proof = proofs.find((entry) => entry.id === link?.reversalId && entry.importId === link?.importId);
@@ -160,7 +180,7 @@ export class PurchaseOrderReceiptReversalService {
       for (const original of movements) {
         const id = randomUUID();
         compensationMovementIds.push(id);
-        await tx.logInventoryMovement.create({ data: { id, tenantId, movementNo: await this.nextMovementNo(tx, tenantId), movementType: 'purchase_order_receipt_import_reversal', productId: original.productId, productName: original.productName, quantity: original.quantity, uom: original.uom, serialNumber: original.serialNumber, batchNumber: original.batchNumber, fromBucket: ON_HAND_BUCKET, toBucket: 'receipt_reversed', effectiveAt: now, createdAt: now, referenceLabel: `${po.poNo} Excel receipt reversal`, note: reason, actor: actor.displayName || actor.login, inventoryEffect: `On-hand decreased by ${original.quantity.toString()} ${original.uom}.`, purchaseOrderId, purchaseOrderLineId: original.purchaseOrderLineId, linkedPurchaseOrderJson: { id: po.id, poNo: po.poNo, importId, reversalId, originalMovementId: original.id, attachmentId: source.attachmentId }, linkedShipmentJson: Prisma.JsonNull, linkedSalesOrderJson: Prisma.JsonNull, productBalanceJson: {}, timelineJson: [{ at: now.toISOString(), label: 'Excel receipt reversed', actor: actor.displayName || actor.login }] } });
+        await tx.logInventoryMovement.create({ data: { id, tenantId, movementNo: await this.nextMovementNo(tx, tenantId), movementType: 'purchase_order_receipt_import_reversal', productId: original.productId, productName: original.productName, quantity: original.quantity, uom: original.uom, serialNumber: original.serialNumber, batchNumber: original.batchNumber, fromBucket: original.toBucket, toBucket: 'receipt_reversed', effectiveAt: now, createdAt: now, referenceLabel: `${po.poNo} Excel receipt reversal`, note: reason, actor: actor.displayName || actor.login, inventoryEffect: `${original.toBucket === 'quarantine' ? 'Quarantine' : 'On-hand'} decreased by ${original.quantity.toString()} ${original.uom}.`, purchaseOrderId, purchaseOrderLineId: original.purchaseOrderLineId, linkedPurchaseOrderJson: { id: po.id, poNo: po.poNo, importId, reversalId, originalMovementId: original.id, attachmentId: source.attachmentId }, linkedShipmentJson: Prisma.JsonNull, linkedSalesOrderJson: Prisma.JsonNull, productBalanceJson: {}, timelineJson: [{ at: now.toISOString(), label: 'Excel receipt reversed', actor: actor.displayName || actor.login }] } });
       }
       for (const [id, quantity] of lineTotals) await tx.procPurchaseOrderLine.update({ where: { id, tenantId }, data: { receivedQty: { decrement: quantity } } });
       const lines = await tx.procPurchaseOrderLine.findMany({ where: { tenantId, purchaseOrderId } });
@@ -175,7 +195,7 @@ export class PurchaseOrderReceiptReversalService {
       for (const identity of identities.values()) {
         const held = await tx.logInventoryMovement.findMany({ where: { tenantId, productId: identity.productId, serialNumber: identity.serialNumber, batchNumber: identity.batchNumber } });
         const position = positionFromMovements(held);
-        stock.push({ productId: identity.productId, serialNumber: identity.serialNumber, batchNumber: identity.batchNumber, onHandQuantity: position.onHand.toString(), reservedQuantity: position.reserved.toString(), availableQuantity: position.onHand.sub(position.reserved).toString() });
+        stock.push({ productId: identity.productId, serialNumber: identity.serialNumber, batchNumber: identity.batchNumber, quarantineQuantity: position.quarantine.toString(), onHandQuantity: position.onHand.toString(), reservedQuantity: position.reserved.toString(), availableQuantity: position.onHand.sub(position.reserved).toString() });
       }
       const result: PurchaseOrderReceiptReversalResult = { reversalId, importId, purchaseOrderId, purchaseOrderNo: po.poNo, status: 'reversed', replayed: false, reason, reversedAt: now.toISOString(), compensationMovementIds, purchaseOrder: { status, nextAction, revision: updated.revision, stateToken: receiptStateToken(updated), lines: lines.map((line) => ({ id: line.id, receivedQuantity: line.receivedQty.toString() })) }, stock };
       await tx.procPurchaseOrderReceiptReversal.create({ data: { id: reversalId, tenantId, importId, actorUserId: actor.id, operationKeyHash, requestHash, reason, responseJson: result as unknown as Prisma.InputJsonValue, reversedAt: now } });

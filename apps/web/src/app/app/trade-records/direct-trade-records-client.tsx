@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import Decimal from "decimal.js";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useLocale } from "@/components/providers";
@@ -912,16 +913,16 @@ export function DirectTradeRecordsClient({
     Math.ceil(totalCount / DIRECT_TRADE_PAGE_SIZE) || 1,
   );
 
-  const computedGoods = useMemo(
-    () =>
-      lines.reduce(
-        (sum, line) =>
-          sum +
-          line.quantity * (optionalNumber(line.purchaseUnitPriceText) ?? 0),
-        0,
-      ),
-    [lines],
-  );
+  const computedGoods = useMemo(() => {
+    const pricedLines = lines.filter((line) => line.description.trim() && line.quantity > 0);
+    if (!pricedLines.length || pricedLines.some((line) => optionalNumber(line.purchaseUnitPriceText) === undefined)) {
+      return undefined;
+    }
+    return pricedLines.reduce(
+      (sum, line) => sum.add(new Decimal(line.purchaseUnitPriceText).mul(line.quantity)),
+      new Decimal(0),
+    ).toDecimalPlaces(2);
+  }, [lines]);
 
   function updateLine(key: string, patch: Partial<DraftLine>) {
     setLines((current) =>
@@ -1001,7 +1002,7 @@ export function DirectTradeRecordsClient({
         purchaseDate: purchaseDate || undefined,
         purchaseCurrencyCode,
         purchaseGoodsAmount:
-          optionalNumber(goodsAmount) ?? (computedGoods || undefined),
+          optionalNumber(goodsAmount) ?? computedGoods?.toNumber(),
         purchaseAdditionalCost: optionalNumber(additionalCost),
         purchaseTotalAmount: optionalNumber(totalAmount),
         saleReference: saleReference || undefined,

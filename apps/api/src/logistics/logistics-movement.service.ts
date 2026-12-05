@@ -18,6 +18,7 @@ import { stableStringify } from '../common/idempotency.service';
 import { TenantContextService } from '../common/tenant-context.service';
 import { PrismaService } from '../database/prisma.service';
 import { InventoryService } from '../inventory/inventory.service';
+import { consumeQualityRelease } from './delivery-quality-controls';
 import { TasksService } from '../tasks/tasks.service';
 import { AuditService } from '../users/audit.service';
 import { AlertsService } from '../alerts/alerts.service';
@@ -1288,6 +1289,15 @@ export class LogisticsMovementService {
         if (isOutboundDispatch && !line.inventoryAllocation) {
           throw new ConflictException('Outbound shipment line has no inventory allocation');
         }
+        const orderId = shipment.sourceSalesOrderId ?? line.inventoryAllocation?.salesOrderId;
+        if (isOutboundDispatch && (!orderId || line.inventoryAllocation?.salesOrderId !== orderId ||
+            line.inventoryAllocation?.sourceSalesOrderLineId !== line.sourceSalesOrderLineId)) {
+          throw new ConflictException('Shipment line and allocation must identify the same order line');
+        }
+        const releases = isOutboundDispatch && orderId
+          ? await consumeQualityRelease(tx,tenantId,shipmentId,{ id:line.id, orderLineId:line.sourceSalesOrderLineId, productId:line.productId,uom:line.uom },
+            orderId,quantity)
+          : [];
 
         const eventType = isInboundDispatch
           ? 'supplier_dispatch'
@@ -1311,6 +1321,7 @@ export class LogisticsMovementService {
           note,
           evidence: {
             sourceType: body.sourceType ?? 'manual',
+            ...(releases.length ? { releases } : {}),
             barcode: body.barcode?.trim() || null,
           },
           actor,

@@ -11,7 +11,7 @@ import { CompaniesService } from '../companies/companies.service';
 import type { AuthUser } from '../auth/auth.types';
 import { PiiResidualErasureService } from './pii-residual-erasure.service';
 import { identityDigest, residualDigest, RESIDUAL_POLICY, UUID } from './pii-residual-erasure.types';
-import { inspectErasureFile, unlinkErasureFile, uniqueErasureStorage } from './pii-file-storage';
+import { erasureStorageLookup, inspectErasureFile, unlinkErasureFile, uniqueErasureStorage } from './pii-file-storage';
 
 type Store = 'attachments' | 'crm_activity_attachments' | 'wiki_documents';
 type ParentType = 'activity' | 'rfq' | 'quotation' | 'sales_intake_message' | 'wiki';
@@ -87,7 +87,7 @@ export class PiiFileErasureService {
     return { row, reason: null };
   }
 
-  private async source(tx: Prisma.TransactionClient, file: FileChoice, actor: AuthUser, lock: boolean, deadline: number, modern = false): Promise<{ source: FileSource; storagePath: string | null }> {
+  private async source(tx: Prisma.TransactionClient, file: FileChoice, actor: AuthUser, lock: boolean, deadline: number, modern: boolean, lookup: ReturnType<typeof erasureStorageLookup>): Promise<{ source: FileSource; storagePath: string | null }> {
     const record = file.store === 'attachments'
       ? await tx.attachment.findFirst({ where: { id: file.id, tenantId: actor.tenantId } })
       : file.store === 'wiki_documents' ? await tx.wikiDocument.findFirst({ where: { id: file.id, tenantId: actor.tenantId } })
@@ -105,7 +105,7 @@ export class PiiFileErasureService {
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended('pii-file-storage-identities', 0))`;
       }
       // A reparenting writer may have committed while the parent lock was acquired.
-      const loaded = await this.source(tx, file, actor, false, deadline, modern);
+      const loaded = await this.source(tx, file, actor, false, deadline, modern, lookup);
       if (loaded.source.parentId !== parentId) throw new ConflictException('File parent changed');
       return loaded;
     }
@@ -127,7 +127,7 @@ export class PiiFileErasureService {
     if (storagePath && /^[a-z][a-z0-9+.-]*:\/\//i.test(storagePath)) reason = 'external_storage_preserved';
     if (!reason && storagePath) {
       // These are storage identities, not tenant data returned to the caller.
-      const uniqueness = await uniqueErasureStorage(tx, storagePath, deadline);
+      const uniqueness = await lookup(storagePath);
       if (uniqueness !== 'unique') reason = uniqueness === 'incomplete' ? 'storage_scan_incomplete' : 'shared_or_ambiguous_storage';
       else {
         try { this.remaining(deadline); hash = inspectErasureFile(storagePath, record.fileSize, false, file.store === 'wiki_documents' ? 50 * 1024 * 1024 : undefined).digest; }
@@ -153,8 +153,9 @@ export class PiiFileErasureService {
         return this.dto(modern ? await this.operation(tx, jobId, existing.id, actor) : existing);
       }
       const files: FileSource[] = [], results: FileResult[] = [];
+      const lookup = erasureStorageLookup(tx, deadline);
       for (const file of selection.files) {
-        const { source } = await this.source(tx, file, actor, false, deadline, modern); files.push(source);
+        const { source } = await this.source(tx, file, actor, false, deadline, modern, lookup); files.push(source);
         results.push({ store: file.store, id: file.id, state: source.reason ? 'preserved' : 'selected', ...(source.reason ? { reason: source.reason } : {}) });
       }
       const sources = { subject: digest(subject), files };
@@ -189,8 +190,9 @@ export class PiiFileErasureService {
       for (const file of [...sources.files].sort((a, b) => `${a.store}:${a.id}`.localeCompare(`${b.store}:${b.id}`))) {
         await tx.$queryRaw(Prisma.sql`SELECT id FROM ${Prisma.raw(file.store)} WHERE id = ${file.id}::uuid FOR UPDATE`);
       }
+      const lookup = erasureStorageLookup(tx, deadline);
       for (const file of sources.files) {
-        const current = await this.source(tx, { ...file, subjectConfirmed: true, notEvidence: true }, actor, true, deadline, modern);
+        const current = await this.source(tx, { ...file, subjectConfirmed: true, notEvidence: true }, actor, true, deadline, modern, lookup);
         if (current.source.fingerprint !== file.fingerprint) throw new ConflictException('Selected file or parent changed');
         if (file.canonicalPath && current.storagePath && path.resolve(current.storagePath) !== file.canonicalPath) throw new ConflictException('Storage identity changed');
         const result = results.find(item => item.store === file.store && item.id === file.id)!;
@@ -343,7 +345,13 @@ export class PiiFileErasureService {
       const result = await work(budgeted);
       this.remaining(deadline); // Never commit a callback that outlived its budget.
       return result;
-    }, { maxWait: remaining, timeout: remaining });
+    }, { maxWait: remaining, timeout: remaining }).catch((error: unknown) => {
+      if (error instanceof Prisma.PrismaClientKnownRequestError &&
+          (error.code === 'P2028' || (error.code === 'P2010' && ['57014', '55P03'].includes(String(error.meta?.code))))) {
+        throw new ConflictException('storage_scan_incomplete');
+      }
+      throw error;
+    });
   }
 
   private remaining(deadline: number) {

@@ -59,10 +59,11 @@ export function inventoryBalanceEffect(
   buckets: MovementBuckets = {},
 ): InventoryBalanceEffect {
   switch (movementType) {
-    case 'opening_balance':
     case 'purchase_order_receipt_import':
-    case 'trial_return':
     case 'return_from_customer':
+      return buckets.toBucket === 'quarantine' ? effect({ quarantine: 1 }) : effect({ onHand: 1 });
+    case 'opening_balance':
+    case 'trial_return':
       return effect({ onHand: 1 });
 
     case 'warehouse_receipt':
@@ -92,9 +93,15 @@ export function inventoryBalanceEffect(
 
     case 'damage_quarantine':
       return effect({ onHand: -1, quarantine: 1 });
+    case 'quarantine_release':
+      return effect({ onHand: 1, quarantine: -1 });
+    case 'quarantine_write_off':
+    case 'quarantine_return_to_supplier':
+      return effect({ quarantine: -1 });
 
-    case 'trial_out':
     case 'purchase_order_receipt_import_reversal':
+      return buckets.fromBucket === 'quarantine' ? effect({ quarantine: -1 }) : effect({ onHand: -1 });
+    case 'trial_out':
     case 'return_to_supplier':
     case 'write_off':
       return effect({ onHand: -1 });

@@ -430,6 +430,16 @@ describe('saving a trade in the form', () => {
     expect(posts[0]!.body.purchaseGoodsAmount).toBe(33);
   });
 
+  it('leaves the automatic goods amount unknown if one item has no price', async () => {
+    const posts = await open(() => jsonResponse({ message: 'refused' }, 400));
+    await priceLines();
+    await user.clear(screen.getAllByLabelText('Unit price')[1]!);
+    expect(goods().placeholder).toBe('');
+    await save();
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(posts[0]!.body).not.toHaveProperty('purchaseGoodsAmount');
+  });
+
   it('prefers a goods amount typed by the user over the computed one', async () => {
     const posts = await open(() => jsonResponse({ code: 'DIRECT_TRADE_VALIDATION_FAILED', message: 'refused' }, 400));
     await priceLines();

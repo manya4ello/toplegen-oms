@@ -4,11 +4,13 @@ import { randomUUID } from 'node:crypto';
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   forwardRef,
   Inject,
   Injectable,
   NotFoundException,
   OnModuleInit,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type { AuthUser } from '../auth/auth.types';
@@ -37,6 +39,10 @@ import type {
   InventoryMovementWorkspace,
 } from './inventory.types';
 import { inventoryQuantity } from './inventory-quantity';
+import {
+  assertDispositionReplay, dispositionInput, dispositionMovementId, isQuarantineReceipt,
+  remainingQuarantine, type DispositionRequest,
+} from './quarantine-disposition';
 import {
   inventoryBalanceEffect,
   ON_HAND_BUCKET,
@@ -145,8 +151,27 @@ export class InventoryService implements OnModuleInit {
 
     const productId = movement.movement.productId;
     const names = await this.currentCatalogNames([productId]);
+    let quarantineDisposition: InventoryMovementWorkspace['quarantineDisposition'];
+    if (this.prismaService.connectionEnabled && isQuarantineReceipt(movement.movement)) {
+      const tenantId = this.tenantContext.getTenantId();
+      quarantineDisposition = await this.prismaService.$transaction(async (tx) => {
+        const source = await tx.logInventoryMovement.findFirst({
+          where: { tenantId, id: movementId },
+          include: { dispositions: { where: { tenantId }, orderBy: [{ effectiveAt: 'asc' }, { movementNo: 'asc' }] } },
+        });
+        if (!source) throw new NotFoundException('Inventory movement not found');
+        return {
+          remainingQuantity: (await remainingQuarantine(tx, tenantId, source)).toNumber(),
+          history: source.dispositions.map(row => ({
+            id: row.id, movementNo: row.movementNo, movementType: row.movementType, quantity: row.quantity.toNumber(),
+            actor: row.actor, reason: row.note, at: row.effectiveAt.toISOString(),
+          })),
+        };
+      }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+    }
     return {
       ...movement,
+      ...(quarantineDisposition ? { quarantineDisposition } : {}),
       productBalance: {
         ...movement.productBalance,
         productName: names.get(productId.toLowerCase()) || productId,
@@ -162,6 +187,57 @@ export class InventoryService implements OnModuleInit {
       select: { id: true, defaultName: true },
     });
     return new Map(products.map((product) => [product.id.toLowerCase(), product.defaultName]));
+  }
+
+  async disposeQuarantine(sourceMovementId: string, body: DispositionRequest, actor: AuthUser) {
+    if (!actor.permissions.includes('inventory.read') || !actor.permissions.includes('inventory.write') ||
+      !actor.permissions.includes('inventory.dispose_quarantine')) {
+      throw new ForbiddenException('Permission to dispose of quarantined stock is required');
+    }
+    const input = dispositionInput(sourceMovementId, body);
+    if (!this.prismaService.connectionEnabled) throw new ServiceUnavailableException('Quarantine inspection requires the warehouse database');
+    const tenantId = this.tenantContext.getTenantId();
+    const id = dispositionMovementId(tenantId, body.operationId);
+    if (actor.tenantId !== tenantId) throw new NotFoundException('Source movement not found');
+    const receipt = await this.prismaService.$transaction(async (tx) => {
+      await tx.$executeRaw(Prisma.sql`SELECT pg_advisory_xact_lock(hashtext(${'quarantine-operation:' + id}))`);
+      const previous = await tx.logInventoryMovement.findFirst({ where: { tenantId, id } });
+      if (previous) {
+        assertDispositionReplay(previous, sourceMovementId, input);
+        return previous;
+      }
+      const source = await tx.logInventoryMovement.findFirst({ where: { tenantId, id: sourceMovementId } });
+      if (!source) throw new NotFoundException('Source movement not found');
+      if (!isQuarantineReceipt(source)) throw new ConflictException('Source movement did not receive stock into quarantine');
+      await lockInventoryStock(tx, tenantId, [source]);
+      await requireTrackedIdentity(tx, tenantId, source.productId, source, { quantity: input.quantity });
+      const remaining = await remainingQuarantine(tx, tenantId, source);
+      if (remaining.lt(input.quantity)) throw new ConflictException({
+        code: 'QUARANTINE_QUANTITY_UNAVAILABLE', remainingQuantity: remaining.toString(),
+        message: 'Insufficient quarantined quantity from this movement',
+      });
+      const movementNo = await this.nextStockMovementNo(tx);
+      const at = new Date();
+      const actorName = actor.displayName || actor.login;
+      const row = await tx.logInventoryMovement.create({ data: {
+        id, movementNo, tenantId, movementType: input.type, sourceMovementId,
+        productId: source.productId, productName: source.productName, uom: source.uom,
+        quantity: input.quantity, serialNumber: source.serialNumber, batchNumber: source.batchNumber,
+        fromBucket: 'quarantine', toBucket: input.destination, effectiveAt: at,
+        referenceLabel: source.movementNo, note: input.reason, actor: actorName,
+        inventoryEffect: `Quarantine → ${input.destination}`, productBalanceJson: {},
+        timelineJson: [{ at: at.toISOString(), label: input.reason, actor: actorName }],
+      } });
+      await this.auditService.recordEventDurably({
+        actorUserId: actor.id, actorLogin: actor.login, action: 'inventory.quarantine_disposition',
+        entityType: 'inventory_movement', entityId: id, entityLabel: movementNo,
+        detail: { sourceMovementId, decision: body.decision, quantity: input.quantity.toString(), reason: input.reason },
+      }, randomUUID(), tx);
+      return row;
+    });
+    this.invalidateCache();
+    this.auditService.invalidateCache();
+    return { id, movementNo: receipt.movementNo, sourceMovementId, decision: body.decision, quantity: receipt.quantity.toNumber() };
   }
 
   async listMovementSummariesForShipment(
@@ -201,6 +277,10 @@ export class InventoryService implements OnModuleInit {
     referenceLabel: string;
   }> {
     const note = input.note?.trim();
+    if (input.fromBucket === 'quarantine' || input.toBucket === 'quarantine' ||
+      ['quarantine_release', 'quarantine_write_off', 'quarantine_return_to_supplier'].includes(input.movementType)) {
+      throw new BadRequestException('Quarantined stock requires an inspection decision');
+    }
     if (input.movementType === 'write_off') {
       return {
         quantity: inventoryQuantity(input.quantity),
@@ -499,6 +579,7 @@ export class InventoryService implements OnModuleInit {
   async createShipmentMovement(
     input: CreateShipmentInventoryMovementInput,
     actor: AuthUser,
+    outerTx?: Prisma.TransactionClient,
   ): Promise<InventoryMovementWorkspace> {
     if (input.linkedSalesOrder) {
       const sourceOrder = await this.salesOrdersService.getSalesOrderWorkspace(input.linkedSalesOrder.id);
@@ -605,7 +686,14 @@ export class InventoryService implements OnModuleInit {
             movement.productBalance as unknown as Prisma.InputJsonValue,
           timelineJson: movement.timeline as Prisma.InputJsonValue,
         },
-      });
+      }, outerTx);
+    }
+    if (outerTx) {
+      await this.auditService.recordEventDurably({ actorUserId: actor.id, actorLogin: actor.login,
+        action: 'inventory.delivery_posted', entityType: 'inventory_movement', entityId: movementId, entityLabel: movement.movement.movementNo,
+        detail: { shipmentId: input.shipment.id, shipmentNo: input.shipment.shipmentNo, quantity: input.quantity, uom: input.uom, location: input.location } },
+        randomUUID(), outerTx);
+      return movement;
     }
     this.inventoryMovements.push(movement);
     movement.productBalance = this.getProductBalance(
@@ -725,13 +813,25 @@ export class InventoryService implements OnModuleInit {
     record.productBalance = this.getProductBalance(input.productId, input.productName);
   }
 
-  async createClaimMovement(input: CreateClaimInventoryMovementInput, tx?: Prisma.TransactionClient): Promise<void> {
+  async createClaimMovement(input: CreateClaimInventoryMovementInput, tx?: Prisma.TransactionClient): Promise<{id: string; movementNo: string}> {
     const quantity = inventoryQuantity(input.quantity);
-    const effectiveAt = new Date().toISOString();
-    const movementNo = this.getNextMovementNo();
-    const movementId = randomUUID();
-
+    if (this.prismaService.connectionEnabled && !tx) {
+      const receipt = await this.prismaService.$transaction((client) => this.createClaimMovement(input, client));
+      this.invalidateCache();
+      return receipt;
+    }
     const isFromCustomer = input.eventType === 'return_from_customer';
+    const tenantId = this.tenantContext.getTenantId();
+    let identity: StockIdentity = { serialNumber: input.serialNumber?.trim(), batchNumber: input.batchNumber?.trim() };
+    if (tx) {
+      await lockInventoryStock(tx, tenantId, [{ productId: input.productId, ...identity }]);
+      identity = await requireTrackedIdentity(tx, tenantId, input.productId, identity, { quantity });
+      if (isFromCustomer) await assertSerialNotAlreadyHeld(tx, tenantId, input.productId, identity);
+      else await assertFreeInventory(tx, tenantId, input.productId, quantity, identity.serialNumber || identity.batchNumber ? identity : undefined);
+    }
+    const effectiveAt = new Date().toISOString();
+    const movementNo = tx ? await this.nextStockMovementNo(tx) : this.getNextMovementNo();
+    const movementId = randomUUID();
 
     const record: InventoryMovementRecord = {
       movement: {
@@ -742,10 +842,10 @@ export class InventoryService implements OnModuleInit {
         productName: input.productName,
         quantity: quantity.toNumber(),
         uom: input.uomCode,
-        serialNumber: null,
-        batchNumber: null,
+        serialNumber: identity.serialNumber ?? null,
+        batchNumber: identity.batchNumber ?? null,
         fromBucket: isFromCustomer ? 'customer_site' : 'main_warehouse_on_hand',
-        toBucket: isFromCustomer ? 'main_warehouse_on_hand' : 'supplier_site',
+        toBucket: isFromCustomer ? 'quarantine' : 'supplier_site',
         effectiveAt,
         referenceLabel: `${input.claimNo} ${isFromCustomer ? 'return from customer' : 'return to supplier'}`,
         note: isFromCustomer
@@ -753,7 +853,7 @@ export class InventoryService implements OnModuleInit {
           : `Goods returned to supplier — claim ${input.claimNo}`,
         actor: input.actorName,
         inventoryEffect: isFromCustomer
-          ? `On-hand increased by ${input.quantity} ${input.uomCode} — customer return on claim ${input.claimNo}.`
+          ? `Quarantine increased by ${input.quantity} ${input.uomCode} — customer return on claim ${input.claimNo}.`
           : `On-hand decreased by ${input.quantity} ${input.uomCode} — returned to supplier on claim ${input.claimNo}.`,
       },
       linkedShipment: null,
@@ -778,21 +878,26 @@ export class InventoryService implements OnModuleInit {
             ? `Return from customer posted — ${input.claimNo}`
             : `Return to supplier posted — ${input.claimNo}`,
           actor: input.actorName,
+          ...(input.claimItemId ? { claimId: input.claimId, claimItemId: input.claimItemId } : {}),
         },
       ],
     };
 
-    if (this.prismaService.connectionEnabled) {
-      record.movement.movementNo = await this.persistStockMovement({
+    if (tx) {
+      await tx.logInventoryMovement.create({
         data: {
           id: record.movement.id,
-          tenantId: this.tenantContext.getTenantId(),
+          tenantId,
           movementNo: record.movement.movementNo,
           movementType: record.movement.movementType,
           productId: record.movement.productId,
           productName: record.movement.productName,
           quantity,
           uom: record.movement.uom,
+          serialNumber: record.movement.serialNumber,
+          batchNumber: record.movement.batchNumber,
+          shipmentId: input.sourceShipmentId,
+          shipmentLineId: input.sourceShipmentLineId,
           fromBucket: record.movement.fromBucket,
           toBucket: record.movement.toBucket,
           effectiveAt: new Date(record.movement.effectiveAt),
@@ -806,11 +911,12 @@ export class InventoryService implements OnModuleInit {
           productBalanceJson: record.productBalance as unknown as Prisma.InputJsonValue,
           timelineJson: record.timeline as Prisma.InputJsonValue,
         },
-      }, tx);
+      });
+    } else {
+      this.inventoryMovements.push(record);
+      record.productBalance = this.getProductBalance(input.productId, input.productName);
     }
-    if (tx) return;
-    this.inventoryMovements.push(record);
-    record.productBalance = this.getProductBalance(input.productId, input.productName);
+    return { id: movementId, movementNo };
   }
 
   private async nextStockMovementNo(tx: Prisma.TransactionClient): Promise<string> {
@@ -860,6 +966,15 @@ export class InventoryService implements OnModuleInit {
       }
       await lockInventoryStock(tx, tenantId, [data]);
       const quantity = new Prisma.Decimal(data.quantity as Prisma.Decimal);
+      if (data.movementType === 'customer_delivery' && !data.shipmentEventId && !data.serialNumber && !data.batchNumber) {
+        const product = await tx.catalogProduct.findFirst({where:{id:data.productId,tenantId},select:{tracksBatch:true,tracksSerial:true}});
+        if (product?.tracksBatch || product?.tracksSerial) {
+          const movements = await tx.logInventoryMovement.findMany({where:{tenantId,productId:data.productId,
+            OR:[{toBucket:'quarantine'},{fromBucket:'quarantine'}]}, select:{movementType:true,fromBucket:true,toBucket:true,quantity:true}});
+          const held = movements.reduce((sum,row)=>sum.add(row.quantity.mul(inventoryBalanceEffect(row.movementType as InventoryMovementType,row).quarantine)),new Prisma.Decimal(0));
+          if (held.gt(0)) throw new ConflictException('Use an outbound allocation with a batch or serial to distinguish quarantined stock');
+        }
+      }
       const effect = inventoryBalanceEffect(data.movementType as InventoryMovementType, data);
       if (effect.onHand < 0) await assertFreeInventory(tx, tenantId, data.productId, quantity);
       const number = await this.nextStockMovementNo(tx);
@@ -1160,6 +1275,7 @@ export class InventoryService implements OnModuleInit {
         uom: entry.uom,
         serialNumber: entry.serialNumber,
         batchNumber: entry.batchNumber,
+        ...(entry.sourceMovementId ? { sourceMovementId: entry.sourceMovementId } : {}),
         fromBucket: entry.fromBucket,
         toBucket: entry.toBucket,
         effectiveAt: entry.effectiveAt.toISOString(),

@@ -209,12 +209,12 @@ suite('residual erasure operations on PostgreSQL: spans, native writers, HTTP ac
       const s=new PiiResidualErasureService(db,c,r,a,new EmailConnectorAccessService(db),{withRfqWriteLock:(_id,fn)=>fn(),reloadFromDb:async()=>{}},{invalidateCommittedThreadCache:()=>{}});
       try {const result=await c.run(p.tenantId,()=>r.run({requestId:'synthetic',auth:{source:'session',actorUserId:p.actor.id}},()=>s.confirm(p.jobId,p.operationId,{previewDigest:p.previewDigest},p.actor)));console.log('PROOF:'+JSON.stringify({pid:process.pid,result}));}finally{await base.$disconnect();}})().catch(e=>{console.error(e.message);process.exitCode=1;});
     `;
-    const execute=async()=>{const out=await promisify(execFile)(process.execPath,['-e',child],{cwd:process.cwd(),env:{...process.env,SYNTHETIC_PROOF_INPUT:JSON.stringify(payload)},timeout:20000});return JSON.parse(out.stdout.split('\n').find(x=>x.startsWith('PROOF:'))!.slice(6));};
+    const execute=async()=>{const out=await promisify(execFile)(process.execPath,['-e',child],{cwd:process.cwd(),env:{...process.env,SYNTHETIC_PROOF_INPUT:JSON.stringify(payload)},timeout:90_000});return JSON.parse(out.stdout.split('\n').find(x=>x.startsWith('PROOF:'))!.slice(6));};
     const first=await execute(),second=await execute();expect(first.pid).not.toBe(second.pid);expect(first.result).toEqual(second.result);
     expect(await base.piiAnonymizationLog.count({where:{tenantId,entityId:row.id}})).toBe(1);
     expect(await base.authAuditEvent.count({where:{tenantId,entityId:p.operationId}})).toBe(1);
     expect((await base.crmActivity.findUniqueOrThrow({where:{id:row.id}})).body).toBe('other party; [Erased]; keep');
-  });
+  }, 300_000); // two children, each loads the compiled API; 20 s each was not enough on a busy host
   it('requires genuine same-job subject evidence after native erasure', async () => {
     const uid=randomUUID(),jid=randomUUID(),mail=`${uid}@example.test`;
     await base.authUser.create({data:{id:uid,tenantId,login:mail,email:mail,displayName:'Synthetic subject',rolesJson:[],permissionsJson:[]}});

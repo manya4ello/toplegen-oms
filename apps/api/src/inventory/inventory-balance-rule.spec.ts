@@ -18,6 +18,9 @@ const ALL_TYPES: InventoryMovementType[] = [
   'customer_dispatch',
   'customer_delivery',
   'damage_quarantine',
+  'quarantine_release',
+  'quarantine_write_off',
+  'quarantine_return_to_supplier',
   'trial_out',
   'trial_return',
   'return_from_customer',
@@ -55,6 +58,14 @@ describe('one rule for what a movement does to the warehouse position', () => {
 
   it('reverses only receipt on-hand without changing inbound transit', () => {
     expect(nonZero(inventoryBalanceEffect('purchase_order_receipt_import_reversal' as InventoryMovementType))).toEqual(['onHand-']);
+  });
+
+  it('keeps previous returns on hand, and holds new receipts until inspection', () => {
+    expect(nonZero(inventoryBalanceEffect('return_from_customer', {toBucket: ON_HAND_BUCKET}))).toEqual(['onHand+']);
+    expect(nonZero(inventoryBalanceEffect('return_from_customer', {toBucket: 'quarantine'}))).toEqual(['quarantine+']);
+    expect(nonZero(inventoryBalanceEffect('quarantine_release'))).toEqual(['onHand+', 'quarantine-']);
+    expect(nonZero(inventoryBalanceEffect('quarantine_write_off'))).toEqual(['quarantine-']);
+    expect(nonZero(inventoryBalanceEffect('quarantine_return_to_supplier'))).toEqual(['quarantine-']);
   });
 
   it('makes a write-off reduce the stock the screen shows', () => {
@@ -119,7 +130,7 @@ describe('one rule for what a movement does to the warehouse position', () => {
     for (const movementType of ALL_TYPES) {
       expect(() => inventoryBalanceEffect(movementType)).not.toThrow();
     }
-    expect(ALL_TYPES).toHaveLength(18);
+    expect(ALL_TYPES).toHaveLength(21);
   });
 
   it('means nothing by a value it does not recognise', () => {

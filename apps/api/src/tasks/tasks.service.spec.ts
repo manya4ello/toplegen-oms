@@ -169,6 +169,55 @@ function createHarness(existing = row()) {
 }
 
 describe('TasksService controlled-work contract', () => {
+  const qualityStart = { action: 'start' as const, sourceKind: 'software_defect' as const, reference: 'DEF-14',
+    containment: 'Restored previous parser', customerImpact: 'Two reports required correction' };
+  const qualityPlan = { action: 'plan' as const, revision: 1, cause: 'Missing unit constraint', similarCases: 'Three reports checked',
+    measure: 'Added a validation rule', criterion: 'No incorrect units across the next ten reports', dueDate: '2099-07-20' };
+
+  it('keeps the corrective action open until the recorded criterion is verified, including two repeat checks', async () => {
+    const { service, tx, getCurrent } = createHarness();
+    const id = getCurrent().id;
+    await service.updateTask(id, { correctiveAction: qualityStart }, actor());
+    for (const status of ['done', 'canceled'] as const) {
+      await expect(service.updateTask(id, { status }, actor())).rejects.toBeInstanceOf(ConflictException);
+    }
+    await service.updateTask(id, { correctiveAction: qualityPlan }, actor());
+    await expect(service.updateTask(id, { dueDate: null }, actor())).rejects.toBeInstanceOf(ConflictException);
+    const verify = { action: 'verify' as const, outcome: 'insufficient' as const, revision: 2, observation: 'Three reports correct', sourceReviewed: true };
+    await expect(service.updateTask(id, { correctiveAction: verify }, actor())).rejects.toBeInstanceOf(BadRequestException);
+    expect((await service.updateTask(id, { correctiveAction: { ...verify, nextDueDate: '2099-07-21' } }, actor())).status).toBe('in_progress');
+    await expect(service.updateTask(id, { correctiveAction: { ...verify, nextDueDate: '2099-07-21' } }, actor())).rejects.toBeInstanceOf(ConflictException);
+    const failed = await service.updateTask(id, { correctiveAction: { ...verify, revision: 3, outcome: 'ineffective', observation: 'One error repeated', nextDueDate: '2099-07-22' } }, actor());
+    expect(failed.correctiveAction?.phase).toBe('rework');
+    await expect(service.updateTask(id, { correctiveAction: { ...verify, revision: 4, outcome: 'effective' } }, actor())).rejects.toBeInstanceOf(ConflictException);
+    await service.updateTask(id, { correctiveAction: { ...qualityPlan, revision: 4, measure: 'Corrected alternate input validator' } }, actor());
+    const done = await service.updateTask(id, { correctiveAction: { ...verify, revision: 5, outcome: 'effective', observation: 'Ten dated reports passed. Evidence RUN-17.' } }, actor());
+    expect(done).toMatchObject({ status: 'done', correctiveAction: { phase: 'closed', review: { actorId, outcome: 'effective' } } });
+    expect(tx.taskEvent.create).toHaveBeenCalledTimes(6);
+    await expect(service.updateTask(id, { status: 'open' }, actor())).rejects.toBeInstanceOf(ConflictException);
+  });
+
+  it('closes a motivated assessment without requiring a cause or a verification plan', async () => {
+    const { service, getCurrent } = createHarness();
+    const task = await service.createTask({ title: 'Review one observation', assigneeId, responsibleRoleCode: 'purchaser',
+      nextAction: 'Assess impact', correctiveAction: qualityStart }, actor());
+    expect(task.correctiveAction?.phase).toBe('assessment');
+    const close = { action: 'not_required' as const, revision: 1, rationale: 'Confirmed isolated duplicate alert' };
+    await expect(service.updateTask(getCurrent().id, { correctiveAction: close }, actor())).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.updateTask(getCurrent().id, { correctiveAction: { ...close, sourceReviewed: true } }, actor({ permissions: ['tasks.write'] }))).rejects.toBeInstanceOf(ForbiddenException);
+    const done = await service.updateTask(getCurrent().id, { correctiveAction: { ...close, sourceReviewed: true } }, actor());
+    expect(done).toMatchObject({ status: 'done', correctiveAction: { rationale: 'Confirmed isolated duplicate alert' } });
+  });
+
+  it('enforces source read authority and excludes system-owned tasks', async () => {
+    const { service, getCurrent } = createHarness();
+    await expect(service.updateTask(getCurrent().id, { correctiveAction: { ...qualityStart, sourceKind: 'claim' } }, actor())).rejects.toBeInstanceOf(ForbiddenException);
+    const system = createHarness(row({ sourceType: 'system_alert', sourceId: 'controlled-alert' }));
+    await expect(system.service.updateTask(system.getCurrent().id, { correctiveAction: qualityStart }, actor())).rejects.toBeInstanceOf(BadRequestException);
+    for (const link of [{ claimId: actorId }, { claimNo: 'UNVERIFIED' }]) {
+      await expect(service.createTask({ title: 'Audit', assigneeId, responsibleRoleCode: 'purchaser', nextAction: 'Assess', correctiveAction: qualityStart, ...link }, actor())).rejects.toBeInstanceOf(BadRequestException);
+    }
+  });
   it('keeps a date-only deadline due today until the next UTC day', () => {
     const now = new Date('2026-07-11T18:00:00.000Z');
 

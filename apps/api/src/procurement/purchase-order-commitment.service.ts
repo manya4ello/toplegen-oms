@@ -1,4 +1,5 @@
 import { assertOperationalPurchaseOrder, isHistoricalPurchaseOrder, type PurchaseOrderOrigin } from './purchase-order-origin';
+import { checkPurchaseOrder, checkPurchasingQualification, qualificationProducts } from './supplier-qualification';
 import { lockAuthUserActorFence } from '../auth/auth-user-fence';
 import { DEFAULT_ROLE_CATALOG } from '../auth/auth.seed';
 import { assertOperationalSalesOrder } from '../sales-orders/sales-order-history';
@@ -233,6 +234,9 @@ export class PurchaseOrderCommitmentService {
             supplier.defaultIncoterm?.trim() ||
             'Not supplied';
           const poId = randomUUID();
+          await checkPurchasingQualification(tx, actor, { subjectId: poId, action: 'create_from_award',
+            supplierCompanyId: supplier.id, productIds: awards.flatMap((award) =>
+              qualificationProducts(award.offerLine.alternativeProductId ?? award.offerLine.productId, award.demandItem.productId)) });
           const poNo = this.poNumber(nextSequence++);
           const now = new Date();
           const leadDays = Math.max(
@@ -747,6 +751,8 @@ export class PurchaseOrderCommitmentService {
       if (!product) throw new NotFoundException('Active catalog product not found');
       if (product.baseUomCode.trim().toLowerCase() !== line.uom.trim().toLowerCase())
         throw new ConflictException('Catalog product UOM does not match the PO line');
+      await checkPurchasingQualification(tx, actor, { subjectId: purchaseOrderId, action: 'identify_external_line',
+        supplierCompanyId: po.supplierCompanyId, productIds: [body.productId], recordExistingFact: true });
       await tx.procPurchaseOrderLine.update({
         where: { id: lineId }, data: { productId: body.productId },
       });
@@ -875,6 +881,10 @@ export class PurchaseOrderCommitmentService {
             `Purchase order cannot be confirmed from ${po.status}`,
           );
         }
+        // Recording a supplier reply is a fact. Accepting new terms creates a
+        // fresh commitment and requires the current supplier qualification.
+        const acceptNewTerms = !partial && changedTerms && Boolean(body.acceptChangedTerms);
+        await checkPurchaseOrder(tx, po, actor, acceptNewTerms ? 'accept_changed_terms' : 'confirm', !acceptNewTerms);
 
         const communicationId = await this.createCommunication(
           tx,
@@ -1579,6 +1589,9 @@ export class PurchaseOrderCommitmentService {
       });
       if (!po) throw new NotFoundException('Purchase order not found');
       assertOperationalPurchaseOrder(po);
+      if (kind === 'send') {
+        await checkPurchaseOrder(tx, po, actor, kind);
+      }
       await mutate(tx, po, replay.operationId, rememberedAudits);
       await this.completeOperation(tx, replay.operationId, { purchaseOrderId });
     });

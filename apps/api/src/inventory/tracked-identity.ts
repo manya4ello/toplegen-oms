@@ -145,7 +145,7 @@ export async function assertSerialNotAlreadyHeld(
   const position = await productPosition(tx, tenantId, productId, {
     serialNumber,
   });
-  if (position.onHand.gt(0)) {
+  if (position.onHand.gt(0) || position.quarantine.gt(0)) {
     throw new ConflictException({
       code: 'INVENTORY_SERIAL_ALREADY_HELD',
       message: `Serial ${serialNumber} is already on hand; a serial number identifies one unit and cannot be received twice`,

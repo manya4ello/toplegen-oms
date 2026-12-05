@@ -51,6 +51,8 @@ export class TasksController {
     @Query('shipmentId') shipmentId?: string,
     @Query('companyId') companyId?: string,
     @Query('claimId') claimId?: string,
+    @Query('inventoryMovementId') inventoryMovementId?: string,
+    @Query('supportTicketId') supportTicketId?: string,
   ) {
     const filters = {
       rfqId,
@@ -60,6 +62,8 @@ export class TasksController {
       shipmentId,
       companyId,
       claimId,
+      inventoryMovementId,
+      supportTicketId,
     };
     if (!Object.values(filters).some(Boolean)) {
       throw new BadRequestException(

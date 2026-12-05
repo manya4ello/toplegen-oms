@@ -18,6 +18,8 @@ pg('durable login and email identity boundary on PostgreSQL', () => {
   let db: PrismaService;
   const oldAuto = process.env.DATABASE_AUTO_CONNECT;
   const oldSecret = process.env.AUTH_SESSION_SECRET;
+  // PostgreSQL decides expiry using its own clock. These reservations have already expired.
+  const expiredAt = new Date('2000-01-01T00:00:00Z');
   const pending = (email: string, expiresAt = new Date(Date.now() + 60_000)) => ({ pendingEmail: email,
     pendingEmailTokenHash: createHash('sha256').update(randomUUID()).digest('hex'), pendingEmailExpiresAt: expiresAt, pendingEmailRequestId: randomUUID() });
   async function user(login = randomUUID(), email: string | null = null, tenant = tenantId) {
@@ -105,7 +107,7 @@ pg('durable login and email identity boundary on PostgreSQL', () => {
 
   it('revalidates a renewed pending claim after waiting for its owner lock', async () => {
     const owner = await user(), target = await user(), value = `${randomUUID()}@example.test`;
-    await db.authUser.update({ where: { id: owner.id }, data: pending(value, new Date(Date.now() - 1000)) });
+    await db.authUser.update({ where: { id: owner.id }, data: pending(value, expiredAt) });
     let acquired!: () => void, release!: () => void;
     const locked = new Promise<void>((resolve) => { acquired = resolve; });
     const held = new Promise<void>((resolve) => { release = resolve; });
@@ -141,7 +143,7 @@ pg('durable login and email identity boundary on PostgreSQL', () => {
 
   it('reclaims only expired pending-only claims atomically and deduplicates self actor locks', async () => {
     const old = await user(), target = await user(), value = `${randomUUID()}@example.test`;
-    await db.authUser.update({ where: { id: old.id }, data: pending(value, new Date(Date.now() - 1000)) });
+    await db.authUser.update({ where: { id: old.id }, data: pending(value, expiredAt) });
     await withAuthIdentityLocks(db, tenantId, target.id, target.id, value, async (tx) => {
       await tx.authUser.update({ where: { id: target.id }, data: pending(value) });
     });
@@ -149,13 +151,13 @@ pg('durable login and email identity boundary on PostgreSQL', () => {
     expect((await db.authUser.findUniqueOrThrow({ where: { id: old.id } })).pendingEmail).toBeNull();
     await expect(withAuthIdentityLocks(db, tenantId, old.id, old.id, value, async () => undefined)).rejects.toThrow('Identifier already assigned');
     const permanent = await user(value + '.permanent');
-    await db.authUser.update({ where: { id: permanent.id }, data: pending(permanent.login, new Date(Date.now() - 1000)) });
+    await db.authUser.update({ where: { id: permanent.id }, data: pending(permanent.login, expiredAt) });
     await expect(withAuthIdentityLocks(db, tenantId, old.id, old.id, permanent.login, async () => undefined)).rejects.toThrow('Identifier already assigned');
   });
 
   it('rolls back reclamation if its mutation fails, and cascades trigger-owned reservations', async () => {
     const old = await user(), target = await user(), value = `${randomUUID()}@example.test`;
-    const initial = await db.authUser.update({ where: { id: old.id }, data: pending(value, new Date(Date.now() - 1000)) });
+    const initial = await db.authUser.update({ where: { id: old.id }, data: pending(value, expiredAt) });
     await expect(withAuthIdentityLocks(db, tenantId, target.id, target.id, value, async () => { throw new Error('synthetic rollback'); })).rejects.toThrow('synthetic rollback');
     expect(await authIdentifierOwner(db, tenantId, value)).toBe(old.id);
     expect((await db.authUser.findUniqueOrThrow({ where: { id: old.id } })).identityVersion).toBe(initial.identityVersion);
@@ -165,7 +167,7 @@ pg('durable login and email identity boundary on PostgreSQL', () => {
 
   const waitForDbLock = async () => { for(let i=0;i<100;i++){const rows=await db.$queryRawUnsafe<Array<{n:bigint}>>("SELECT count(*) n FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'"); if(Number(rows[0]?.n)>0)return;await new Promise(r=>setTimeout(r,10))}throw Error('No real row lock wait observed') };
   for(const winner of ['renew','reclaim'] as const)it(`a pending claim is protected from the loser when ${winner} wins the lock`,async()=>{
-    const owner=await user(),target=await user(),value=`${randomUUID()}@example.test`;await db.authUser.update({where:{id:owner.id},data:pending(value,new Date(Date.now()-1000))});
+    const owner=await user(),target=await user(),value=`${randomUUID()}@example.test`;await db.authUser.update({where:{id:owner.id},data:pending(value,expiredAt)});
     let entered!:()=>void,release!:()=>void;const enteredP=new Promise<void>(r=>entered=r),gate=new Promise<void>(r=>release=r);
     const first=winner==='renew'?db.$transaction(async tx=>{await tx.$queryRaw(Prisma.sql`SELECT id FROM auth_users WHERE id=${owner.id}::uuid FOR UPDATE`);await tx.authUser.update({where:{id:owner.id},data:pending(value)});entered();await gate}):withAuthIdentityLocks(db,tenantId,target.id,target.id,value,async tx=>{await tx.authUser.update({where:{id:target.id},data:pending(value)});entered();await gate});
     await enteredP;let settled=false;
@@ -174,7 +176,7 @@ pg('durable login and email identity boundary on PostgreSQL', () => {
   });
   it('restarts discovery once when an owner appears mid-way, and locks it before reclaiming',async()=>{
     const owner=await user(),target=await user(),value=`${randomUUID()}@example.test`;const original=db.$queryRaw.bind(db);let discoveries=0;
-    const spy=jest.spyOn(db,'$queryRaw').mockImplementation(async (...args: Parameters<typeof db.$queryRaw>)=>{const rows=await original(...args);if(String((args[0] as Prisma.Sql).sql).includes('SELECT "userId"')){discoveries++;if(discoveries===1)await db.authUser.update({where:{id:owner.id},data:pending(value,new Date(Date.now()-1000))})}return rows});
+    const spy=jest.spyOn(db,'$queryRaw').mockImplementation(async (...args: Parameters<typeof db.$queryRaw>)=>{const rows=await original(...args);if(String((args[0] as Prisma.Sql).sql).includes('SELECT "userId"')){discoveries++;if(discoveries===1)await db.authUser.update({where:{id:owner.id},data:pending(value,expiredAt)})}return rows});
     let callbacks=0;try{await withAuthIdentityLocks(db,tenantId,target.id,target.id,value,async tx=>{callbacks++;await tx.authUser.update({where:{id:target.id},data:pending(value)})});expect(discoveries).toBe(4);expect(callbacks).toBe(1)}finally{spy.mockRestore()}expect(await authIdentifierOwner(db,tenantId,value)).toBe(target.id);
   });
   it('bootstrap admin and AI principal creation reserve their identifiers in the database',async()=>{

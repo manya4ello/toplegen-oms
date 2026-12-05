@@ -19,6 +19,8 @@ import { ProductsService } from '../src/products/products.service';
 import { ServicePrincipalReadService } from '../src/public-api/service-principal-read.service';
 import { QuotationsService } from '../src/quotations/quotations.service';
 import { RfqsService } from '../src/rfqs/rfqs.service';
+import { TradeAnalyticsService } from '../src/reports/trade-analytics.service';
+import { Prisma } from '@prisma/client';
 import { SalesOrdersService } from '../src/sales-orders/sales-orders.service';
 import { TasksService } from '../src/tasks/tasks.service';
 
@@ -43,6 +45,7 @@ const APPROVED_CUSTOMER_READS = [
 
 /** Everything open to a service account. Anything else must answer 403. */
 const OPEN_READS = new Set([
+  'GET /api/v1/analytics/trade/sales',
   'GET /api/v1/tokens',
   'GET /api/v1/companies',
   'GET /api/v1/companies/:id',
@@ -281,6 +284,8 @@ describe('Service account route boundary (e2e)', () => {
   it('names the routes the review caught among the closed ones', async () => {
     for (const path of [
       '/reports/qb-export',
+      '/api/v1/analytics/trade/purchases',
+      '/api/v1/analytics/trade/sales/excel',
       '/procurement/workspace',
       '/procurement/demand-groups',
       `/procurement/comparison/${ID}`,
@@ -309,6 +314,12 @@ describe('Service account route boundary (e2e)', () => {
       const response = await call(method, path);
       expect([route, response.body?.code]).not.toEqual([route, FORBIDDEN_CODE]);
     }
+  });
+
+  it('requires sales order read permission for service account sales analytics', async () => {
+    authenticatedUser = { ...user, permissions: user.permissions.filter((p) => p !== 'sales_order.read') };
+    const response = await call('GET', '/api/v1/analytics/trade/sales');
+    expect(response.status).toBe(403);
   });
 
   describe('approved customer reads use real guards and HTTP response composition', () => {
@@ -421,6 +432,18 @@ describe('Service account route boundary (e2e)', () => {
       jest.spyOn(owner as never, method as never).mockResolvedValue(value as never);
 
     beforeAll(() => {
+      const analytics = app.get(TradeAnalyticsService, { strict: false });
+      const empty = { findMany: async () => [] };
+      const fixture = new TradeAnalyticsService({
+        connectionEnabled: true, integrationConfig: { findFirst: async () => null },
+        salesOrder: empty, catalogProduct: empty, crmCompany: empty,
+        procDirectTradeRecord: { findMany: async () => [{
+          ...directTrade, saleDate: new Date(AT), saleTotalAmount: new Prisma.Decimal(SALE),
+          purchaseTotalAmount: new Prisma.Decimal(BUYING), linesJson: [],
+        }] },
+      } as never, { getTenantId: () => user.tenantId } as never,
+      { reportRatesToIls: async () => () => ({ rate: '1', rateDate: AT.slice(0, 10) }) } as never);
+      jest.spyOn(analytics, 'facts').mockImplementation(fixture.facts.bind(fixture));
       const companies = app.get(CompaniesService, { strict: false });
       spy(companies, 'listCompanies', [poison()]);
       spy(companies, 'getCompanyWorkspace', { company: poison(), contacts: [], procurementContext: poison(), balances: poison() });
@@ -487,6 +510,11 @@ describe('Service account route boundary (e2e)', () => {
     });
 
     it('keeps what the agent needs: sale prices, order numbers, quantities', async () => {
+      const analytics = await call('GET', '/api/v1/analytics/trade/sales?from=2026-11-01&to=2026-11-01&view=facts');
+      expect(analytics.status).toBe(200);
+      expect(analytics.body.rows).toEqual([expect.objectContaining({ company: 'Customer', number: 'TRD-1', amount: SALE })]);
+      expect(JSON.stringify(analytics.body)).not.toContain(SUPPLIER);
+      expect(JSON.stringify(analytics.body)).not.toContain(BUYING);
       const order = await call('GET', `/api/v1/sales-orders/${ID}`);
       expect(order.body.lines[0].unitPrice).toBe(SALE);
       const purchase = await call('GET', `/api/v1/purchase-orders/${ID}`);

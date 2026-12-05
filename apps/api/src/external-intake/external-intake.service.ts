@@ -237,7 +237,7 @@ export class ExternalIntakeService {
     if (preview.status === 'applied')
       return { status: 'applied', receipt: preview.receipt! };
     return this.prisma.$transaction(async (tx) => {
-      const now = new Date();
+      const now = await this.databaseTime(tx);
       const token = randomUUID();
       const claimed = await tx.externalIntakePreview.updateMany({
         where: {
@@ -304,7 +304,7 @@ export class ExternalIntakeService {
     await this.inLease(lease, async (_row, tx) => {
       const updated = await tx.externalIntakePreview.updateMany({
         where: this.leaseWhere(lease),
-        data: { leaseUntil: new Date(Date.now() + INTAKE_LEASE_MS) },
+        data: { leaseUntil: new Date((await this.databaseTime(tx)).getTime() + INTAKE_LEASE_MS) },
       });
       if (updated.count !== 1) throw this.leaseLost();
     });
@@ -546,6 +546,11 @@ export class ExternalIntakeService {
     return trustedTx ? run(trustedTx) : this.prisma.$transaction(run);
   }
 
+  private async databaseTime(tx: Prisma.TransactionClient): Promise<Date> {
+    const [row] = await tx.$queryRaw<Array<{ now: Date }>>`SELECT clock_timestamp() AS now`;
+    return row!.now;
+  }
+
   private leaseWhere(lease: IntakeLease) {
     return {
       id: lease.previewId,
@@ -555,7 +560,7 @@ export class ExternalIntakeService {
       status: 'applying',
       leaseToken: lease.token,
       leaseGeneration: lease.generation,
-      leaseUntil: { gt: new Date() },
+      // inLease locks the row and checks its deadline against the database clock.
     };
   }
   private leaseLost() {

@@ -166,10 +166,6 @@ describe('tenant isolation without a database', () => {
     });
   });
 
-  // The fresh instances here hide a live defect, reported to the owner: production
-  // has one instance per process, so one tenant's set() is what another tenant's
-  // get() reads, and a restart loads only the 'default' tenant. These tests stay as
-  // they were until that is decided; the rows are proved in the PostgreSQL file.
   describe('system settings', () => {
     const settingsService = (tables: Row) =>
       new SystemSettingsService(
@@ -202,6 +198,11 @@ describe('tenant isolation without a database', () => {
       await fresh.onModuleInit();
 
       expect(fresh.get('min_margin_pct')).toBe('15');
+      asTenant('tenant-a');
+      expect(fresh.get('min_margin_pct')).toBe('25');
+      await fresh.set('min_margin_pct', '17');
+      asTenant('tenant-b');
+      expect(fresh.getAll().min_margin_pct).toBe('15');
     });
 
     it('gives a fresh instance the default when only another tenant has a value', async () => {
@@ -361,24 +362,19 @@ describe('tenant isolation without a database', () => {
       await expect(ruleIds()).resolves.toEqual(['rule-a']);
     });
 
-    // These reload by hand, as the old tests did, because update and deactivate do
-    // not refresh the cache themselves: without a reload another tenant's request
-    // writes through it. Proved on PostgreSQL and reported to the owner.
-    it('refuses to deactivate a rule of another tenant after a reload', async () => {
+    it('refuses to deactivate a rule of another tenant with the current tenant context', async () => {
       const service = pricing([pricingRule('rule-a', 'tenant-a')]);
       asTenant('tenant-b');
-      await service.onModuleInit();
 
       await expect(service.deactivateRule('rule-a', 'bob')).rejects.toThrow(
         NotFoundException,
       );
     });
 
-    it('refuses to update a rule of another tenant after a reload', async () => {
+    it('refuses to update a rule of another tenant with the current tenant context', async () => {
       const rows = [pricingRule('rule-a', 'tenant-a')];
       const service = pricing(rows);
       asTenant('tenant-b');
-      await service.onModuleInit();
 
       await expect(
         service.updateRule('rule-a', { ruleValue: '99' }, 'bob'),

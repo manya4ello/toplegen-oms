@@ -174,7 +174,7 @@ describePostgres('finance ledger PostgreSQL contract', () => {
 
   it('settles once under concurrent retry and rejects stale or excessive amounts', async () => {
     const request = {
-      remainingAmount: '700.00',
+      remainingAmount: '700,00',
       outcome: 'paid' as const,
       reason: 'customer_payment_received' as const,
       expectedRevision: 0,

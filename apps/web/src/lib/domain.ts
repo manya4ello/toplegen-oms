@@ -10,6 +10,7 @@ export type ControlledWorkPriority = "high" | "normal" | "low";
 export type ControlledExecutorType = "human" | "ai" | "hybrid";
 
 export interface ControlledWorkItem {
+  correctiveAction?: import("./quality-action-types").QualityRecord;
   kind: "task";
   id: string;
   taskNo: string;
@@ -202,6 +203,8 @@ export interface ControlledWorkResponse {
 }
 
 export interface ControlledWorkDetail extends ControlledWorkItem {
+  canManageCorrectiveAction?: boolean;
+  canReviewCorrectiveAction?: boolean;
   history: Array<{
     id: string;
     eventType: string;
@@ -450,13 +453,15 @@ export interface ProductWorkspace {
   };
   supplierLinks: SupplierProductLink[];
   availability: {
-    onHand: number;
-    reserved: number;
-    available: number;
+    onHand: number | null;
+    reserved: number | null;
+    available: number | null;
+    quarantine?: number | null;
+    identities?: Array<{serialNumber:string|null; batchNumber:string|null; onHand:number; reserved:number; available:number; quarantine:number}> | null;
   };
   procurementContext: {
     activeRfqs: number;
-    openPurchaseOrders: number;
+    openPurchaseOrders: number | null;
     pendingSupplierOffers: number;
   };
 }
@@ -568,6 +573,7 @@ export interface InboxEntitySearchResult {
 }
 
 export interface InboxThreadWorkspace {
+  workMatch?: {state:'handled'|'differences'|'new'; reasons:string[];target?:{type:string;id:string;number:string};applied:boolean;revoked:boolean}|null;
   thread: InboxThreadListItem & {
     externalThreadRef: string;
     riskLevel: "normal" | "attention" | "urgent";
@@ -1906,17 +1912,19 @@ export interface ComparisonItem {
 }
 
 export interface ComparisonSupplier {
+  supplierCompanyId?: string | null;
   offerId: string;
   inquiryId: string;
   name: string;
   currency: string;
   respondedAt: string;
-  totalOffer: string;
+  totalOffer: string | null;
   leadTimeAggregate: number | null;
   status: string;
 }
 
 export interface ComparisonCell {
+  qualification?: { allowed: boolean; reason: string };
   offerLineId: string;
   demandItemId: string;
   offerId: string;
@@ -1983,6 +1991,9 @@ export interface InventoryMovementSummary {
     | "warehouse_receipt"
     | "customer_dispatch"
     | "damage_quarantine"
+    | "quarantine_release"
+    | "quarantine_write_off"
+    | "quarantine_return_to_supplier"
     | "customer_delivery";
   quantity: number;
   uom: string;
@@ -2235,7 +2246,20 @@ export interface InventoryMovementsWorkspace {
 }
 
 export interface InventoryMovementWorkspace {
+  quarantineDisposition?: {
+    remainingQuantity: number;
+    history: Array<{
+      id: string;
+      movementNo: string;
+      movementType: string;
+      quantity: number;
+      actor: string;
+      reason: string;
+      at: string;
+    }>;
+  };
   movement: InventoryMovementListItem & {
+    sourceMovementId?: string;
     note: string;
     actor: string;
     inventoryEffect: string;
@@ -3023,7 +3047,44 @@ export interface ClaimDetail {
 export interface ClaimWorkspace {
   claim: ClaimDetail;
   items: ClaimItemRecord[];
-  timeline: Array<{ at: string; label: string; actor: string }>;
+  timeline: Array<{ at: string; label: string; actor: string; inventoryReturn?: ClaimStockReceipt }>;
+}
+
+export interface ClaimStockReceipt {
+  requested: boolean;
+  posted: boolean;
+  lines: Array<{
+    claimItemId: string;
+    quantity: number;
+    serialNumber: string | null;
+    batchNumber: string | null;
+    sourceShipmentLineId: string | null;
+    movementId: string | null;
+    movementNo: string | null;
+    outcome: "posted" | "not_posted";
+    reason?: "no_product" | "not_accepted" | "not_requested" | "already_received";
+  }>;
+}
+
+export interface ClaimReceiptOptions {
+  sourceRequired: boolean;
+  items: Array<{
+    claimItemId: string;
+    remainingQuantity: number;
+    tracksBatch: boolean;
+    tracksSerial: boolean;
+    unitMatches: boolean;
+    baseUomCode: string;
+  }>;
+  sources: Array<{
+    claimItemId: string;
+    sourceShipmentLineId: string;
+    shipmentNo: string;
+    loadRef: string;
+    serialNumber: string | null;
+    batchNumber: string | null;
+    remainingQuantity: number;
+  }>;
 }
 
 export interface ClaimsWorkspace {

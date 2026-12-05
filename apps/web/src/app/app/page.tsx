@@ -1,6 +1,6 @@
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
-import { apiFetch } from '@/lib/api';
+import { ApiError, apiFetch } from '@/lib/api';
 import type {
   AlertListItem,
   AlertsWorkspace,
@@ -23,6 +23,8 @@ import { SALES_ORDER_DRAFT_COPY, type SalesOrderWorkSummary } from '@/lib/sales-
 import { KpiCard, AttentionSection, Card, EmptyRow, EmptyAttention, PartialLoadNotice, dashboardLoadOutcome, severityRank, alertSeverityToTone, priorityToTone } from './dashboard-presentation';
 
 export const metadata = { title: 'Dashboard | Toplegen' };
+
+import {CustomerKpis} from './reports/analytics/customers/customer-kpis';
 
 interface WorkspaceResponse {
   user: SessionUser;
@@ -73,8 +75,9 @@ export default async function AppPage() {
   let data: WorkspaceResponse;
   try {
     data = await apiFetch<WorkspaceResponse>('/users/me/workspace', h);
-  } catch {
-    redirect('/login');
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) redirect('/login');
+    throw error;
   }
 
   const today = todayIso();
@@ -126,6 +129,7 @@ export default async function AppPage() {
           </div>
           <DemoSeedButton />
         </header>
+        {data.user.roles?.some(r=>['director','commercial_director','system_admin'].includes(r)) && data.user.permissions?.includes('sales_order.read') && <CustomerKpis token={token} locale={locale}/>}
 
         {loadFailed ? <PartialLoadNotice label={p.partialLoadFailed} /> : null}
 

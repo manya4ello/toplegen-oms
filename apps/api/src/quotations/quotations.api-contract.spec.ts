@@ -123,6 +123,7 @@ async function setup(rfq: Record<string, unknown> = {}) {
     audit as never,
     {
       getMarginForPrice: () => ({ marginPct: 0, belowMinMargin: false }),
+      getMinimumMarginPct: () => 10,
       getPricingForLine: jest.fn().mockResolvedValue({
         sellingPrice: 0,
         marginPct: 0,

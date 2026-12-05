@@ -1,5 +1,59 @@
-## FEAT-103 — события и контекст RFQ (2026-10-25)
+## Допуск поставщика к закупке
 
+В карточке компании с ролью поставщика откройте вкладку закупок. Пользователь с правом `purchase_order.read` видит действующие области, решения и недавние проверки. Миграция создаёт пустой регистр. До включения первой области действующие закупки идут в обычном порядке.
+
+1. Ответственный с `settings.manage` задаёт область для организации — все закупки, существующая категория каталога или конкретный товар. Указывает основание. Чтобы сначала оценить поставщиков, сохраняет область с выключенным контролем.
+2. Ответственный с `compliance.manage` записывает первичную оценку, указывает критерии, номер поставки, претензии или другого подтверждения, основание решения и даты. Для допуска нужна дата пересмотра или окончания. Для временного исключения обязательна дата окончания. Следующая запись создаёт новую версию. В истории видны автор, доказательство и время начала действия. Плановая дата пересмотра отмечается отдельно от окончания допуска.
+3. После включения области закупщик видит результат для каждой применимой позиции в матрице предложений. При выборе предложения, формировании и отправке заказа система ещё раз проверяет допуск. Все включённые области, применимые к позиции, должны разрешать закупку. Новая оценка действует с указанного времени. По окончании срока предыдущая оценка автоматически не возобновляется.
+4. Если программа не может идентифицировать поставщика или товар для применимой проверки, закупщик сверяет исходные документы и привязку к CRM или каталогу. Отрицательная оценка требует пересмотра или действующего исключения в соответствующей области.
+5. При отправке передайте поставщику согласованные характеристики, комплект документов и критерии приёмки. Укажите канал, адресата, время и ссылку на отправленный заказ или приложенную спецификацию в существующей записи коммуникации. При новом внешнем документе, подтверждающем уже состоявшуюся операцию, зарегистрируйте фактическое событие. Система фиксирует результат применимой проверки операционного заказа на момент регистрации, включая выявленное отклонение.
+
+## Договорённость о получении, допуск и OTIF
+
+После сохранения карточка заказа сразу показывает номер ревизии и ссылку на договорённость из ответа сервера. При повторе той же операции сохраняется одна версия.
+
+1. Откройте карточку подтверждённого заказа → «Обязательства по получению заказа». Сверьте клиента, состав, спецификацию и коммерческие условия с согласованным документом. Запишите ссылку или номер, дату согласия по документу, срок получения и часовой пояс клиента. Для строк с обязательной проверкой укажите критерии. Можно задать только критерии. Для пересмотра укажите основание и сохраните новую версию. Если состав успел измениться, сверьте новый состав и повторно подтвердите его. Прежнее поле «обещанная дата» служит планированию.
+2. В карточке исходящей поставки откройте «Допуск к выдаче и подтверждения получения». Для контролируемой строки сотрудник с правом `shipment.authorize_release` сверяет партию или серийный номер, вводит результат, основание и количество. Физическая выдача расходует разрешённый объём. Удержание, его снятие, изменение идентичности или согласованной версии требуют нового осмотра. Для контролируемого прослеживаемого товара используйте исходящую поставку из резерва с указанной партией или серийным номером. Тот же путь нужен для прослеживаемого товара при карантинном остатке и выдаче из старой карточки поставки.
+3. После документального подтверждения в карточке поставки выберите запись о доставке и укажите фактическую дату получения, получателя, количество и документ с номером строки. Регистрируйте только подтверждённую часть. Для следующей части укажите её собственную строку документа. Каждая новая запись видна в истории поставки. После обрыва связи сверьте историю и используйте кнопку повтора сохранённого запроса.
+4. В «Отчёты → Аналитика → Поставки вовремя и в полном объёме» укажите период договорных сроков. После окончания местного дня получения заказ учитывается один раз. `P` означает полный подтверждённый объём в срок по каждой позиции, `F` — доказанный срыв, `U` — недостаточно данных. При подтверждённой поставке части вовремя и отсутствии доказательств по остатку результат неизвестен. Для действующего подтверждённого заказа без отгрузок с истёкшим сроком и нулевыми явными счётчиками учитывается срыв. Период определяется сроком действовавшего соглашения. Перенос, зарегистрированный после истечения срока, сохраняется в истории и сохраняет исходную группу для отчёта.
+
+При `N=P+F+U` покрытие равно `(P+F)/N`. При неполном покрытии отчёт показывает интервал от `P/N` до `(P+U)/N`. Заказы без согласованного срока выводятся отдельно для сверки. Уточняйте источники непосредственно в карточках заказа и поставки. Старые обещанные даты, коммерческие статусы и время ввода сами по себе не подтверждают дату фактического получения.
+
+## Склад и закупки в карточке товара
+
+В карточке товара и `GET /api/v1/products/:id` остатки пересчитываются по складским движениям. Доступное количество равно годному остатку за вычетом резерва. Карантин показан отдельно. Партии и серийные номера используют ту же арифметику. Для просмотра склада нужно `inventory.read`, для числа открытых PO — `purchase_order.read`. В ответе API `null` означает недоступные данные, `0` — проверенное нулевое значение.
+
+## Приёмка Excel по состоянию товара
+
+Для смешанной поставки разбейте количество на строки с `OK` и `Damaged` в колонке `Condition` («Состояние»). Проверьте результат перед проведением. Повреждённые единицы увеличивают принятое количество PO и карантин. При выключенном обязательном осмотре пустое состояние или отсутствие колонки означает приёмку в годный остаток. При включённом обязательном осмотре все принятые строки попадают в карантин, включая помеченные поставщиком как годные. Подробнее см. «Осмотр и решение по карантину» ниже.
+
+## Сопоставление входящих писем
+
+Разбор почты сверяет компанию отправителя, ссылки в теме, тексте и именах вложений, состав позиций, количество, единицы, цену, валюту и срок. Проверяет заявки, КП, заказы, закупки, ответы поставщика, TRD, отгрузки и претензии. Проверяет приложенный оригинал заказа по хешу. Извлечение FEAT-066 дополняет проверку позиций. Непроверенный текст, неполное вложение или несколько подходящих документов оставляют письмо в работе.
+
+В «Контроль входящих» выберите период и нажмите «Проверить период без закрытия писем». Предпросмотр читает открытые письма. Входящие показывают причину и номер найденной записи. Если включено автоматическое закрытие, одно подтверждённое совпадение может закрыть письмо и нетронутую задачу. Раз в десять минут новые поступления проверяются повторно в пределах трёх рабочих дней (воскресенье–четверг). Задаче с действиями сотрудника добавляется связь в истории. В архивированном письме кнопка «Вернуть во входящие» восстанавливает задачу и запрещает повторное автоматическое закрытие.
+
+## Аналитика продаж и закупок
+
+Воронка отслеживает заявки по дате получения и только связанные отправленные КП и подтверждённые заказы, известные к концу периода. Для прошлого периода действует такой же срез. Сумма заявки без однозначной валютной оценки помечается неизвестной; оценка по единственному отправленному КП явно обозначена в отчёте.
+
+Складской отчёт восстанавливает остаток на конец выбранной даты по журналу. Оценка использует скользящую среднюю цену поступлений по строкам PO и историческим курсам. Неоценённое поступление делает стоимость остатка неизвестной до обнуления. Учёт ведётся по основному складу. Дни оборачиваемости равны среднему остатку за окно, делённому на среднюю дневную отгрузку. Дозаказ учитывает доступный остаток, открытые PO на сегодня и срок поставки.
+
+В отчёте «Деньги» возраст долга считается от срока платежа на сегодня. Календарь включает открытые суммы со сроком в ближайшие 56 дней, просроченные и бессрочные долги видны отдельно. Срок оплаты считается от открытия долга по платёжным событиям. Проверенная выписка iCount показывается по правилам FEAT-150 в валюте провайдера; её сальдо не прибавляется к балансу в шекелях.
+
+В аналитике маржи итоговый процент равен суммарной марже, делённой на суммарную выручку после возвратов. Для SO используется полный снимок фактической маржи, для TRD — разница между продажей и закупкой по их курсам. В товарном разрезе маржа документа распределяется пропорционально выручке позиций. Неполные расчёты показаны отдельно.
+
+Отчёт «Клиенты» сопоставляет дату последней покупки с обычным интервалом между датами покупок клиента. Множитель по умолчанию — 2. Для расчёта нужны хотя бы две даты. Доля топ-5 и топ-10 считается по обороту периода, при неполной оценке отображается прочерк. Кнопка в строке создаёт задачу активному менеджеру компании.
+
+В закупках видны суммы в валюте поставщика, количество по единицам и открытые строки PO с остатком к приёмке и ETA на сегодня. Выберите товар в разрезе товаров для графика средней цены по месяцам. Цена в ILS взвешивается по количеству, единицы измерения считаются отдельно. Карточка поставщика показывает историю на вкладке закупок.
+
+В отчёте продаж график по месяцам сравнивает продажи с тем же периодом прошлого года. На диаграмме клиентов после десятого места суммы объединяются в «Прочие». Столбцы обоих графиков открывают исходные записи за соответствующий период. В карточке компании на вкладке заказов видны последняя покупка, динамика и товары.
+
+В разделе «Отчёты» выберите продажи или закупки, период и группировку. Сумма в ILS использует последний известный курс на дату операции. Для SO берётся дата подтверждения, для PO — подтверждение поставщика или отправка, для импортированной истории — дата исходного документа, для TRD — дата продажи или закупки. При подключённом iCount для продаж доступна отдельная база по выставленным счетам. Плоский отчёт по заказам использует другой охват и дату создания.
+
+Совпадение контрагента, валюты, суммы и уникальной ссылки на общий исходный документ учитывается один раз. При совпадении только суммы, валюты и контрагента обе записи входят в оборот. Отчёт показывает число возможных дублей и сумму для сверки. Выберите строку для просмотра документов или Excel для выгрузки. Неизвестные суммы и курсы отмечаются отдельно.
+
+## FEAT-103 — события и контекст RFQ (2026-10-25)
 Обзор портала включает выдачу испытаний своей компании по сохранённому `issuedAt` и события «Расчёт учтён» из ledger за последние семь дней. Последние показываются только для подтверждённого выпущенного receipt/tax-invoice-receipt, связанного с тем же заказом, компанией, tenant и валютой; возвратный кредит и ручная корректировка не объявляются платежом. Лента сохраняет общий порядок по дате и пять последних событий. Ошибка чтения не становится пустым успешным результатом.
 
 В списке RFQ канал показывается только из разрешённого источника своей компании; тема без опубликованного клиентского источника и неизвестный канал отображаются как «Не указано». Внутренние темы/содержимое переписки не раскрываются. Поиск по номеру, фильтры и права создания остаются прежними. Эти представления ничего не записывают в бизнес-данные.
@@ -286,6 +340,8 @@ The sidebar contains one **Tasks** entry backed by `/app/my-work`; `/app/my-task
 To finish routine work without opening every card, select controlled tasks in `open` or `in_progress` state on the current page and choose **Complete selected**. The confirmation applies the normal per-task transition and preserves each task's history. Waiting work and uncontrolled/legacy work cannot be selected: resume or activate those tasks individually first.
 
 Overdue, stale, exception, and uncontrolled markers are explicit. The server reads the paginated register directly from tenant-scoped `Task` records; it does not rebuild synthetic work rows from alerts or domain caches.
+
+When an email could not be classified because organization AI access was off, My Work shows the reason in the past tense. Repeated notices are grouped above the list. The notice describes the attempt that created the task. Current AI access and the last provider connection test are shown in Settings → AI.
 
 A date-only deadline remains due throughout that calendar day and becomes overdue on the next UTC day. A linked alert may be acknowledged only by a user with `tasks.write` who is the task assignee, creator, current executor, or has `tasks.oversee`; acknowledgement cannot be used to clear another owner's exception.
 
@@ -664,6 +720,8 @@ A retry with the same delivery request and key returns the original delivery wit
 ### Direct customer commitment
 
 For a contract, repeat order, or verified offline commitment that does not need a quotation, go to `/app/sales-orders`, choose **Create order**, then **Direct commitment**. Select the customer and responsible employee, record the source type and reference, commercial terms, approval decision and reason, and at least one valid line with a quantity and unit price greater than zero. **Create order** remains disabled until this required commitment evidence is complete. An optional supporting source file can be selected before creating the order; it is uploaded only after the record exists and appears in the order's **Original customer documents** panel. A real customer Purchase Order is not eligible for this generic route: use **Import customer PO** below, which requires the original file, source issue date, and trusted file hash before the order can be created.
+If a retry opens an existing order, the form names any selected file that this attempt did not upload. Open the order, check **Original customer documents**, and attach the file there if it is missing.
+
 The order number is assigned by Toplegen as part of saving, not entered by the employee; parallel creation of unrelated orders cannot reuse the same tenant/year number.
 
 The form starts with the organization's default currency and offers only its active currencies. A direct order is saved as `draft` with its own source and approval evidence; the system does not fabricate a quotation.
@@ -852,7 +910,7 @@ Several rows can match the same serialized PO line when every row has quantity 1
 
 An existing preview keeps its original row classifications. A new operation key with the same preview fingerprint returns that preview; to request a corrected preview, change the workbook bytes or the column mapping. Re-uploading identical bytes or changing the key alone does not recompute it. Applied-workbook deduplication remains stricter and follows the committed-result rule below.
 
-The importer posts Ready goods as good stock; there is no OK/Damaged import column or quarantine posting. An imported good-stock receipt does not record damage. This gap remains [BUG-257](../todo.md#bug-257).
+The Excel preview classifies each included row by condition. Damaged goods go to quarantine. When mandatory inspection is enabled, every included row goes to quarantine. An inspection decision and its movement number are recorded separately.
 
 Every public inventory-movement writer uses the same positive Decimal(18,6) validator before changing memory or starting persistence. Values with more than six decimal places or beyond the database range are rejected rather than rounded. A connected installation publishes the movement to its in-memory workspace only after the database create succeeds, preventing phantom cache rows after a persistence failure.
 
@@ -914,7 +972,7 @@ Click **Add entry**.
 Fill in:
 
 - **Cost type**: freight / customs / insurance / handling / other
-- **Amount** and **currency**
+- **Amount** and **currency**. Both landed costs and the remaining balance on a settlement accept `12,50` or `12.50` for twelve and a half currency units. Grouped amounts such as `1,234.50` and `1.234,50` are also accepted. A single comma before three digits groups thousands, so `1,234` means 1234.
 - **Distribution method**:
   - `equal` — split equally across all lines
   - `by_value` — split proportionally by line value
@@ -986,7 +1044,7 @@ The most specific matching rule wins. If a client rule and a global rule both ma
 
 Go to Settings → Approval Rules.
 
-- **min_margin_pct** — quotations with any line below this margin go to approval flow
+- **min_margin_pct** is the default quotation margin floor. Each awarded supplier’s configured floor takes precedence for its share of the line. If the line margin falls below any applicable floor, the quotation needs approval before sending. The delivery service checks the current policy again when it reserves a send. Catalog edits remain independent.
 - **price_change_approval_threshold_pct** — price changes after order confirmation above this % require approval
 
 ### Quotation approval safety contract
@@ -1139,7 +1197,7 @@ Only users with `claim.write` can submit these actions. The detail page shows ac
 
 The Claimed items subtotal covers priced items only. An empty or zero item price means the price was not entered: the line shows **price not entered**, a subtotal that leaves such lines out carries the warning **K of N without a price: total is incomplete**, and when no item is priced the subtotal reads **prices not entered** instead of zero. The parent claim amount is never substituted. Different or unknown line currencies cannot be combined into one total; the page reports that the subtotal is unavailable. The parent claim amount remains separately labeled. Current UAT closure and release state: [BUG-223 / BUG-037 verification](../tasks/verification/2026-10-13-claims-uat-closure.md).
 
-For integrations using the legacy acceptance request with `postInventoryReturn=true`, the claim decision, timeline, audit and all linked-product return movements share one database transaction. A failed movement or audit leaves the claim and stock unchanged. Claim and inventory caches are updated only after commit. Customer returns increase stock; supplier returns retain the existing available-stock checks. Items without a linked product create no stock movement. This does not add an inventory-return control to the Claims page. The implementation and verification contract are recorded in [BUG-037 atomic inventory return](plans/2026-10-14-bug-037-inventory-atomicity.md); deployment is tracked separately.
+Integrations using the legacy acceptance request with `postInventoryReturn=true` still record the claim decision, timeline, audit and associated stock movements atomically. Customer goods received under a claim enter quarantine. A supplier return uses the available-stock checks. A line without a linked product records the absence of a movement. For partial customer receipts or lines that require a shipment source or tracked identity, use the physical-receipt action in the Claims workspace. The original atomicity contract is documented in [BUG-037](plans/2026-10-14-bug-037-inventory-atomicity.md).
 
 Claims appear in My Work panel as `CLAIM PENDING` tasks.
 
@@ -1336,6 +1394,18 @@ Click **Save**. From this point on, all CSV exports automatically use these acco
 
 ---
 
+## Follow a nonconformity through verification
+
+In **My Work**, create a task and select the **Corrective action** process, or open an assigned manual task and choose **Start a nonconformity review**. A claim, inventory movement or support ticket can be identified by its internal number or ID. From a movement or support ticket, use its corrective-action section. From a claim, create a linked task. For an audit finding or software defect, enter the reference to the original record. The source keeps its own status.
+
+1. Record the immediate correction and the consequences for the customer, including an explicit finding if no impact was observed.
+2. Decide whether further action is needed. If the correction was sufficient, record why and close the assessment. Otherwise record the cause, the search for similar cases, the action taken, a measurable criterion and the verification deadline. The existing task assignee owns follow-up.
+3. At verification, record the evidence actually observed against the criterion. An effective action closes the task. Insufficient observations keep it open with a new deadline. If the problem persists, enter the next deadline, revise the measure, and verify it again. Previous decisions and observations remain in the task history.
+
+The human assignee or a human work overseer (`tasks.oversee`) records verification and the decision that no further action is needed. Both require `tasks.write`. For a claim, stock movement or support ticket, the reviewer needs current access to the original tenant record; a missing source or withdrawn permission leaves the task open. Restore legitimate access or reassign the task to an authorized reviewer. For a software defect or external audit, open the original record and confirm that you reviewed it. Programmatic clients provide `sourceReviewed: true` for that decision. External access is attested by the reviewer.
+
+Filter the My Work register by **Corrective action** and status to find open, overdue or completed cases. An authorized task participant can record a decision with the normal task PATCH. The `correctiveAction` command carries the displayed `revision` for every action after `start`. For API/MCP callers, follow `start → plan → verify` or `start → not_required`. The tenant MCP tools are `create_corrective_action_task`, `get_task` and `update_task`. Read the task again on a conflict. Bulk completion and a plain terminal status cannot close a corrective action.
+
 ## How to check the My Work panel (daily task management)
 
 **When**: Starting the day — what needs to be done today.
@@ -1456,7 +1526,7 @@ For management review, reconcile the margin order number back to its customer or
 
 Open **Settings → AI**. The administration surface is available in English, Russian, and Hebrew with RTL layout. Enable organization AI access, then add an OpenAI or OpenAI-compatible provider. A credential is write-only: the UI can show only that a version exists. Saving verifies the candidate before replacing a working credential. GPT-5 model routes use their supported completion-token and minimal-reasoning controls without unsupported custom temperature values; earlier and third-party model names keep the legacy-compatible controls. Public endpoints require HTTPS. A private/local endpoint requires the explicit **Allow private/local network** policy; cloud metadata, link-local, multicast, reserved ranges, embedded URL credentials, query secrets, and redirects remain blocked.
 
-Set a provider and model for each task class. OpenAI models are selected from the curated supported list, so an administrator does not need to type model IDs. OpenAI-compatible endpoints retain an explicit model-ID field because self-hosted and third-party servers publish their own identifiers. The AI-employee template form shows the resolved provider and model before creation; existing employee cards show the same assignment alongside the task class and monthly budget. If a task route is not configured, the preview explicitly identifies the active provider's default model as a fallback.
+Set a provider and model for each task class. Opening Settings → AI loads GPT text model suggestions for each connected, active OpenAI account. Use Refresh model list on a provider card to pick up newly released IDs. Both the provider form and the task routes preserve the current ID. Choose Enter another model ID to enter an ID directly, including during initial setup or a catalog outage. Saving a task route changes that class only. The list reflects account visibility, and individual models can differ in tool and output support. GPT-6 Luna supports email classification and Chat Completions tool calls with reasoning effort set to none. OpenAI-compatible endpoints retain an explicit model-ID field because self-hosted and third-party servers publish their own identifiers. The AI-employee template form shows the resolved provider and model before creation; existing employee cards show the same assignment alongside the task class and monthly budget. If a task route is not configured, the preview explicitly identifies the active provider's default model as a fallback.
 
 Changing a route, an execution-affecting provider setting, or an employee's instructions/action/channel/autonomy envelope increments the evaluation-target revision, marks the state `stale`, and offers the exact evaluation suite. A completed run can unlock policy-gated autonomy only when it is still the latest active run and its suite version, employee revision, provider identity, model, and provider revision match the current target. Older or parallel runs remain auditable but cannot overwrite the current gate. Credential rotation alone is audit-visible but does not invalidate a capability evaluation. The recommendation is advisory unless that employee has **Require a passing evaluation** enabled; then autonomous work is blocked until the exact current target passes.
 
@@ -2005,3 +2075,23 @@ Scheduler проверяет активные настроенные подкл�
 
 
 TRD OpenAPI разделяет read и write: response line допускает null для скрытой purchaseUnitPrice, как уже скрываются purchase goods/additional/total суммы. Create/input line сохраняет numeric-only purchaseUnitPrice с minimum0; sale price, required поля и остальные input ограничения не менялись. Независимая приёмка combined cost-query/nullable-response пройдена; это не подтверждение production выпуска или оплаты клиента.
+
+## Работа по системе менеджмента качества
+
+Для согласования заказа, выпуска товара, оценки поставщика, разбора отклонения, внутреннего аудита и выпуска ПО используйте [регламент и формы записей](QUALITY_OPERATIONS.ru.md). Перед рабочим применением руководитель утверждает область действия и ответственных.
+
+### Приём товара по претензии клиента
+
+Порядок описывает кандидат FEAT-170. В карточке `/app/claims/:claimId` сотрудник с правами `claim.write` и `inventory.write` открывает форму физического возврата. Коммерческий статус может быть любым. По факту поступления сотрудник выбирает строку и вводит количество. Для претензии со ссылкой на заказ или отгрузку нужно выбрать предложенную строку фактической отгрузки. Её идентификация переносится автоматически. Для самостоятельной претензии сотрудник указывает фактические партию и серийный номер, когда это предусмотрено карточкой товара. Для серийной единицы количество равно одному. Единица претензии должна совпадать со складской единицей.
+
+Можно принимать по частям в пределах остатка строки претензии и исходной отгрузки. Принятый товар попадает в карантин. В истории карточки проверьте количество, партию, серийный номер и фактический номер движения. С правом `inventory.read` номер открывает складскую карточку. Отсутствие привязанного товара исключает позицию из складского приёма. Для старого события без сведений о проводке история показывает, что результат неизвестен. Если старое движение невозможно сопоставить со строкой претензии, сверьте складской журнал до следующего поступления.
+
+После обрыва ответа откройте ту же карточку в той же вкладке и повторите сохранённую операцию с исходными параметрами. Если локальная запись повреждена или система просит сверку, сопоставьте историю претензии и номера складских движений, затем очистите локальную отметку и при необходимости зарегистрируйте только оставшееся количество.
+
+### Осмотр и решение по карантину
+
+В карточке заказа поставщику откройте Excel-приёмку и проверьте состояние каждой строки в предпросмотре. Режим установки `PO_RECEIPT_INSPECTION_REQUIRED=true` направляет весь принятый объём в карантин до осмотра. Пустое значение помечается как ожидающее осмотра. Неизвестное непустое значение требует исправления. Если режим изменился после предпросмотра, повторите предпросмотр перед проведением. Переключение режима применяется к новым проводкам. У ранее проведённых строк сохраняются исходные состояния и остатки.
+
+После осмотра откройте исходное поступление в `/app/inventory-movements`. Для решения нужны `inventory.read`, `inventory.write` и `inventory.dispose_quarantine`. В типовом составе последнее право выдано ролям `director` и `system_admin`. Руководитель устанавливает, кому на площадке разрешено принимать такое решение. Укажите фактически осмотренное количество, выберите выпуск в годный остаток, списание либо возврат поставщику и заполните основание. Можно обработать часть остатка. История исходного движения показывает номер каждой операции, количество, время, исполнителя и основание. Карточка решения ведёт обратно к поступлению. Списание и возврат поставщику уменьшают карантин; выпуск переносит количество в годный остаток. Доставку поставщику подтверждают отдельно по транспортному документу.
+
+При отмене Excel-приёмки система проверяет исходные движения и доступность количества в исходном состоянии. После частичного использования карантинной позиции исходная полная проводка может оказаться недоступной для сторно. По историческому движению без однозначно прослеживаемого остатка сначала сверяют первичные документы и складской журнал.

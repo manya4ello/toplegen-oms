@@ -14,7 +14,6 @@ import { EMAIL_CONNECTOR_ADAPTERS } from './email-connector-provider.interface';
 import { EmailInboundSyncSinkService } from './email-inbound-sync-sink.service';
 import { EmailSyncCoordinatorService } from './email-sync-coordinator.service';
 import { EmailSyncSchedulerService } from './email-sync-scheduler.service';
-import { EmailLegacyCutoverService } from './email-legacy-cutover.service';
 import { EmailInstallationSecurityService } from './email-installation-security.service';
 import {
   DefaultEmailProviderRevocationClient,
@@ -50,7 +49,6 @@ import {
     EmailInboundSyncSinkService,
     EmailSyncCoordinatorService,
     EmailSyncSchedulerService,
-    EmailLegacyCutoverService,
     EmailInstallationSecurityService,
     DefaultEmailProviderRevocationClient,
     EmailProviderRevocationService,
@@ -110,7 +108,6 @@ import {
     EmailConnectionService,
     EmailCredentialVaultService,
     EmailSyncCoordinatorService,
-    EmailLegacyCutoverService,
     EmailProviderRevocationService,
     EmailOAuthService,
     ProtectedSmtpImapService,

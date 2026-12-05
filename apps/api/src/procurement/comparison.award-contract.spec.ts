@@ -75,6 +75,7 @@ function makeHarness() {
   const awards: Array<Record<string, unknown>> = [];
 
   const tx = {
+    procSupplierQualificationScope: { findMany: jest.fn().mockResolvedValue([]) },
     $executeRaw: jest.fn().mockResolvedValue(1),
     $queryRaw: jest.fn().mockResolvedValue([{ id: group.id }]),
     procDemandAwardOperation: {

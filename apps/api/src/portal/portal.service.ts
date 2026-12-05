@@ -1315,7 +1315,11 @@ export class PortalService {
     };
   }
 
-  async getMyDocuments(p: PortalPrincipal) {
+  getMyDocuments(p: PortalPrincipal) {
+    return this.tenantContext.run(p.activeTenantId, () => this.listMyDocuments(p));
+  }
+
+  private async listMyDocuments(p: PortalPrincipal) {
     if (!this.prismaService.connectionEnabled || !p.companyId) {
       return { items: [] };
     }
@@ -1689,10 +1693,7 @@ export class PortalService {
       throw new BadRequestException('Database not available');
     assertNewPassword(newPassword);
 
-    await this.prismaService.$transaction(async tx => {
-    const member = await lockActivePortalMembership(tx, p.activeTenantId, p.portalUserId);
-    if (p.authorizationEpoch !== undefined && member.portalUser.authorizationEpoch !== p.authorizationEpoch) throw new UnauthorizedException('Portal access revoked');
-    const user = await tx.portalUser.findUniqueOrThrow({
+    const user = await this.prismaService.portalUser.findUniqueOrThrow({
       where: { id: p.portalUserId },
     });
     if (
@@ -1702,13 +1703,17 @@ export class PortalService {
       throw new UnauthorizedException('Current password is incorrect');
     }
 
+    const newHash = hashPassword(newPassword);
+    await this.prismaService.$transaction(async tx => {
+    const member = await lockActivePortalMembership(tx, p.activeTenantId, p.portalUserId);
+    if (p.authorizationEpoch !== undefined && member.portalUser.authorizationEpoch !== p.authorizationEpoch) throw new UnauthorizedException('Portal access revoked');
     // Each successful password change advances the epoch used to revoke every
     // existing portal browser session on its next request. Portal API tokens
     // are separate integration credentials and are not affected by this change.
     const updated = await tx.portalUser.updateMany({
       where: { id: p.portalUserId, passwordHash: user.passwordHash },
       data: {
-        passwordHash: hashPassword(newPassword),
+        passwordHash: newHash,
         authorizationEpoch: { increment: 1 },
       },
     });

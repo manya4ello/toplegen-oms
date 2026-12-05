@@ -55,6 +55,12 @@ export function exceptionReasonHead(reason: string): string {
   return reason.replace(/\s*Source:[\s\S]*$/, '').trim();
 }
 
+/** The classifier can append a second stop before the per-message source. */
+export function isRecordedAiDisabled(reason: string): boolean {
+  return exceptionReasonHead(reason).replace(/\.+$/, '') ===
+    'provider_error: AI is not enabled for your organization. An administrator must enable it in Settings → AI';
+}
+
 /**
  * Heads that occur on more than one task. One organisation-level condition was
  * repeated verbatim on every row and crowded out each task's real next action,

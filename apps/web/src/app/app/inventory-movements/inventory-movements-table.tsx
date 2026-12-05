@@ -6,6 +6,8 @@ import { useMemo, type ReactNode } from 'react';
 import { DataTable, type DataTableColumn } from '@/components/data-table';
 import { StatusBadge } from '@/components/status-badge';
 import { MOVEMENT_TYPE_LABEL } from '@/lib/labels';
+import type { Locale } from '@/lib/i18n';
+import { warehouseReturnCopy } from '@/lib/warehouse-return-copy';
 import type { InventoryMovementListItem } from '@/lib/domain';
 
 interface Labels {
@@ -20,6 +22,7 @@ interface Labels {
 }
 
 interface Props {
+  locale: Locale;
   rows: InventoryMovementListItem[];
   searchValue?: string;
   empty?: ReactNode;
@@ -33,7 +36,15 @@ export function InventoryMovementsTable({
   empty,
   emptyFiltered,
   labels,
+  locale,
 }: Props) {
+  const copy = warehouseReturnCopy[locale];
+  const movementLabels = useMemo(() => ({
+    ...MOVEMENT_TYPE_LABEL,
+    quarantine_release: copy.release,
+    quarantine_write_off: copy.write_off,
+    quarantine_return_to_supplier: copy.return_to_supplier,
+  }), [copy]);
   const columns: DataTableColumn<InventoryMovementListItem>[] = useMemo(
     () => [
       {
@@ -47,7 +58,7 @@ export function InventoryMovementsTable({
       {
         id: 'type',
         header: 'Type',
-        cell: (m) => <StatusBadge value={m.movementType} labelMap={MOVEMENT_TYPE_LABEL} />,
+        cell: (m) => <StatusBadge value={m.movementType} labelMap={movementLabels} />,
         sortable: true,
         width: '180px',
       },
@@ -128,7 +139,7 @@ export function InventoryMovementsTable({
         width: '160px',
       },
     ],
-    [labels.qty, labels.flow, labels.at],
+    [labels.qty, labels.flow, labels.at, labels.serialNumber, labels.batchNumber, movementLabels],
   );
 
   return (

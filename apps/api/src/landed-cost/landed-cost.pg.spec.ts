@@ -437,7 +437,7 @@ describePostgres('landed-cost PostgreSQL contract', () => {
         linkedEntityNo: `SHP-U18-LC-${shipmentId}`,
         costType: 'handling',
         description: 'Small handling adjustment',
-        amount: '0.02',
+        amount: '0,02',
         currencyCode: 'USD',
         distributionMethod: 'equal',
       },
@@ -450,6 +450,7 @@ describePostgres('landed-cost PostgreSQL contract', () => {
         where: { tenantId, landedCostEntryId: entry.id },
       }),
     ]);
+    expect(persisted.amount.toFixed(2)).toBe('0.02');
     const allocatedBase = allocations.reduce(
       (sum, allocation) => sum.add(allocation.baseAmount ?? 0),
       new Prisma.Decimal(0),

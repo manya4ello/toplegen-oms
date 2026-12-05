@@ -6,6 +6,7 @@ import { PrismaService } from '../database/prisma.service';
 import { HandoffsService } from '../handoffs/handoffs.service';
 import { TasksService } from '../tasks/tasks.service';
 import { AuditService } from '../users/audit.service';
+import { InboxWorkMatchService } from './inbox-work-match.service';
 import { InboxOutcomeService } from './inbox-outcome.service';
 
 jest.setTimeout(120_000);
@@ -151,6 +152,42 @@ describePostgres('Inbox outcome on real PostgreSQL', () => {
   }
   type Fixture = Awaited<ReturnType<typeof createFixture>>;
 
+  it('previews a later RFQ without closing work, protects human activity, and restores a rejected match only once',async()=>{
+    const old=process.env.INBOX_MATCH_APPLY;
+    const match=new InboxWorkMatchService(prisma,tenantContext as never,capture,tasks);
+    const company=await prisma.crmCompany.create({data:{tenantId,legalName:'Fixture company',displayName:'Fixture company'}});
+    const email='match@example.invalid';
+    await prisma.crmContact.create({data:{companyId:company.id,fullName:'Fixture contact',email}});
+    const fixtures=await Promise.all([createFixture(),createFixture()]);
+    const number='RFQ-947';
+    try{
+      for(const f of fixtures){
+        await prisma.salesIntakeThread.update({where:{id:f.threadId},data:{subject:'Fw: '+number}});
+        await prisma.salesIntakeMessage.update({where:{id:f.messageId},data:{externalSenderId:email,bodyText:'SKU CUT-10 qty 2 pcs'}});
+        expect((await match.evaluate(f.threadId,f.captureId)).result?.state).toBe('new');
+      }
+      await prisma.salesRfq.create({data:{tenantId,rfqNo:number,requesterCompanyId:company.id,requesterCompanyName:company.displayName,responsibleUserName:actor.displayName,status:'open',receivedAt:new Date(),lines:{create:{lineNo:1,requestedText:'CUT-10',quantity:2,uomCode:'pcs'}}}});
+      process.env.INBOX_MATCH_APPLY='false';
+      for(const f of fixtures)expect(await match.evaluate(f.threadId,f.captureId,true)).toMatchObject({closed:false,result:{state:'handled'}});
+      await prisma.taskEvent.create({data:{tenantId,taskId:fixtures[1]!.taskId,eventType:'updated',actorType:'human',actorName:actor.displayName}});
+      process.env.INBOX_MATCH_APPLY='true';
+      const [untouched,taken]=fixtures;
+      expect((await match.evaluate(taken!.threadId,taken!.captureId,true)).closed).toBe(false);
+      expect((await domainState(taken!)).task).toBe('open');
+      expect((await match.evaluate(untouched!.threadId,untouched!.captureId,true)).closed).toBe(true);
+      expect(await domainState(untouched!)).toEqual({thread:'archived',capture:'non_actionable',task:'canceled'});
+      await match.undo(untouched!.threadId,actor);
+      await match.undo(untouched!.threadId,actor);
+      expect((await match.evaluate(untouched!.threadId,untouched!.captureId,true)).closed).toBe(false);
+      expect(await domainState(untouched!)).toEqual({thread:'new',capture:'controlled_new',task:'open'});
+    }finally{
+      if(old===undefined)delete process.env.INBOX_MATCH_APPLY;else process.env.INBOX_MATCH_APPLY=old;
+      await prisma.salesRfqLine.deleteMany({where:{rfq:{tenantId,rfqNo:number}}});
+      await prisma.salesRfq.deleteMany({where:{tenantId,rfqNo:number}});
+      await prisma.crmContact.deleteMany({where:{companyId:company.id}});
+      await prisma.crmCompany.delete({where:{id:company.id}});
+    }
+  });
   const setNoActionRequired = (fixture: Fixture, key: string, using = service) =>
     using.setOutcome(
       fixture.threadId,

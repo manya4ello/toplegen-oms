@@ -66,6 +66,7 @@ describePostgres('quotation VAT rule PostgreSQL contract (FEAT-141 U1)', () => {
       { getQuotationWorkspace: jest.fn() } as never,
       { recordEvent: jest.fn().mockResolvedValue(undefined) } as never,
       {
+        getMinimumMarginPct: () => 10,
         getPricingForLine: jest.fn().mockResolvedValue({
           costPrice: 700,
           sellingPrice: 995,

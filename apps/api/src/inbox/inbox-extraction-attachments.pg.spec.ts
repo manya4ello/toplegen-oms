@@ -504,9 +504,14 @@ describePg('Attachment sources, generations and authority on real PostgreSQL', (
     f: Fixture, data: Prisma.EmailConnectorGrantUpdateInput = { isActive: false, version: { increment: 1 } },
   ) => prisma.emailConnectorGrant.update({ where: { id: f.grantId }, data });
   const overwrite = (f: Fixture, content: string | Buffer) => fs.writeFileSync(f.sources[0]!.storagePath!, content);
-  const expireLease = (f: Fixture) =>
-    prisma.$executeRaw`UPDATE email_extraction_jobs SET "leaseUntil" = clock_timestamp()
-      WHERE "tenantId" = ${tenantId} AND "messageId" = ${f.messageId}::uuid`;
+  const expireLease = async (f: Fixture) => {
+    // The predecessor is already expired when the successor starts, even if the DB clock steps back.
+    const updated = await prisma.$executeRaw`UPDATE email_extraction_jobs
+      SET "leaseUntil" = TIMESTAMP '2000-01-01 00:00:00'
+      WHERE "tenantId" = ${tenantId} AND "messageId" = ${f.messageId}::uuid
+        AND status = 'processing' AND "leaseToken" IS NOT NULL`;
+    expect(updated).toBe(1);
+  };
 
   /** GET, POST, GET: all three must return the published result and nothing is prepared or paid again. */
   async function expectReplays(h: Harness, f: Fixture, result: unknown) {
@@ -539,7 +544,8 @@ describePg('Attachment sources, generations and authority on real PostgreSQL', (
   async function reclaimByRefresh(h: Harness, f: Fixture) {
     await expireLease(f);
     const seen = await view(h, f);
-    await extract(h, f, refresh(seen.generation, seen.currentSourceHash));
+    expect(await extract(h, f, refresh(seen.generation, seen.currentSourceHash)))
+      .toMatchObject({ status: 'completed', generation: 2 });
     const winner = await snapshot(f);
     expect(winner.generation).toBe(2);
     return winner;

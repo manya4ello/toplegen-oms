@@ -116,6 +116,8 @@ describe('U15 commercial fixture', () => {
         : 'viewer-token';
 
   beforeEach(() => {
+    process.env.EMAIL_CREDENTIAL_CURRENT_KEY_ID = 'fixture';
+    process.env.EMAIL_CREDENTIAL_KEYS_JSON = JSON.stringify({ fixture: Buffer.alloc(32, 7).toString('base64') });
     process.env.U15_SMTP_HOST = '127.0.0.1';
     process.env.U15_SMTP_PORT = '2526';
     process.env.U15_SMTP_USER = 'smtp-user';
@@ -223,16 +225,17 @@ describe('U15 commercial fixture', () => {
 
     const fixture = await service.setupU15Commercial();
 
-    expect(records.smtpImapConnection).toEqual([
-      expect.objectContaining({
-        tenantId: fixture.tenantId,
-        userId: fixture.salesManagerUserId,
-        smtpHost: '127.0.0.1',
-        smtpPort: 2526,
-        fromEmail: 'sales@example.test',
-        isActive: true,
-      }),
-    ]);
+    expect(records.smtpImapConnection).toBeUndefined();
+    expect(records.emailConnector).toEqual([expect.objectContaining({
+      tenantId: fixture.tenantId, personalOwnerUserId: fixture.salesManagerUserId,
+    })]);
+    expect(records.emailSmtpImapProfile).toEqual([expect.objectContaining({
+      smtpHost: '127.0.0.1', smtpPort: 2526, fromEmail: 'sales@example.test',
+    })]);
+    expect(records.emailConnectorCredential).toEqual([expect.objectContaining({
+      credentialType: 'SMTP_IMAP_PASSWORDS', keyId: 'fixture',
+    })]);
+    expect(JSON.stringify(records.emailConnectorCredential)).not.toContain('smtp-password');
     expect(fixture).toMatchObject({
       smtpConfigured: true,
       senderEmail: 'sales@example.test',

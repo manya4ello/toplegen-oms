@@ -15,7 +15,7 @@ import { AuditService } from '../users/audit.service';
 import { AlertsService } from '../alerts/alerts.service';
 import { TenantContextService } from '../common/tenant-context.service';
 import { SalesOrdersService } from '../sales-orders/sales-orders.service';
-import { parseMoney } from '../common/money';
+import { parseFinancialAmount } from '../common/money-input';
 import type { AuthUser } from '../auth/auth.types';
 import { FinanceLedgerService } from '../balances/finance-ledger.service';
 import {
@@ -349,7 +349,7 @@ export class ReturnsService implements OnModuleInit {
   private calculateTotal(lines: ReturnLine[], currency: string): string | null {
     const total = lines.reduce((sum, line) => {
       if (!line.unitPrice) return sum;
-      const price = parseMoney(line.unitPrice); // BUG-153/156: locale-aware
+      const price = parseFinancialAmount(line.unitPrice); // BUG-153/156: locale-aware
       return sum + price * line.quantity;
     }, 0);
     return total > 0 ? `${currency} ${total.toFixed(2)}` : null;

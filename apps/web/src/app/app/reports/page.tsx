@@ -1,4 +1,5 @@
 import Link from 'next/link';
+import { AnalyticsLinks, analyticsLinks } from './analytics/report-links';
 import { redirect } from 'next/navigation';
 import { ApiError, apiFetch } from '@/lib/api';
 import type {
@@ -73,6 +74,14 @@ export default async function ReportsPage({ searchParams }: Props) {
   }
   const refreshHref = reportRefreshHref(query);
 
+  async function reportPermissions() {
+    try {
+      const me = await apiFetch<{ user: { permissions: string[] } }>('/auth/me', { headers: { Authorization: 'Bearer ' + token } });
+      return me.user.permissions;
+    } catch {
+      return [];
+    }
+  }
   let picture: ManagementPicture;
   try {
     picture = await apiFetch<ManagementPicture>(`/reports/management-picture?${query.toString()}`, {
@@ -83,7 +92,11 @@ export default async function ReportsPage({ searchParams }: Props) {
       const missing = Array.isArray(error.payload.missingPermissions)
         ? String(error.payload.missingPermissions[0] ?? 'tasks.oversee')
         : 'tasks.oversee';
-      return <Error403 permission={missing} />;
+      const permissions = await reportPermissions();
+      if (!analyticsLinks.some(link => link.permissions.every(p => permissions.includes(p)))) {
+        return <Error403 permission={missing} />;
+      }
+      return <><div className="p-4"><AnalyticsLinks locale={locale} permissions={permissions}/></div><Error403 permission={missing} /></>;
     }
     return (
       <main className="page-bg min-h-screen bg-canvas px-4 py-6 text-text-1 sm:px-6 lg:px-8">
@@ -132,6 +145,7 @@ export default async function ReportsPage({ searchParams }: Props) {
         <header className="flex flex-col gap-4 border-b border-border-1 pb-5 lg:flex-row lg:items-end lg:justify-between">
           <div>
             <h1 className="text-3xl font-semibold tracking-tight">{copy.heading}</h1>
+            <AnalyticsLinks locale={locale} permissions={await reportPermissions()}/>
             <p className="mt-2 max-w-3xl text-sm leading-6 text-text-2">{copy.subtitle}</p>
             <p className="mt-1 flex flex-wrap items-center gap-2 text-xs text-text-3">
               <span>{copy.generated}: {new Date(picture.generatedAt).toLocaleString(locale)}</span>

@@ -18,9 +18,16 @@ export function parseMoney(value: string | number | null | undefined): number {
   if (value == null) return 0;
   if (typeof value === 'number') return Number.isFinite(value) ? value : 0;
 
+  const normalized = normalizeDisplayedMoney(value);
+  const n = normalized === null ? NaN : parseFloat(normalized);
+  return Number.isFinite(n) ? n : 0;
+}
+
+/** Decimal callers use the normalized text directly without a binary float round trip. */
+export function normalizeDisplayedMoney(value: string): string | null {
   // Keep digits, separators and a leading sign; drop currency letters/symbols/spaces.
-  let s = String(value).trim().replace(/[^0-9.,-]/g, '');
-  if (!s || s === '-') return 0;
+  const s = String(value).trim().replace(/[^0-9.,-]/g, '');
+  if (!s || s === '-') return null;
 
   const lastComma = s.lastIndexOf(',');
   const lastDot = s.lastIndexOf('.');
@@ -46,6 +53,5 @@ export function parseMoney(value: string | number | null | undefined): number {
     normalized = s.replace(/[.,]/g, '');
   }
 
-  const n = parseFloat(normalized);
-  return Number.isFinite(n) ? n : 0;
+  return normalized;
 }

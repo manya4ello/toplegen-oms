@@ -46,14 +46,10 @@ describe('quotation VAT basis (FEAT-141)', () => {
     ).toBe('domestic');
   });
 
-  it('does not fail when the seller has no country on record', () => {
-    expect(() =>
-      resolveQuotationVatBasis({
-        tenantCountry: null,
-        customerCountry: 'IL',
-        customerCountryRule: rule(),
-      }),
-    ).not.toThrow();
+  it.each([null, '', '   '])('leaves VAT undetermined for missing seller country %p', (tenantCountry) => {
+    expect(resolveQuotationVatBasis({
+      tenantCountry, customerCountry: 'IL', customerCountryRule: rule(),
+    })).toEqual({ basis: 'undetermined', rule: null, ratePct: 0 });
   });
 
   it('treats a cross-border sale as a zero-rated export, and says so', () => {

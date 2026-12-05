@@ -1,3 +1,4 @@
+import { vatOnNet } from './vat-amount';
 import { randomUUID } from 'node:crypto';
 import {
   BadRequestException,
@@ -55,7 +56,7 @@ const WILDCARD_ZERO_RULE: VatRuleDto = {
 };
 
 function defaultsForCountry(country: string | null | undefined): VatRuleDto[] {
-  const upper = (country ?? '').toUpperCase();
+  const upper = (country ?? '').trim().toUpperCase();
   const countrySpecific = COUNTRY_VAT_DEFAULTS[upper] ?? [];
   return [...countrySpecific, WILDCARD_ZERO_RULE];
 }
@@ -135,12 +136,12 @@ export class VatService implements OnModuleInit {
     const rules = await this.list(tenantId);
     const active = rules.filter((r) => r.isActive);
 
-    // First: exact country match with isDefault
-    const exact = active.find((r) => r.countryCode === countryCode && r.isDefault);
+    const wanted = countryCode.trim().toUpperCase();
+    const forCountry = active.filter((r) => r.countryCode.trim().toUpperCase() === wanted);
+    const exact = forCountry.find((r) => r.isDefault);
     if (exact) return exact;
 
     // Second: any active rule for this country (prefer standard)
-    const forCountry = active.filter((r) => r.countryCode === countryCode);
     const standard = forCountry.find((r) => r.ruleType === 'standard');
     if (standard) return standard;
     if (forCountry.length > 0) return forCountry[0]!;
@@ -594,9 +595,8 @@ export class VatService implements OnModuleInit {
   }
 
   calculate(amount: number, rateDecimal: number): VatCalculation {
-    const net = Math.round(amount * 100) / 100;
-    const vat = Math.round(net * rateDecimal * 100) / 100;
-    const gross = Math.round((net + vat) * 100) / 100;
-    return { net, vat, gross };
+    const net = new Prisma.Decimal(amount).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+    const vat = vatOnNet(net, rateDecimal);
+    return { net: net.toNumber(), vat: vat.toNumber(), gross: net.plus(vat).toNumber() };
   }
 }

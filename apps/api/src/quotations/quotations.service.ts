@@ -1,3 +1,4 @@
+import { markQuotationMarginBreaches, quotationMarginBreaches } from './quotation-margin-floor';
 import { resolveParticipants, type ParticipantsInput } from '../common/transaction-participants';
 import { createHash, randomUUID } from 'node:crypto';
 import {
@@ -25,6 +26,7 @@ import {
 import {
   quotationVatAmount,
   resolveQuotationVatBasis,
+  vatRatePercent,
   UNRESOLVED_QUOTATION_VAT,
 } from './quotation-vat';
 import { VatService } from '../vat/vat.service';
@@ -292,6 +294,10 @@ export class QuotationsService implements OnModuleInit {
       actor,
       await this.buildLinkedRfq(quotation.quotation.linkedRfqId),
       vat,
+      this.prismaService.connectionEnabled && quotation.quotation.status === 'draft'
+        ? await quotationMarginBreaches(this.prismaService, this.tenantContext.getTenantId(),
+            this.getCurrentRevision(quotation).lines, this.pricingService.getMinimumMarginPct())
+        : undefined,
     );
   }
 
@@ -301,6 +307,7 @@ export class QuotationsService implements OnModuleInit {
     linkedRfq: QuotationWorkspace['linkedRfq'],
     /** Resolved for display when the stored revision has none pinned yet. */
     resolvedVat?: QuotationVatSnapshot,
+    liveBreaches?: Map<string, number>,
   ): QuotationWorkspace {
     const rawCurrentRevision = this.getCurrentRevision(quotation);
     // Hashed from what is stored, before the display-only position is added.
@@ -308,8 +315,12 @@ export class QuotationsService implements OnModuleInit {
       quotationRevisionSnapshotHash(rawCurrentRevision);
     const currentRevision = quotationRevisionWorkspaceView(rawCurrentRevision);
     if (resolvedVat && !currentRevision.vat) currentRevision.vat = resolvedVat;
+    if (liveBreaches) markQuotationMarginBreaches(currentRevision.lines, liveBreaches);
+    const quotationHeader = liveBreaches && liveBreaches.size > 0 && !quotation.quotation.approvalRequired
+      ? { ...quotation.quotation, approvalRequired: true, approvalState: 'required' }
+      : quotation.quotation;
     const workspace: QuotationWorkspace = {
-      quotation: quotation.quotation,
+      quotation: quotationHeader,
       currentRevision,
       lastSentRevision: this.getLastSentRevision(quotation),
       currentRevisionSnapshotHash,
@@ -470,6 +481,7 @@ export class QuotationsService implements OnModuleInit {
     };
 
     await this.pinVatBasis(quotationRecord);
+    const breachedFloors = await this.applyMarginFloors(this.getCurrentRevision(quotationRecord).lines);
     this.applyPricingState(quotationRecord);
 
     // BUG-168: persist the new quotation AND the "quotation linked" update on the
@@ -501,6 +513,7 @@ export class QuotationsService implements OnModuleInit {
     }
 
     quotations.unshift(quotationRecord);
+    if (breachedFloors.length) void this.createLowMarginAlert(quotationRecord, breachedFloors);
     await this.rfqsService.applyQuotationLinkToCache(
       rfqId,
       linkSummary,
@@ -869,6 +882,7 @@ export class QuotationsService implements OnModuleInit {
     };
 
     await this.pinVatBasis(quotationRecord);
+    const breachedFloors = await this.applyMarginFloors(this.getCurrentRevision(quotationRecord).lines);
     this.applyPricingState(quotationRecord);
 
     // Persist FIRST (await + throws) so a failed insert surfaces to the user
@@ -930,6 +944,7 @@ export class QuotationsService implements OnModuleInit {
       toUserName: responsibleUser,
     });
 
+    if (breachedFloors.length) void this.createLowMarginAlert(quotationRecord, breachedFloors);
     return this.getQuotationWorkspace(quotationId, actor);
   }
 
@@ -1176,7 +1191,7 @@ export class QuotationsService implements OnModuleInit {
       basis: 'rule_override',
       ruleId: rule.id,
       label: rule.label,
-      ratePct: rule.rate * 100,
+      ratePct: vatRatePercent(rule.rate),
       resolvedAt: new Date().toISOString(),
     };
   }
@@ -1272,14 +1287,14 @@ export class QuotationsService implements OnModuleInit {
     quotation: QuotationRecord,
     command: UpdateQuotationRowsCommand,
     actor: AuthUser,
-    productClient: Pick<Prisma.TransactionClient, 'catalogProduct'>,
+    productClient: Pick<Prisma.TransactionClient, 'catalogProduct' | 'supplierMarginFloor' | 'systemSettings'>,
     retainExisting = false,
-    minimumMarginPct?: number,
+    minimumMarginPct = this.pricingService.getMinimumMarginPct(),
   ): Promise<{
     productCount: number;
     sectionCount: number;
     noteCount: number;
-    hasBelowMinMargin: boolean;
+    breachedFloors: number[];
   }> {
     const currentRevision = this.getCurrentRevision(quotation);
     this.assertCurrentRowsCommand(currentRevision, command);
@@ -1387,6 +1402,7 @@ export class QuotationsService implements OnModuleInit {
         const margin = this.pricingService.getMarginForPrice(
           this.parseAmount(nextLine.costPrice),
           unitPrice,
+          minimumMarginPct,
         );
         nextLine.unitPrice = this.formatAmount(
           unitPrice,
@@ -1441,6 +1457,7 @@ export class QuotationsService implements OnModuleInit {
       label: `Rows updated on revision ${currentRevision.revisionNo} (${nextLines.length} product${nextLines.length === 1 ? '' : 's'})`,
       actor: actor.displayName,
     });
+    const breachedFloors = await this.applyMarginFloors(nextLines, minimumMarginPct, productClient);
     this.applyPricingState(quotation);
     quotation.quotation.approvalState = quotation.quotation.approvalRequired
       ? 'required'
@@ -1450,7 +1467,7 @@ export class QuotationsService implements OnModuleInit {
       productCount: nextLines.length,
       sectionCount: nextLayout.filter((row) => row.type === 'section').length,
       noteCount: nextLayout.filter((row) => row.type === 'note').length,
-      hasBelowMinMargin: nextLines.some((line) => line.floorBreached === true),
+      breachedFloors,
     };
   }
 
@@ -1727,6 +1744,7 @@ export class QuotationsService implements OnModuleInit {
       undefined,
       undefined,
       clientCompanyId,
+      minimumMarginPct,
     );
     if (
       !Number.isFinite(calculated.sellingPrice) ||
@@ -1817,7 +1835,7 @@ export class QuotationsService implements OnModuleInit {
     }
     const calculated = customerPrice
       ? { sellingPrice: customerPrice.unitPrice, ...this.pricingService.getMarginForPrice(convertedCost, customerPrice.unitPrice, minimumMarginPct) }
-      : await this.pricingService.getPricingForLine(convertedCost, undefined, undefined, clientCompanyId);
+      : await this.pricingService.getPricingForLine(convertedCost, undefined, undefined, clientCompanyId, minimumMarginPct);
     if (
       !Number.isFinite(calculated.sellingPrice) ||
       calculated.sellingPrice <= 0
@@ -1910,10 +1928,10 @@ export class QuotationsService implements OnModuleInit {
       productCount: number;
       sectionCount: number;
       noteCount: number;
-      hasBelowMinMargin: boolean;
+      breachedFloors: number[];
     },
   ): void {
-    if (result.hasBelowMinMargin) void this.createLowMarginAlert(quotation);
+    if (result.breachedFloors.length) void this.createLowMarginAlert(quotation, result.breachedFloors);
     void this.auditService.recordEvent({
       actorUserId: actor.id,
       actorLogin: actor.login,
@@ -1939,8 +1957,8 @@ export class QuotationsService implements OnModuleInit {
     const recalculation = await this.recalculatePricingDraft(quotation, actor);
     await this.commitQuotationDraft(mutation);
 
-    if (recalculation.hasBelowMinMargin) {
-      void this.createLowMarginAlert(quotation);
+    if (recalculation.breachedFloors.length) {
+      void this.createLowMarginAlert(quotation, recalculation.breachedFloors);
     }
     void this.auditPricingRecalculation(
       quotation,
@@ -1954,11 +1972,12 @@ export class QuotationsService implements OnModuleInit {
   private async recalculatePricingDraft(
     quotation: QuotationRecord,
     actor: AuthUser,
-  ): Promise<{ hasBelowMinMargin: boolean; revisionNo: number }> {
+  ): Promise<{ breachedFloors: number[]; revisionNo: number }> {
     const currentRevision = this.getCurrentRevision(quotation);
     this.assertRevisionNotReleased(currentRevision);
 
-    let hasBelowMinMargin = false;
+    const minimumMarginPct = this.pricingService.getMinimumMarginPct();
+
 
     const clientCompanyId = currentRevision.participants?.pricingParty.companyId ?? quotation.quotation.requesterCompanyId;
     currentRevision.lines = await Promise.all(
@@ -1988,6 +2007,7 @@ export class QuotationsService implements OnModuleInit {
                 ...this.pricingService.getMarginForPrice(
                   costPrice,
                   overriddenPrice,
+                  minimumMarginPct,
                 ),
               }
             : await this.pricingService.getPricingForLine(
@@ -1995,10 +2015,9 @@ export class QuotationsService implements OnModuleInit {
                 undefined,
                 undefined,
                 clientCompanyId,
+                minimumMarginPct,
               );
-        if (calc.belowMinMargin) {
-          hasBelowMinMargin = true;
-        }
+
         return {
           ...line,
           costPrice: this.formatAmount(costPrice, currentRevision.currencyCode),
@@ -2034,6 +2053,7 @@ export class QuotationsService implements OnModuleInit {
       actor: actor.displayName,
     });
 
+    const breachedFloors = await this.applyMarginFloors(currentRevision.lines, minimumMarginPct);
     this.applyPricingState(quotation);
     currentRevision.status = 'draft';
     quotation.quotation.status = 'draft';
@@ -2041,18 +2061,28 @@ export class QuotationsService implements OnModuleInit {
       ? 'required'
       : 'not required';
     return {
-      hasBelowMinMargin,
+      breachedFloors,
       revisionNo: currentRevision.revisionNo,
     };
   }
 
-  private createLowMarginAlert(quotation: QuotationRecord): Promise<unknown> {
+  private async applyMarginFloors(
+    lines: QuotationLine[], minimumMarginPct = this.pricingService.getMinimumMarginPct(),
+    db: Pick<Prisma.TransactionClient, 'supplierMarginFloor' | 'systemSettings'> = this.prismaService,
+  ): Promise<number[]> {
+    const breaches = await quotationMarginBreaches(this.prismaService.connectionEnabled ? db : null,
+      this.tenantContext.getTenantId(), lines, minimumMarginPct);
+    markQuotationMarginBreaches(lines, breaches);
+    return [...new Set(breaches.values())].sort((a, b) => a - b);
+  }
+
+  private createLowMarginAlert(quotation: QuotationRecord, breachedFloors: number[]): Promise<unknown> {
     return this.alertsService.createAlert({
       severity: 'attention',
       category: 'low_margin_warning',
       title: `Low margin detected in ${quotation.quotation.quotationNo}`,
       detail:
-        'One or more lines have margin below the minimum threshold (10%).',
+        `One or more lines have margin below the applicable margin floor (${breachedFloors.map((pct) => pct + '%').join(', ')}).`,
       entityType: 'quotation',
       entityId: quotation.quotation.id,
       entityLabel: quotation.quotation.quotationNo,
@@ -2203,7 +2233,7 @@ export class QuotationsService implements OnModuleInit {
     }
 
     const mutation = await this.getQuotationMutationDraft(quotationId);
-    const approval = this.applyApprovalAction(
+    const approval = await this.applyApprovalAction(
       action,
       mutation.draft,
       command,
@@ -2272,11 +2302,12 @@ export class QuotationsService implements OnModuleInit {
           });
           if (!row) throw noIdempotencyEffect(new NotFoundException('Quotation not found'));
           const draft = this.mapPersistedQuotation(row);
-          const approval = this.applyApprovalAction(
+          const approval = await this.applyApprovalAction(
             action,
             draft,
             command,
             actor,
+            transaction,
           );
           const operationId = randomUUID();
           const auditEventId = randomUUID();
@@ -2342,12 +2373,13 @@ export class QuotationsService implements OnModuleInit {
     return JSON.parse(JSON.stringify(outcome.response)) as QuotationWorkspace;
   }
 
-  private applyApprovalAction(
+  private async applyApprovalAction(
     action: QuotationApprovalAction,
     quotation: QuotationRecord,
     command: RequestQuotationApprovalDto | DecideQuotationApprovalDto,
     actor: AuthUser,
-  ): QuotationApprovalContext {
+    db: Pick<Prisma.TransactionClient, 'supplierMarginFloor' | 'systemSettings'> = this.prismaService,
+  ): Promise<QuotationApprovalContext> {
     const currentRevision = this.getCurrentRevision(quotation);
     if (
       currentRevision.revisionId !== command.revisionId ||
@@ -2391,7 +2423,9 @@ export class QuotationsService implements OnModuleInit {
           'This quotation revision already has an active approval state',
         ));
       }
-      const pricingPreview = this.buildPricingPreview(currentRevision);
+      const policyRevision = quotationRevisionWorkspaceView(currentRevision);
+      await this.applyMarginFloors(policyRevision.lines, this.pricingService.getMinimumMarginPct(), db);
+      const pricingPreview = this.buildPricingPreview(policyRevision);
       const reasonSnapshot =
         command.reason?.trim() || pricingPreview.approvalReason;
       const approval: QuotationApprovalContext = {
@@ -3644,10 +3678,12 @@ export class QuotationsService implements OnModuleInit {
     ).length;
     const totalAmount = this.sumLines(revision.lines, revision.currencyCode);
     const totalNumeric = this.parseAmount(totalAmount);
+    const belowFloor = revision.lines.some((line) => line.floorBreached);
     const approvalRequired =
-      thinLinesCount > 0 || totalNumeric >= 1000 || watchLinesCount >= 2;
+      belowFloor || thinLinesCount > 0 || totalNumeric >= 1000 || watchLinesCount >= 2;
     const reasons: string[] = [];
 
+    if (belowFloor) reasons.push('margin below the applicable minimum');
     if (thinLinesCount > 0) {
       reasons.push('thin margin lines detected');
     }
@@ -4279,7 +4315,7 @@ export class QuotationsService implements OnModuleInit {
         if (customerCountry) {
           // Not getDefaultForCountry: that falls back to the wildcard zero
           // rule, which would quietly present a domestic sale as exempt.
-          const wanted = customerCountry.toUpperCase();
+          const wanted = customerCountry.trim().toUpperCase();
           const rules = transaction
             ? (
                 await transaction.vatRule.findMany({
@@ -4302,7 +4338,7 @@ export class QuotationsService implements OnModuleInit {
             : await this.vatService.list(tenantId);
           const forCountry = rules.filter(
             (rule) =>
-              rule.isActive && rule.countryCode.toUpperCase() === wanted,
+              rule.isActive && rule.countryCode.trim().toUpperCase() === wanted,
           );
           countryRule =
             forCountry.find((rule) => rule.isDefault) ??

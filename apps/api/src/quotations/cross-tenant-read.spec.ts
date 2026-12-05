@@ -27,6 +27,7 @@ const mockPrisma = {
 const mockAudit = { recordEvent: jest.fn().mockResolvedValue(undefined) };
 const mockAlerts = { createAlert: jest.fn().mockResolvedValue(undefined) };
 const mockPricing = {
+  getMinimumMarginPct: () => 10,
   getPricingForLine: jest.fn().mockReturnValue({
     sellingPrice: 100,
     markupPct: 25,

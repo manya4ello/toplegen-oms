@@ -70,6 +70,35 @@ export class AiProviderRegistryService {
     }));
   }
 
+  async listOpenAiModels(id: string): Promise<{ models: string[] }> {
+    this.assertDatabase();
+    const tenantId = this.tenantContext.getTenantId();
+    const profile = await this.prisma.aiProviderProfile.findFirst({
+      where: { tenantId, id, kind: 'openai', isActive: true },
+      select: { integrationProvider: true },
+    });
+    if (!profile) throw new NotFoundException('Active OpenAI provider not found');
+    const row = await this.prisma.integrationConfig.findUnique({
+      where: { tenantId_provider: { tenantId, provider: profile.integrationProvider } },
+    });
+    if (!row?.isActive) throw new BadRequestException('AI provider credential is not configured');
+    try {
+      const { apiKey } = decryptCredentials<StoredAiCredential>(row.credentialsJson);
+      const client = new OpenAI({
+        apiKey, baseURL: 'https://api.openai.com/v1', fetch: AI_NO_REDIRECT_FETCH,
+        timeout: 8_000, maxRetries: 0,
+      });
+      const page = await client.models.list();
+      // The Models API lists all modalities and does not expose endpoint capabilities.
+      const models = page.data.map(({ id }) => id).filter(id =>
+        /^gpt-\d/i.test(id) && !/-(?:audio|realtime|transcribe|tts|codex|pro|search|image|deep-research)(?:-|$)/i.test(id),
+      );
+      return { models: [...new Set(models)].sort() };
+    } catch (error) {
+      throw new BadRequestException(this.safeConnectionError(error));
+    }
+  }
+
   async saveProvider(
     rawInput: AiProviderUpsertInput,
     actor: AuthUser,

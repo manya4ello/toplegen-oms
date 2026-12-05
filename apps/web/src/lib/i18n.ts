@@ -703,6 +703,7 @@ const dict = {
             heading: "Заказ по этому документу уже существует",
             description:
               "Этот документ клиента уже зарегистрирован как {orderNo}. Если это другой документ, исправьте номер или ссылку на источник.",
+            sourceFileNotice: "При этой попытке файл «{file}» не загружался. Откройте заказ и приложите файл, если его ещё нет во вложениях.",
             openOrder: "Открыть {orderNo}",
           },
           sourceTypes: {
@@ -3003,6 +3004,8 @@ const dict = {
         noNextAction: "Следующее действие не задано",
         inboxClassificationTitle: "Проверить письмо: {source}",
         inboxClassificationUnknownSource: "отправитель и тема не определены",
+        inboxAiDisabledAtAttempt: "Во время разбора письма AI был выключен. Письмо осталось на проверке.",
+        inboxAiDisabledAtAttempts: "Часть писем попала на проверку, потому что при их разборе AI был выключен.",
         inboxClassificationNextAction:
           "Откройте исходный диалог и выберите результат: убрать как шум, связать с объектом или создать RFQ.",
         legacy: "Legacy / не активирована",
@@ -4138,6 +4141,7 @@ const dict = {
             heading: "An order for this document already exists",
             description:
               "This customer document is already recorded as {orderNo}. If this is a different document, correct the source reference.",
+            sourceFileNotice: "This attempt did not upload “{file}”. Open the order and attach the file if it is missing.",
             openOrder: "Open {orderNo}",
           },
           sourceTypes: {
@@ -6427,6 +6431,8 @@ const dict = {
         noNextAction: "Next action missing",
         inboxClassificationTitle: "Review email: {source}",
         inboxClassificationUnknownSource: "sender and subject unavailable",
+        inboxAiDisabledAtAttempt: "AI was turned off when the email was processed. The email was left for review.",
+        inboxAiDisabledAtAttempts: "Some emails were left for review because AI was turned off when they were processed.",
         inboxClassificationNextAction:
           "Open the source thread and choose an outcome: dismiss it as noise, link it to an object, or create an RFQ.",
         legacy: "Legacy / not activated",
@@ -7559,6 +7565,7 @@ const dict = {
             heading: "כבר קיימת הזמנה עבור מסמך זה",
             description:
               "מסמך הלקוח הזה כבר רשום כ-{orderNo}. אם זה מסמך אחר, יש לתקן את מספר המקור או הפניה.",
+            sourceFileNotice: "הקובץ ״{file}״ לא הועלה בניסיון הזה. פתחו את ההזמנה וצרפו אותו אם הוא חסר בקבצים המצורפים.",
             openOrder: "פתח את {orderNo}",
           },
           sourceTypes: {
@@ -9781,6 +9788,8 @@ const dict = {
         noNextAction: "לא הוגדרה פעולה הבאה",
         inboxClassificationTitle: "בדיקת הודעה: {source}",
         inboxClassificationUnknownSource: "השולח והנושא אינם זמינים",
+        inboxAiDisabledAtAttempt: "הבינה המלאכותית הייתה כבויה בעת ניתוח ההודעה. ההודעה הועברה לבדיקה.",
+        inboxAiDisabledAtAttempts: "חלק מההודעות הועברו לבדיקה כי הבינה המלאכותית הייתה כבויה בזמן הניתוח.",
         inboxClassificationNextAction:
           "פתחו את שרשור המקור ובחרו תוצאה: הסרה כרעש, קישור לאובייקט או יצירת בקשת מחיר.",
         legacy: "ישן / לא הופעל",

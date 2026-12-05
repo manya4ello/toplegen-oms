@@ -340,15 +340,19 @@ describePg('Controlled actions from reviewed extraction on real PostgreSQL', () 
     product: { id: string };
     command: { expectedSourceHash: string };
   };
-  async function acceptItem(f: ReviewSource, itemId: string, expectedItemRevision: number, extra: object = {}) {
-    const generation = (extra as any).expectedGeneration ?? 1;
-    const current = await run(() => reviews.getReview(f.thread.id, f.message.id, actor));
+  async function acceptItem(
+    f: ReviewSource,
+    itemId: string,
+    expectedItemRevision: number,
+    expectedRevision: number,
+    extra: { expectedGeneration?: number; facts?: object; reason?: string } = {},
+  ) {
     return run(() =>
       reviews.updateReview(f.thread.id, f.message.id, actor, {
         operationId: randomUUID(),
-        expectedGeneration: generation,
+        expectedGeneration: 1,
         expectedSourceHash: f.command.expectedSourceHash,
-        expectedRevision: (current as any).revision,
+        expectedRevision,
         command: 'item',
         itemId,
         expectedItemRevision,
@@ -358,14 +362,15 @@ describePg('Controlled actions from reviewed extraction on real PostgreSQL', () 
       }),
     );
   }
-  async function chooseCompany(f: ReviewSource, companyId: string, reason: string, expectedGeneration = 1) {
-    const current = await run(() => reviews.getReview(f.thread.id, f.message.id, actor));
+  async function chooseCompany(
+    f: ReviewSource, companyId: string, reason: string, expectedRevision: number, expectedGeneration: number,
+  ) {
     return run(() =>
       reviews.updateReview(f.thread.id, f.message.id, actor, {
         operationId: randomUUID(),
         expectedGeneration,
         expectedSourceHash: f.command.expectedSourceHash,
-        expectedRevision: (current as any).revision,
+        expectedRevision,
         command: 'counterparty',
         expectedCounterpartyRevision: 0,
         expectedSenderHash: senderMetadataHash(f.message.senderText),
@@ -373,6 +378,24 @@ describePg('Controlled actions from reviewed extraction on real PostgreSQL', () 
         reason,
       }),
     );
+  }
+
+  // updateReview returns the saved projection. Carry its revision into the next
+  // command, just as a client can, without reopening the complete review between edits.
+  async function reviewGeneration(
+    f: ReviewSource,
+    items: { id: string }[],
+    initialRevision: number,
+    generation: number,
+    companyId: string,
+    reason: string,
+  ) {
+    let revision = initialRevision;
+    for (const item of items) {
+      const saved = await acceptItem(f, item.id, 0, revision, { expectedGeneration: generation });
+      revision = saved.revision;
+    }
+    return chooseCompany(f, companyId, reason, revision, generation);
   }
 
   /** A fully reviewed two-mention source, with a prepared-ready `rfq.create` command. */
@@ -605,8 +628,9 @@ describePg('Controlled actions from reviewed extraction on real PostgreSQL', () 
         where: { tenantId, id: job.id },
         include: { items: { orderBy: { ordinal: 'asc' } } },
       });
-      if (!legacy)
-        await prisma.emailExtractionReview.create({
+      const baseline = legacy
+        ? null
+        : await prisma.emailExtractionReview.create({
           data: {
             tenantId,
             jobId: job.id,
@@ -618,8 +642,9 @@ describePg('Controlled actions from reviewed extraction on real PostgreSQL', () 
           },
         });
       const reviewSource = { thread, message, product, command: { expectedSourceHash: snapshot.sourceHash } };
-      for (const item of saved.items) await acceptItem(reviewSource, item.id, 0);
-      await chooseCompany(reviewSource, company.id, 'Operator selected customer');
+      await reviewGeneration(
+        reviewSource, saved.items, baseline?.revision ?? 0, 1, company.id, 'Operator selected customer',
+      );
       const review = await prisma.emailExtractionReview.findFirstOrThrow({
         where: { tenantId, jobId: job.id, generation: 1 },
       });
@@ -2084,7 +2109,7 @@ describePg('Controlled actions from reviewed extraction on real PostgreSQL', () 
       async (change) => {
         const f = await fixture(), p: any = await prepare(f);
         if (change === 'review')
-          await acceptItem(f, f.items[0]!.id, 1, { facts: { quantity: '8' }, reason: 'Reviewed correction' });
+          await acceptItem(f, f.items[0]!.id, 1, f.review.revision, { facts: { quantity: '8' }, reason: 'Reviewed correction' });
         if (change === 'refresh') await moveJob(f, 'failed');
         if (change === 'role') await dropPermission('rfq.write');
         if (change === 'mailbox') await revokeMailbox(f);
@@ -2194,13 +2219,10 @@ describePg('Controlled actions from reviewed extraction on real PostgreSQL', () 
       const first: any = await prepare(f, { ...f.command, items: [f.command.items[0]] }),
         operation = confirmCommand(first),
         historical: any = await confirm(f, operation);
-      await acceptItem(f, f.items[0]!.id, 1, {
+      const changedReview = await acceptItem(f, f.items[0]!.id, 1, f.review.revision, {
         facts: { quantity: '4', unitPrice: '12.123456' },
         reason: 'Explicit corrected quantity/price',
       });
-      const changedReview = await run(() =>
-        prisma.emailExtractionReview.findFirstOrThrow({ where: { tenantId, id: f.review.id } }),
-      );
       const basis = addTarget(await rfqWithLines(f.target.id));
       const corrected: any = await prepare(f, {
         ...f.command,
@@ -2211,18 +2233,16 @@ describePg('Controlled actions from reviewed extraction on real PostgreSQL', () 
       });
       await expect(confirm(f, confirmCommand(corrected))).rejects.toMatchObject(CONSUMED);
       const updated = await startGenerationTwo(f);
-      for (const item of updated.job.items) await acceptItem(f, item.id, 0, { expectedGeneration: 2 });
-      await chooseCompany(f, f.company.id, 'Explicit refreshed customer', 2);
-      const ready = await run(() =>
-        prisma.emailExtractionReview.findFirstOrThrow({ where: { tenantId, id: updated.review.id } }),
+      const ready = await reviewGeneration(
+        f, updated.job.items, updated.review.revision, 2, f.company.id, 'Explicit refreshed customer',
       );
       const fresh: any = await prepare(f, {
         ...f.command,
         operationId: randomUUID(),
-        reviewId: ready.id,
+        reviewId: updated.review.id,
         expectedGeneration: 2,
         expectedReviewRevision: ready.revision,
-        expectedOriginalHash: ready.originalSnapshotHash,
+        expectedOriginalHash: updated.review.originalSnapshotHash,
         items: updated.job.items.map((item) => ({ originalItemId: item.id, expectedRevision: 1 })),
         target: basis,
       });
@@ -3110,11 +3130,10 @@ describePg('Controlled actions from reviewed extraction on real PostgreSQL', () 
         },
       });
     });
-    await acceptItem(f, f.items[0]!.id, 1, {
+    const review = await acceptItem(f, f.items[0]!.id, 1, f.review.revision, {
       facts: { quantity: null, unit: null, unitPrice: '12.123456', currencyCode: 'EUR' },
       reason: 'Supplier purchase price confirmed',
     });
-    const review = await run(() => prisma.emailExtractionReview.findUniqueOrThrow({ where: { id: f.review.id } }));
     const command: ExtractionActionPrepare = {
       ...f.command,
       kind: 'supplier_price.update',

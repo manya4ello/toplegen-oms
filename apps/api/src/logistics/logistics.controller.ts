@@ -314,7 +314,7 @@ export class LogisticsController {
     if (await this.movementService.isNormalizedShipment(id)) {
       return this.movementService.registerDelivery(id, body, actor, idempotencyKey);
     }
-    return this.logisticsService.registerDelivery(id, body, actor);
+    return this.logisticsService.registerDelivery(id, body, actor, idempotencyKey);
   }
 
   @Post(':id/hold-load')

@@ -16,6 +16,7 @@ import { ApprovePriceChangeButton } from './approve-price-change-button';
 import { SalesOrderActions } from './sales-order-actions';
 import { CreateReturnButton } from './create-return-button';
 import { SalesOrderLinesGrid } from './sales-order-lines-grid';
+import { OrderQualityPanel } from '@/components/delivery-quality-panels';
 import { ComposeEmailButton } from '@/components/compose-email-button';
 import { TasksSection } from '@/components/tasks-section';
 import { EntitySummaryCard } from '@/components/entity-summary-card';
@@ -425,6 +426,7 @@ export default async function SalesOrderDetailPage({
                 )}
               </div>
             </article>
+            <OrderQualityPanel workspace={workspace} token={token} locale={locale}/>
             <TasksSection
               entityParam="salesOrderId"
               entityId={workspace.order.id}

@@ -13,6 +13,8 @@ import type {
   ManagedUserSummary,
 } from "@/lib/domain";
 import { presentTask } from "@/lib/task-presentation";
+import { QualityActionPanel } from "./quality-action-panel";
+import { qualityCopy } from "@/lib/quality-action-copy";
 
 type User = Pick<ManagedUserSummary, "id" | "displayName" | "login" | "roles">;
 
@@ -192,9 +194,9 @@ export default function TaskDetailPage() {
     const body = {
       title: form.title.trim(),
       notes: form.notes.trim() || null,
-      status: form.status,
+      ...((!task?.correctiveAction || form.status !== task.status) && { status: form.status }),
       priority: form.priority,
-      dueDate: form.dueDate || null,
+      ...(!task?.correctiveAction?.plan && { dueDate: form.dueDate || null }),
       processKey: form.processKey,
       assigneeId: form.assigneeId,
       responsibleRoleCode: form.responsibleRoleCode,
@@ -332,6 +334,7 @@ export default function TaskDetailPage() {
             )}
             {task.isControlled &&
               task.status !== "done" &&
+              !task.correctiveAction &&
               task.status !== "waiting" && (
                 <Button
                   variant="primary"
@@ -440,7 +443,8 @@ export default function TaskDetailPage() {
                   }
                   className={FIELD}
                 >
-                  {(Object.keys(statusLabels) as ControlledWorkStatus[]).map(
+                  {(Object.keys(statusLabels) as ControlledWorkStatus[]).filter(status =>
+                    !task.correctiveAction || (task.correctiveAction.phase === "closed" ? status === "done" : status !== "done" && status !== "canceled")).map(
                     (status) => (
                       <option key={status} value={status}>
                         {statusLabels[status]}
@@ -501,12 +505,14 @@ export default function TaskDetailPage() {
                 </span>
                 <select
                   value={form.processKey}
+                  disabled={Boolean(task.correctiveAction)}
                   onChange={(event) =>
                     setField("processKey", event.target.value)
                   }
                   className={FIELD}
                 >
                   {[
+                    ...(task.correctiveAction ? ["corrective_action"] : []),
                     "general",
                     "sales",
                     "procurement",
@@ -515,7 +521,7 @@ export default function TaskDetailPage() {
                     "support",
                   ].map((process) => (
                     <option key={process} value={process}>
-                      {process}
+                      {process === "corrective_action" ? qualityCopy[locale].title : process}
                     </option>
                   ))}
                 </select>
@@ -527,6 +533,7 @@ export default function TaskDetailPage() {
                 <input
                   type="date"
                   value={form.dueDate}
+                  disabled={Boolean(task.correctiveAction?.plan)}
                   onChange={(event) => setField("dueDate", event.target.value)}
                   className={FIELD}
                 />
@@ -621,6 +628,7 @@ export default function TaskDetailPage() {
         ) : (
           <div className="mt-5 grid gap-5 lg:grid-cols-[minmax(0,1.7fr)_minmax(300px,1fr)]">
             <div className="space-y-5">
+              <QualityActionPanel key={task.id} task={task} saving={saving} onSave={correctiveAction => mutate(`/api/proxy/tasks/${taskId}`, "PATCH", { correctiveAction })} />
               <section className="rounded-card border border-border-1 bg-surface p-5">
                 <h2 className="text-sm font-semibold">{copy.description}</h2>
                 <p className="mt-3 whitespace-pre-wrap text-sm leading-6 text-text-2">

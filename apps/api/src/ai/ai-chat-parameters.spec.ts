@@ -1,6 +1,11 @@
 import { buildChatCompletionTuning } from './ai-chat-parameters';
 
 describe('buildChatCompletionTuning', () => {
+  it.each(['gpt-6-luna', 'openai/gpt-6-luna-2026-09-01'])('uses the Luna non-reasoning chat contract for %s', model => {
+    expect(buildChatCompletionTuning(model, 100, 0)).toEqual({
+      max_completion_tokens: 100, reasoning_effort: 'none',
+    });
+  });
   it('uses GPT-5 completion and reasoning controls without custom temperature', () => {
     expect(buildChatCompletionTuning('gpt-5-mini', 400, 0.2)).toEqual({
       max_completion_tokens: 400,

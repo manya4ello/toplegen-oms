@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { ProductsService } from '../products/products.service';
 import { Test } from '@nestjs/testing';
 import type { INestApplication } from '@nestjs/common';
 import { Prisma, PrismaClient } from '@prisma/client';
@@ -162,11 +163,11 @@ describePostgres('BUG-230 receipt reversal PostgreSQL HTTP and concurrency contr
       return result;
     });
   }
-  async function prepareReceipt(f: Awaited<ReturnType<typeof fixture>>, quantities = ['1'], identities = [{ serial: `SER-${randomUUID()}`, batch: `LOT-${randomUUID()}` }]) {
+  async function prepareReceipt(f: Awaited<ReturnType<typeof fixture>>, quantities = ['1'], identities = [{ serial: `SER-${randomUUID()}`, batch: `LOT-${randomUUID()}` }], conditions?: string[]) {
     const workbook = new ExcelJS.Workbook();
     const sheet = workbook.addWorksheet('Receipt');
-    sheet.addRow(['SKU', 'Quantity', 'Serial', 'Batch']);
-    quantities.forEach((quantity, index) => sheet.addRow([f.lines[Math.min(index, f.lines.length - 1)]!.sku, quantity, identities[index]?.serial ?? '', identities[index]?.batch ?? '']));
+    sheet.addRow(['SKU', 'Quantity', 'Serial', 'Batch', ...(conditions ? ['Condition'] : [])]);
+    quantities.forEach((quantity, index) => sheet.addRow([f.lines[Math.min(index, f.lines.length - 1)]!.sku, quantity, identities[index]?.serial ?? '', identities[index]?.batch ?? '', ...(conditions ? [conditions[index]] : [])]));
     const buffer = Buffer.from(await workbook.xlsx.writeBuffer());
     const file: Express.Multer.File = { fieldname: 'file', originalname: `synthetic-${randomUUID()}.xlsx`, encoding: '7bit', mimetype: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', size: buffer.length, buffer, destination: '', filename: '', path: '', stream: null as never };
     const mapping = { supplierCode: null, internalSku: 'A', quantity: 'B', serialNumber: 'C', batchNumber: 'D', headerRow: 1, dataStartRow: 2 };
@@ -183,6 +184,135 @@ describePostgres('BUG-230 receipt reversal PostgreSQL HTTP and concurrency contr
   }
   async function bodyFor(poId: string) { const current = await history(poId); return { reason: 'Wrong synthetic workbook', expectedRevision: current.revision, expectedStateToken: current.stateToken }; }
   async function snapshot(poId: string) { return { po: await base.procPurchaseOrder.findFirst({ where: { id: poId }, include: { lines: true } }), movements: await base.logInventoryMovement.findMany({ where: { tenantId, purchaseOrderId: poId }, orderBy: { movementNo: 'asc' } }), reversals: await base.procPurchaseOrderReceiptReversal.findMany({ where: { tenantId, sourceImport: { purchaseOrderId: poId } } }), operations: await base.procPurchaseOrderOperation.findMany({ where: { tenantId, purchaseOrderId: poId }, orderBy: { createdAt: 'asc' } }), audits: await base.authAuditEvent.findMany({ where: { tenantId }, orderBy: { id: 'asc' } }), tasks: await base.task.findMany({ where: { tenantId, sourceType: 'purchase_order', sourceId: poId }, orderBy: { id: 'asc' } }), taskEvents: await base.taskEvent.findMany({ where: { tenantId, task: { sourceType: 'purchase_order', sourceId: poId } }, orderBy: { id: 'asc' } }), imports: await base.procPurchaseOrderReceiptImport.findMany({ where: { tenantId, purchaseOrderId: poId }, orderBy: { id: 'asc' } }), attachments: await base.attachment.findMany({ where: { tenantId, entityType: 'purchase_order', entityId: poId }, orderBy: { id: 'asc' } }) }; }
+
+  it('posts mixed conditions for one lot and reverses each original bucket', async () => {
+    const f = await fixture([{quantity:'4', tracksBatch:true}]);
+    const ids = [{serial:'',batch:'LOT-MIX'},{serial:'',batch:'LOT-MIX'}];
+    const invalid = await prepareReceipt(f, ['1'], ids, ['unknown']);
+    expect(invalid.preview.rows[0]).toMatchObject({status:'invalid'});
+    const p = await prepareReceipt(f, ['1','3'], ids, ['OK','Damaged']);
+    expect(p.preview.rows.map(row => [row.status,row.condition])).toEqual([['matched','OK'],['matched','Damaged']]);
+    await request(app.getHttpServer()).post(`/purchase-orders/${f.purchaseOrderId}/receipt-imports/${p.preview.importId}/confirm`).set('Authorization',token()).set('Idempotency-Key',randomUUID()).send(p.body).expect(201);
+    const posted = await base.logInventoryMovement.findMany({where:{tenantId,purchaseOrderId:f.purchaseOrderId},orderBy:{movementNo:'asc'}});
+    expect(posted.map(m=>[m.toBucket,m.quantity.toString(),m.batchNumber])).toEqual([['main_warehouse_on_hand','1','LOT-MIX'],['quarantine','3','LOT-MIX']]);
+    const body = await bodyFor(f.purchaseOrderId);
+    const result = await inTenant(()=>reversal.reverse(f.purchaseOrderId,p.preview.importId,body,actor,randomUUID()));
+    expect(result.stock).toEqual([expect.objectContaining({onHandQuantity:'0',availableQuantity:'0',quarantineQuantity:'0',batchNumber:'LOT-MIX'})]);
+    expect(result.purchaseOrder.lines[0]?.receivedQuantity).toBe('0');
+  });
+
+  it('reads live product stock and open orders under separate permissions', async () => {
+    const f = await fixture([{ quantity: '4', tracksBatch: true }]);
+    const id = f.lines[0]!.productId;
+    const catalog = new ProductsService(prisma, audit, context);
+    const read = (permissions: AuthUser['permissions']) => inTenant(() => catalog.getProductWorkspace(id, { ...actor, permissions }));
+    await base.catalogProduct.update({ where: { id }, data: { availabilityJson: { onHand: 99 }, procurementContextJson: { openPurchaseOrders: 99 } } });
+    const permitted: AuthUser['permissions'] = ['products.read', 'inventory.read', 'purchase_order.read'];
+    expect(await read(permitted)).toMatchObject({ availability: { onHand: 0, identities: [] }, procurementContext: { openPurchaseOrders: 1 } });
+    const p = await prepareReceipt(f, ['4'], [{ serial: '', batch: 'LOT-Q' }], ['Damaged']);
+    await request(app.getHttpServer()).post(`/purchase-orders/${f.purchaseOrderId}/receipt-imports/${p.preview.importId}/confirm`).set('Authorization', token()).set('Idempotency-Key', randomUUID()).send(p.body).expect(201);
+    expect(await read(permitted)).toMatchObject({ availability: { onHand: 0, available: 0, quarantine: 4, identities: [{ batchNumber: 'LOT-Q', quarantine: 4 }] }, procurementContext: { openPurchaseOrders: 0 } });
+    expect(await read(['products.read'])).toMatchObject({ availability: { onHand: null, identities: null }, procurementContext: { openPurchaseOrders: null } });
+    expect(await read(['products.read', 'inventory.read'])).toMatchObject({ availability: { quarantine: 4 }, procurementContext: { openPurchaseOrders: null } });
+  });
+
+  const inspector: AuthUser = { ...actor, permissions: [...actor.permissions, 'inventory.dispose_quarantine'] };
+
+  it('freezes the server inspection rule per preview and keeps strict receipt stock held across policy changes', async () => {
+    const previous = process.env.PO_RECEIPT_INSPECTION_REQUIRED;
+    const f = await fixture([{quantity: '5', tracksBatch: true}]);
+    try {
+      process.env.PO_RECEIPT_INSPECTION_REQUIRED = 'false';
+      const old = await prepareReceipt(f, ['1'], [{serial: '', batch: 'POLICY'}]);
+      expect(old.preview.rows[0]?.condition).toBe('OK');
+      process.env.PO_RECEIPT_INSPECTION_REQUIRED = 'true';
+      const confirm = (prepared: typeof old, status: number) => request(app.getHttpServer())
+        .post(`/purchase-orders/${f.purchaseOrderId}/receipt-imports/${prepared.preview.importId}/confirm`)
+        .set('Authorization', token()).set('Idempotency-Key', randomUUID()).send(prepared.body).expect(status);
+      expect((await confirm(old, 409)).body.code).toBe('PO_RECEIPT_INSPECTION_CHANGED');
+      const missingColumn = await prepareReceipt(f, ['1'], [{serial: '', batch: 'POLICY'}]);
+      expect(missingColumn.preview.rows[0]).toMatchObject({condition: 'PendingInspection', status: 'matched'});
+      const ids = Array.from({length: 3}, () => ({ serial: '', batch: 'POLICY' }));
+      const strict = await prepareReceipt(f, ['1','1','1'], ids, ['', 'OK', 'Damaged']);
+      expect(strict.preview.mapping.inspectionRequired).toBe(true);
+      expect(strict.preview.rows.map(row => row.condition)).toEqual(['PendingInspection', 'OK', 'Damaged']);
+      const posted = (await confirm(strict, 201)).body as PurchaseOrderReceiptImportResult;
+      expect(posted.appliedRows).toBe(3);
+      const rows = await base.logInventoryMovement.findMany({where: {tenantId, id: {in: posted.movementIds}}});
+      expect(rows.map(row => row.toBucket)).toEqual(['quarantine','quarantine','quarantine']);
+      process.env.PO_RECEIPT_INSPECTION_REQUIRED = 'false';
+      expect((await confirm(strict, 201)).body.movementIds).toEqual(posted.movementIds);
+      const body = await bodyFor(f.purchaseOrderId);
+      const reversed = await inTenant(() => reversal.reverse(f.purchaseOrderId, strict.preview.importId, body, actor, randomUUID()));
+      expect(reversed.stock[0]?.quarantineQuantity).toBe('0');
+    } finally {
+      if (previous === undefined) delete process.env.PO_RECEIPT_INSPECTION_REQUIRED;
+      else process.env.PO_RECEIPT_INSPECTION_REQUIRED = previous;
+    }
+  });
+
+  async function damagedReceipt() {
+    const f = await fixture([{ quantity: '2', tracksBatch: true }]);
+    const batchNumber = 'INSPECTION-LOT';
+    const p = await prepareReceipt(f, ['2'], [{ serial: '', batch: batchNumber }], ['Damaged']);
+    const applied = await request(app.getHttpServer()).post(`/purchase-orders/${f.purchaseOrderId}/receipt-imports/${p.preview.importId}/confirm`)
+      .set('Authorization', token()).set('Idempotency-Key', randomUUID()).send(p.body).expect(201);
+    return { f, batchNumber, sourceId: (applied.body as PurchaseOrderReceiptImportResult).movementIds[0]!, importId: p.preview.importId };
+  }
+
+  it('only releases the inspected row, preserves the rest of the lot and rejects an Excel reversal after partial release', async () => {
+    const { f, batchNumber, sourceId, importId } = await damagedReceipt();
+    const productId = f.lines[0]!.productId;
+    const other = await inTenant(() => inventory.createClaimMovement({
+      claimId: randomUUID(), claimNo: 'SYNTHETIC-CLAIM', claimItemId: randomUUID(), productId,
+      productName: 'Synthetic component', quantity: 2, uomCode: 'pcs', batchNumber,
+      eventType: 'return_from_customer', actorName: actor.displayName,
+    }));
+    const release = { operationId: randomUUID(), decision: 'release' as const, quantity: 1, reason: 'Inspected one unit' };
+    expect(await freshStock(productId)).toMatchObject({ onHandQty: 0, availableQty: 0 });
+    await expect(inTenant(() => inventory.disposeQuarantine(sourceId, release, actor))).rejects.toMatchObject({ status: 403 });
+    const [first, retry] = await inTenant(() => Promise.all([
+      inventory.disposeQuarantine(sourceId, release, inspector), inventory.disposeQuarantine(sourceId, release, inspector),
+    ]));
+    expect(retry).toEqual(first);
+    expect(await freshStock(productId)).toMatchObject({ onHandQty: 1, availableQty: 1 });
+    const order = await customerOrder(f, 2);
+    const beforeMovements = await base.logInventoryMovement.count({ where: { tenantId, productId } });
+    await expect(inTenant(() => logistics.allocateInventory({
+      salesOrderId: order.id, salesOrderLineId: order.lineId, productId,
+      quantity: 2, uom: 'pcs', batchNumber,
+    }, actor, randomUUID()))).rejects.toThrow(/Insufficient free stock.*available 1/);
+    expect(await base.logInventoryAllocation.count({ where: { tenantId, salesOrderId: order.id } })).toBe(0);
+    expect(await base.logInventoryMovement.count({ where: { tenantId, productId } })).toBe(beforeMovements);
+    await expect(inTenant(() => inventory.disposeQuarantine(sourceId, { ...release, decision: 'write_off' }, inspector)))
+      .rejects.toMatchObject({ response: { code: 'QUARANTINE_OPERATION_CONFLICT' } });
+    await expect(inTenant(() => inventory.disposeQuarantine(sourceId, { ...release, quantity: 2, operationId: randomUUID() }, inspector)))
+      .rejects.toMatchObject({ response: { code: 'QUARANTINE_QUANTITY_UNAVAILABLE' } });
+    expect((await inTenant(() => inventory.getMovementWorkspace(sourceId))).quarantineDisposition?.remainingQuantity).toBe(1);
+    expect((await inTenant(() => inventory.getMovementWorkspace(other.id))).quarantineDisposition?.remainingQuantity).toBe(2);
+    const body = await bodyFor(f.purchaseOrderId);
+    await expect(inTenant(() => reversal.reverse(f.purchaseOrderId, importId, body, actor, randomUUID())))
+      .rejects.toMatchObject({ response: { code: 'PO_RECEIPT_STOCK_UNAVAILABLE' } });
+    expect(await base.logInventoryMovement.count({ where: { tenantId, sourceMovementId: sourceId } })).toBe(1);
+  });
+
+  it('serializes Excel reversal and inspection, and an audit failure rolls inspection back', async () => {
+    const { f, sourceId, importId } = await damagedReceipt();
+    const decision = { operationId: randomUUID(), decision: 'write_off' as const, quantity: 1, reason: 'Damaged sample' };
+    const fail = jest.spyOn(audit, 'recordEventDurably').mockRejectedValueOnce(new Error('Synthetic audit failure'));
+    try {
+      await expect(inTenant(() => inventory.disposeQuarantine(sourceId, decision, inspector))).rejects.toThrow('Synthetic audit failure');
+    } finally { fail.mockRestore(); }
+    expect(await base.logInventoryMovement.count({ where: { tenantId, sourceMovementId: sourceId } })).toBe(0);
+    const body = await bodyFor(f.purchaseOrderId);
+    const results = await inTenant(() => Promise.allSettled([
+      inventory.disposeQuarantine(sourceId, decision, inspector),
+      reversal.reverse(f.purchaseOrderId, importId, body, actor, randomUUID()),
+    ]));
+    expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(1);
+    const remaining = (await inTenant(() => inventory.getMovementWorkspace(sourceId))).quarantineDisposition?.remainingQuantity;
+    expect(remaining).toBe(results[0].status === 'fulfilled' ? 1 : 0);
+  });
 
   const detailPaths = (poId: string) => [`/purchase-orders/${poId}/workspace`, `/api/v1/purchase-orders/${poId}`];
   async function details(poId: string) {
@@ -241,9 +371,9 @@ describePostgres('BUG-230 receipt reversal PostgreSQL HTTP and concurrency contr
     return base.logInventoryMovement.create({ data: { id: randomUUID(), tenantId, movementNo: `SYN-${randomUUID()}`, movementType: 'manual_adjustment', productId: f.lines[0]!.productId, productName: 'Synthetic correction', quantity, uom: 'pcs', serialNumber: identity.serialNumber, batchNumber: identity.batchNumber, fromBucket: 'main_warehouse_on_hand', toBucket: null, effectiveAt: new Date(), referenceLabel: 'Synthetic guard test', note: 'Synthetic', actor: actor.displayName, inventoryEffect: 'decrease', productBalanceJson: {}, timelineJson: [] } });
   }
 
-  async function customerOrder(f: Awaited<ReturnType<typeof fixture>>) {
+  async function customerOrder(f: Awaited<ReturnType<typeof fixture>>, quantity = 1) {
     const id = randomUUID(); const lineId = randomUUID();
-    await base.salesOrder.create({ data: { id, tenantId, orderNo: `SO-SYN-${id}`, status: 'confirmed', companyId: f.supplierId, customerCompanyName: 'Disposable Receipt Customer', responsibleUserId: actor.id, responsibleUserName: actor.displayName, currencyCode: 'USD', totalAmount: 'USD 10', promisedDate: '', linkedQuotationNo: '', linkedRfqNo: '', paymentTerms: 'Net 30', incoterm: 'EXW', balanceSummary: '', nextAction: 'Allocate synthetic stock', linesJson: [{ id: lineId, productId: f.lines[0]!.productId, productName: 'Disposable Receipt Product', quantity: 1, deliveredQty: 0 }], fulfillmentJson: {}, linkedQuotationJson: {}, linkedShipmentsJson: [], timelineJson: [] } });
+    await base.salesOrder.create({ data: { id, tenantId, orderNo: `SO-SYN-${id}`, status: 'confirmed', companyId: f.supplierId, customerCompanyName: 'Disposable Receipt Customer', responsibleUserId: actor.id, responsibleUserName: actor.displayName, currencyCode: 'USD', totalAmount: 'USD 10', promisedDate: '', linkedQuotationNo: '', linkedRfqNo: '', paymentTerms: 'Net 30', incoterm: 'EXW', balanceSummary: '', nextAction: 'Allocate synthetic stock', linesJson: [{ id: lineId, productId: f.lines[0]!.productId, productName: 'Disposable Receipt Product', quantity, deliveredQty: 0 }], fulfillmentJson: {}, linkedQuotationJson: {}, linkedShipmentsJson: [], timelineJson: [] } });
     return { id, lineId };
   }
 

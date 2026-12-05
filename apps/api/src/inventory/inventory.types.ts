@@ -31,6 +31,9 @@ export type InventoryMovementType =
   | 'customer_dispatch'
   | 'customer_delivery'
   | 'damage_quarantine'
+  | 'quarantine_release'
+  | 'quarantine_write_off'
+  | 'quarantine_return_to_supplier'
   | 'trial_out'
   | 'trial_return'
   | 'return_from_customer'
@@ -83,6 +86,11 @@ export interface CreateTrialInventoryMovementInput {
 export interface CreateClaimInventoryMovementInput {
   claimId: string;
   claimNo: string;
+  claimItemId?: string;
+  serialNumber?: string;
+  batchNumber?: string;
+  sourceShipmentId?: string;
+  sourceShipmentLineId?: string;
   productId: string;
   productName: string;
   quantity: number;
@@ -93,6 +101,7 @@ export interface CreateClaimInventoryMovementInput {
 
 export interface InventoryMovementListItem {
   id: string;
+  sourceMovementId?: string;
   movementNo: string;
   movementType: InventoryMovementType;
   productId: string;
@@ -163,6 +172,10 @@ export interface InventoryMovementsWorkspace {
 }
 
 export interface InventoryMovementWorkspace {
+  quarantineDisposition?: {
+    remainingQuantity: number;
+    history: Array<{ id: string; movementNo: string; movementType: string; quantity: number; actor: string; reason: string; at: string }>;
+  };
   movement: InventoryMovementListItem & {
     note: string;
     actor: string;

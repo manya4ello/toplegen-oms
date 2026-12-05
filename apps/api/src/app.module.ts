@@ -159,7 +159,7 @@ const isPlaywrightE2e =
     // mounted when TEST_CLEANUP_SECRET is set. Production (.env.production)
     // never sets it, so the controller is absent from the route table — even
     // if the per-request secret check were ever bypassed.
-    ...(process.env.TEST_CLEANUP_SECRET ? [TestUtilsModule] : []),
+    ...(process.env.NODE_ENV !== 'production' && process.env.TEST_CLEANUP_SECRET ? [TestUtilsModule] : []),
   ],
   controllers: [AppController],
   providers: [

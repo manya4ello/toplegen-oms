@@ -119,6 +119,7 @@ interface EvaluationRun {
 
 const AI_COPY = {
   en: {
+    refreshModels: 'Refresh model list', modelsUnavailable: 'Could not load available models. You can enter a model ID.', enterModel: 'Enter another model ID…',
     loading: 'Loading the AI control plane…', orgControl: 'Organization control plane', title: 'AI providers and employees',
     intro: 'Route each class of work to a customer-owned model. AI employees remain separate identities with explicit actions, budgets, evaluation state, and audit evidence.',
     orgAccess: 'Organization access', enabled: 'Enabled', disabled: 'Disabled',
@@ -134,6 +135,7 @@ const AI_COPY = {
     readOnly: 'Read only', draftOnly: 'Draft only', approvalRequired: 'Approval required', autonomousMode: 'Autonomous', succeeded: 'Succeeded', blocked: 'Blocked', needsClarification: 'Needs clarification', evaluationNotRun: 'Not run', evaluationPassed: 'Passed', evaluationFailed: 'Failed', evaluationStale: 'Stale', evaluationPending: 'Pending',
   },
   ru: {
+    refreshModels: 'Обновить список моделей', modelsUnavailable: 'Не удалось загрузить модели. Можно ввести ID вручную.', enterModel: 'Ввести другой ID модели…',
     loading: 'Загрузка панели управления AI…', orgControl: 'Управление организацией', title: 'AI-провайдеры и сотрудники',
     intro: 'Назначайте собственную модель для каждого класса задач. AI-сотрудники остаются отдельными личностями с явными действиями, бюджетами, оценкой и аудитом.',
     orgAccess: 'Доступ организации', enabled: 'Включён', disabled: 'Выключен',
@@ -149,6 +151,7 @@ const AI_COPY = {
     readOnly: 'Только чтение', draftOnly: 'Только черновики', approvalRequired: 'Требуется согласование', autonomousMode: 'Автономно', succeeded: 'Успешно', blocked: 'Заблокировано', needsClarification: 'Нужно уточнение', evaluationNotRun: 'Не запускалась', evaluationPassed: 'Пройдена', evaluationFailed: 'Не пройдена', evaluationStale: 'Устарела', evaluationPending: 'Выполняется',
   },
   he: {
+    refreshModels: 'רענון רשימת המודלים', modelsUnavailable: 'רשימת המודלים לא נטענה. אפשר להזין מזהה מודל ידנית.', enterModel: 'הזנת מזהה מודל אחר…',
     loading: 'טוען את לוח הבקרה של AI…', orgControl: 'בקרת הארגון', title: 'ספקי AI ועובדי AI',
     intro: 'נתבו כל סוג עבודה למודל שבבעלות הלקוח. עובדי AI נשארים זהויות נפרדות עם פעולות, תקציבים, מצב הערכה וראיות ביקורת מפורשות.',
     orgAccess: 'גישת הארגון', enabled: 'מופעל', disabled: 'מושבת',
@@ -264,6 +267,8 @@ export function AiSettingsManager() {
   const tasks = useMemo(() => taskClasses(copy), [copy]);
   const [settings, setSettings] = useState<AiSettings | null>(null);
   const [providers, setProviders] = useState<ProviderProfile[]>([]);
+  const [modelCatalogs, setModelCatalogs] = useState<Record<string, string[] | null>>({});
+  const [catalogRevision, setCatalogRevision] = useState(0);
   const [routes, setRoutes] = useState<ProviderRoute[]>([]);
   const [templates, setTemplates] = useState<RoleTemplate[]>([]);
   const [employees, setEmployees] = useState<AiEmployee[]>([]);
@@ -308,6 +313,31 @@ export function AiSettingsManager() {
   }, [copy]);
 
   useEffect(() => { void load(); }, [load]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setModelCatalogs({});
+    for (const provider of providers.filter(p => p.kind === 'openai' && p.isActive && p.credentialConfigured)) {
+      void (async () => {
+        let models: string[] | null = null;
+        try {
+          const response = await fetch(`/api/proxy/ai/admin/providers/${encodeURIComponent(provider.id)}/models`, {
+            credentials: 'include', cache: 'no-store', signal: controller.signal,
+          });
+          if (response.ok) {
+            const payload = await response.json();
+            if (Array.isArray(payload?.models) && payload.models.every((id: unknown) => typeof id === 'string')) {
+              models = payload.models;
+            }
+          }
+        } catch {
+          // Manual entry remains available if the provider cannot list models.
+        }
+        if (!controller.signal.aborted) setModelCatalogs(current => ({ ...current, [provider.id]: models }));
+      })();
+    }
+    return () => controller.abort();
+  }, [providers, catalogRevision]);
 
   const selectedTemplateData = useMemo(
     () => templates.find((template) => template.code === selectedTemplate) ?? templates[0] ?? null,
@@ -551,7 +581,9 @@ export function AiSettingsManager() {
 
         {showProviderForm && (
           <ProviderForm
+            key={editingProvider?.id ?? 'new'}
             provider={editingProvider}
+            available={editingProvider ? modelCatalogs[editingProvider.id] : undefined}
             saving={busy === 'provider-save'}
             onCancel={() => { setShowProviderForm(false); setEditingProvider(null); }}
             onSave={saveProvider}
@@ -594,6 +626,14 @@ export function AiSettingsManager() {
               >
                 {busy === `test-${provider.id}` ? copy.testing : copy.testConnection}
               </button>
+              {provider.kind === 'openai' && provider.isActive && provider.credentialConfigured && (
+                <>
+                  <button type="button" className="ms-3 text-xs font-semibold text-accent" onClick={() => setCatalogRevision(n => n + 1)}>
+                    {copy.refreshModels}
+                  </button>
+                  {modelCatalogs[provider.id] === null && <p role="status" className="mt-2 text-xs text-text-2">{copy.modelsUnavailable}</p>}
+                </>
+              )}
             </article>
           ))}
           {providers.length === 0 && (
@@ -613,6 +653,7 @@ export function AiSettingsManager() {
                 ...providers.filter((provider) => provider.isActive).map((provider) => `${provider.id}-${provider.configurationVersion}`),
               ].join(':')}
               task={task}
+              catalogs={modelCatalogs}
               providers={providers.filter((provider) => provider.isActive)}
               route={routes.find((route) => route.taskClass === task.value) ?? null}
               saving={busy === `route-${task.value}`}
@@ -763,13 +804,13 @@ export function AiSettingsManager() {
   );
 }
 
-function ProviderForm({ provider, saving, onCancel, onSave, copy }: { provider: ProviderProfile | null; saving: boolean; onCancel: () => void; onSave: (payload: Record<string, unknown>) => Promise<void>; copy: AiCopy }) {
+function ProviderForm({ provider, available, saving, onCancel, onSave, copy }: { provider: ProviderProfile | null; available?: string[] | null; saving: boolean; onCancel: () => void; onSave: (payload: Record<string, unknown>) => Promise<void>; copy: AiCopy }) {
   const [kind, setKind] = useState<ProviderKind>(provider?.kind ?? 'openai');
   const [code, setCode] = useState(provider?.code ?? 'openai');
   const [displayName, setDisplayName] = useState(provider?.displayName ?? 'OpenAI');
   const [apiKey, setApiKey] = useState('');
   const [baseUrl, setBaseUrl] = useState(provider?.baseUrl ?? 'http://127.0.0.1:11434/v1');
-  const [model, setModel] = useState(provider?.defaultModel ?? 'gpt-4o-mini');
+  const [model, setModel] = useState(provider?.defaultModel ?? 'gpt-6-luna');
   const [networkPolicy, setNetworkPolicy] = useState<NetworkPolicy>(provider?.networkPolicy ?? 'public_only');
   const [supportsTools, setSupportsTools] = useState(provider?.supportsTools ?? true);
   const [inputCost, setInputCost] = useState(provider?.inputCostPerMillionUsd?.toString() ?? '');
@@ -804,7 +845,7 @@ function ProviderForm({ provider, saving, onCancel, onSave, copy }: { provider: 
         <Field label={provider?.credentialConfigured ? copy.apiKeyKeep : copy.apiKey}><input type="password" autoComplete="new-password" value={apiKey} required={!provider?.credentialConfigured} onChange={(event) => setApiKey(event.target.value)} placeholder={provider?.credentialConfigured ? copy.storedWriteOnly : copy.enterCredential} className={CONTROL_INPUT} /></Field>
         {kind === 'openai_compatible' && <Field label={copy.baseUrl}><input type="url" value={baseUrl} onChange={(event) => setBaseUrl(event.target.value)} placeholder="https://models.example.com/v1" className={CONTROL_INPUT} /></Field>}
         <Field label={kind === 'openai' ? copy.defaultModel : copy.customModelId}>
-          <ModelControl kind={kind} value={model} onChange={setModel} copy={copy} />
+          <ModelControl key={kind} kind={kind} available={available} value={model} onChange={setModel} copy={copy} />
         </Field>
         {kind === 'openai_compatible' && <Field label={copy.networkPolicy}><select value={networkPolicy} onChange={(event) => setNetworkPolicy(event.target.value as NetworkPolicy)} className={CONTROL_SELECT}><option value="public_only">{copy.publicHttps}</option><option value="allow_private">{copy.allowPrivate}</option></select></Field>}
         <Field label={copy.inputCost}><input inputMode="decimal" value={inputCost} onChange={(event) => setInputCost(event.target.value)} placeholder={copy.optional} className={CONTROL_INPUT} /></Field>
@@ -817,7 +858,7 @@ function ProviderForm({ provider, saving, onCancel, onSave, copy }: { provider: 
   );
 }
 
-function RouteEditor({ task, providers, route, saving, onSave, copy }: { task: { value: TaskClass; label: string; description: string }; providers: ProviderProfile[]; route: ProviderRoute | null; saving: boolean; onSave: (taskClass: TaskClass, providerProfileId: string, model: string) => Promise<void>; copy: AiCopy }) {
+function RouteEditor({ task, providers, catalogs, route, saving, onSave, copy }: { task: { value: TaskClass; label: string; description: string }; providers: ProviderProfile[]; catalogs: Record<string, string[] | null>; route: ProviderRoute | null; saving: boolean; onSave: (taskClass: TaskClass, providerProfileId: string, model: string) => Promise<void>; copy: AiCopy }) {
   const initialProviderId = route?.providerProfileId ?? providers[0]?.id ?? '';
   const [providerId, setProviderId] = useState(initialProviderId);
   const selectedProvider = providers.find((provider) => provider.id === providerId) ?? providers[0];
@@ -828,18 +869,26 @@ function RouteEditor({ task, providers, route, saving, onSave, copy }: { task: {
       <div><p className="text-sm font-semibold text-text-1">{task.label}</p><p className="mt-1 text-xs text-text-3">{task.description}</p></div>
       <Field label={copy.provider}><select value={providerId} onChange={(event) => { setProviderId(event.target.value); const next = providers.find((provider) => provider.id === event.target.value); if (next) setModel(next.defaultModel); }} className={CONTROL_SELECT}><option value="" disabled>{copy.selectProvider}</option>{providers.map((provider) => <option key={provider.id} value={provider.id}>{provider.displayName}</option>)}</select></Field>
       <Field label={selectedProvider?.kind === 'openai' ? copy.model : copy.customModelId}>
-        <ModelControl kind={selectedProvider?.kind ?? 'openai_compatible'} value={model} onChange={setModel} copy={copy} />
+        <ModelControl key={providerId} kind={selectedProvider?.kind ?? 'openai_compatible'} available={catalogs[providerId]} value={model} onChange={setModel} copy={copy} />
       </Field>
       <button type="button" disabled={!providerId || !model.trim() || saving} onClick={() => void onSave(task.value, providerId, model.trim())} className="rounded-input border border-border-2 px-4 py-2 text-sm font-semibold text-text-2 transition hover:border-accent hover:text-text-1 disabled:opacity-50">{saving ? copy.saving : copy.saveRoute}</button>
     </div>
   );
 }
 
-function ModelControl({ kind, value, onChange, copy }: { kind: ProviderKind; value: string; onChange: (value: string) => void; copy: AiCopy }) {
+function ModelControl({ kind, available, value, onChange, copy }: { kind: ProviderKind; available?: string[] | null; value: string; onChange: (value: string) => void; copy: AiCopy }) {
+  const [manual, setManual] = useState(false);
+  if (kind === 'openai' && manual) {
+    return <input autoFocus required maxLength={160} value={value} onChange={event => onChange(event.target.value)} className={CONTROL_INPUT} />;
+  }
   if (kind === 'openai') {
     return (
-      <select value={value} onChange={(event) => onChange(event.target.value)} className={CONTROL_SELECT}>
-        {modelOptionsWithCurrent(value).map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}
+      <select value={value} onChange={(event) => {
+        if (!event.target.value) setManual(true);
+        onChange(event.target.value);
+      }} className={CONTROL_SELECT}>
+        {modelOptionsWithCurrent(value, available === null ? [] : available).map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}
+        <option value="">{copy.enterModel}</option>
       </select>
     );
   }

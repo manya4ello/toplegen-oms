@@ -12,12 +12,14 @@ import type {
 } from '@/lib/domain';
 import {
   presentTask,
+  isRecordedAiDisabled,
   repeatedExceptionHeads,
   rowExceptionReason,
 } from '@/lib/task-presentation';
 import { TaskCreateModal } from '../my-tasks/task-create-modal';
 import { WORK_COUNTER_COPY } from '@/lib/work-counter-copy';
 import { isBulkCompletable } from './is-bulk-completable';
+import { qualityCopy } from '@/lib/quality-action-copy';
 
 const PAGE_SIZE = 25;
 
@@ -55,6 +57,7 @@ const DEFAULT_FILTERS: Filters = {
 };
 
 const PROCESS_OPTIONS = [
+  'corrective_action',
   'general',
   'sales',
   'procurement',
@@ -587,7 +590,7 @@ export default function MyWorkPage() {
               </option>
               {PROCESS_OPTIONS.map((value) => (
                 <option key={value} value={value}>
-                  {value}
+                  {value === 'corrective_action' ? qualityCopy[locale].title : value}
                 </option>
               ))}
             </select>
@@ -745,17 +748,18 @@ export default function MyWorkPage() {
             </div>
           ) : (
             <div className="overflow-x-auto">
-              {/* One organisation-level condition, stated once, instead of on
-                  every row where it hid the real next action (BUG-194). */}
-              {sharedExceptionHeads.map((notice) => (
-                <p
-                  key={notice}
-                  role="status"
-                  className="mb-3 rounded-input border border-tone-critical-bd bg-tone-critical-bg px-3 py-2 text-[12px] text-tone-critical-fg"
-                >
-                  {notice}
-                </p>
-              ))}
+              {sharedExceptionHeads.map((notice) => {
+                const historical = isRecordedAiDisabled(notice);
+                return (
+                  <p
+                    key={notice}
+                    role={historical ? undefined : 'status'}
+                    className={`mb-3 rounded-input border px-3 py-2 text-[12px] ${historical ? 'border-border-1 bg-surface-2 text-text-1' : 'border-tone-critical-bd bg-tone-critical-bg text-tone-critical-fg'}`}
+                  >
+                    {historical ? copy.inboxAiDisabledAtAttempts : notice}
+                  </p>
+                );
+              })}
               <table className="w-full min-w-[1080px] border-collapse text-start text-[13px]">
                 <thead className="bg-surface-2 text-[11px] font-semibold text-text-2">
                   <tr>
@@ -809,6 +813,7 @@ export default function MyWorkPage() {
                       item.exceptionReason,
                       sharedExceptionHeads,
                     );
+                    const historical = rowReason && isRecordedAiDisabled(rowReason);
                     return (
                       <tr
                         key={item.id}
@@ -849,7 +854,7 @@ export default function MyWorkPage() {
                           {presentation.title}
                         </p>
                         <p className="mt-1 text-[11px] text-text-3">
-                          {item.processKey ?? 'general'} · {item.sourceType}
+                          {item.correctiveAction ? qualityCopy[locale].title : item.processKey ?? 'general'} · {item.sourceType}
                           {item.sourceLabel ? ` — ${item.sourceLabel}` : ''}
                         </p>
                         {item.sourceThreadId ? (
@@ -889,8 +894,8 @@ export default function MyWorkPage() {
                           </span>
                         )}
                         {rowReason && (
-                          <p className="mt-2 text-[11px] text-tone-critical-fg">
-                            {rowReason}
+                          <p className={`mt-2 text-[11px] ${historical ? 'text-text-2' : 'text-tone-critical-fg'}`}>
+                            {historical ? copy.inboxAiDisabledAtAttempt : rowReason}
                           </p>
                         )}
                       </td>

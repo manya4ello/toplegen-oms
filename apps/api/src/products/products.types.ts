@@ -58,13 +58,15 @@ export interface ProductWorkspace {
   };
   supplierLinks: SupplierProductLink[];
   availability: {
-    onHand: number;
-    reserved: number;
-    available: number;
+    onHand: number | null;
+    reserved: number | null;
+    available: number | null;
+    quarantine?: number | null;
+    identities?: Array<{serialNumber:string|null; batchNumber:string|null; onHand:number; reserved:number; available:number; quarantine:number}> | null;
   };
   procurementContext: {
     activeRfqs: number;
-    openPurchaseOrders: number;
+    openPurchaseOrders: number | null;
     pendingSupplierOffers: number;
   };
 }

@@ -52,6 +52,12 @@ export class AiAdminController {
     return this.providers.saveProvider(body as AiProviderUpsertInput, actor);
   }
 
+  @Get('providers/:id/models')
+  @RequirePermissions('settings.read')
+  listModels(@Param('id') id: string) {
+    return this.providers.listOpenAiModels(id);
+  }
+
   @Post('providers/:id/test')
   @RequirePermissions('settings.manage')
   testProvider(@Param('id') id: string, @CurrentUser() actor: AuthUser) {

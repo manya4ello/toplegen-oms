@@ -21,6 +21,7 @@ import { applySort } from '../common/sort';
 import type { CreateManualMovementRequest } from './inventory.types';
 import { LogisticsMovementService } from '../logistics/logistics-movement.service';
 import type { AllocateInventoryRequest } from '../logistics/logistics.types';
+import type { DispositionRequest } from './quarantine-disposition';
 
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -177,6 +178,12 @@ export class InventoryController {
       ...ws,
       movements: applySort(ws.movements, sort, MOVEMENT_SORT_FIELDS),
     };
+  }
+
+  @Post(':id/dispositions')
+  @RequirePermissions('inventory.read', 'inventory.write', 'inventory.dispose_quarantine')
+  disposeQuarantine(@Param('id') id: string, @Body() body: DispositionRequest, @CurrentUser() actor: AuthUser) {
+    return this.inventoryService.disposeQuarantine(id, body, actor);
   }
 
   @Get(':id/workspace')

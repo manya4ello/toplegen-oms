@@ -15,6 +15,7 @@ import {
 } from '../src/inbox/inbox.controller';
 import { InboxDraftService } from '../src/inbox/inbox-draft.service';
 import { InboxEntityLinkService } from '../src/inbox/inbox-entity-link.service';
+import { InboxWorkMatchService } from '../src/inbox/inbox-work-match.service';
 import { InboxOutcomeService } from '../src/inbox/inbox-outcome.service';
 import { InboxService } from '../src/inbox/inbox.service';
 import { InboxSupplierOfferWorkflowService } from '../src/inbox/inbox-supplier-offer-workflow.service';
@@ -84,6 +85,7 @@ describe('Supplier response evidence HTTP contract (e2e)', () => {
         { provide: InboxDraftService, useValue: {} },
         { provide: InboxEntityLinkService, useValue: {} },
         { provide: InboxOutcomeService, useValue: {} },
+        { provide: InboxWorkMatchService, useValue: {} },
         {
           provide: InboxSupplierOfferWorkflowService,
           useValue: workflow,

@@ -11,6 +11,7 @@ import type {
   PurchaseOrderConversionResult,
 } from '@/lib/domain';
 import { Pill } from '@/components/pill';
+import { useLocale } from '@/components/providers';
 import { rowsToTsv } from '@/components/line-item-editor';
 import {
   awardQuantityIssue,
@@ -45,6 +46,35 @@ type AwardMode = 'single' | 'split';
 
 interface Props {
   matrix: ComparisonMatrix;
+}
+
+const qualificationReasons: Record<string, [string, string, string]> = {
+  approved: ['Supplier approved','Поставщик допущен','הספק מאושר'],
+  exception: ['Temporary supplier exception','Временное исключение','חריג ספק זמני'],
+  blocked: ['Supplier blocked','Поставщик заблокирован','הספק חסום'],
+  expired: ['Supplier approval expired','Срок допуска истёк','אישור הספק פג'],
+  not_evaluated: ['Supplier evaluation required','Требуется оценка поставщика','נדרשת הערכת ספק'],
+  product_unverified: ['Catalog product required','Укажите товар каталога','נדרש מוצר קטלוגי'],
+  supplier_unverified: ['Verified supplier required','Укажите поставщика из CRM','יש לזהות את הספק'],
+};
+
+function QualificationStatus({cell}: {cell: ComparisonCell}) {
+  const { locale } = useLocale();
+  if (!cell.qualification) return null;
+  return <span style={{ color: cell.qualification.allowed ? 'var(--text-2)' : 'var(--tone-critical-fg)' }}>
+    {qualificationReasons[cell.qualification.reason]?.[locale === 'ru' ? 1 : locale === 'he' ? 2 : 0] ?? cell.qualification.reason}
+  </span>;
+}
+
+function QualificationLink({companyId, children}: {companyId: string; children?: string}) {
+  const { locale } = useLocale();
+  return <Link className="underline underline-offset-2" href={`/app/companies/${companyId}?tab=procurement#supplier-qualification`}>
+    {children ?? (locale === 'ru' ? 'Открыть допуск поставщика' : locale === 'he' ? 'פתיחת אישור ספק' : 'View supplier qualification')}
+  </Link>;
+}
+
+function hasCurrentPrice(cell: ComparisonCell) {
+  return cell.unitPriceBase !== null && (!cell.validUntil || Date.parse(cell.validUntil) > Date.now());
 }
 
 export function ComparisonMatrix({ matrix }: Props) {
@@ -97,6 +127,8 @@ export function ComparisonMatrix({ matrix }: Props) {
         (cell) =>
           cell.demandItemId === item.id &&
           awardableOfferIds.has(cell.offerId) &&
+          hasCurrentPrice(cell) &&
+          cell.qualification?.allowed !== false &&
           getAwardQuantityRule(cell, remaining).hasValidQuantity,
       );
       if (itemCells.length === 0) {
@@ -104,7 +136,7 @@ export function ComparisonMatrix({ matrix }: Props) {
         continue;
       }
       const cheapest = itemCells.reduce((min, c) =>
-        c.unitPrice < min.unitPrice ? c : min,
+        c.unitPriceBase! < min.unitPriceBase! ? c : min,
       );
       const fastestCells = itemCells.filter((c) => c.leadDays !== null);
       const fastest = fastestCells.length
@@ -125,6 +157,7 @@ export function ComparisonMatrix({ matrix }: Props) {
   function pickSingle(item: ComparisonItem, offerId: string) {
     if (!awardableOfferIds.has(offerId)) return;
     const cell = cellIndex.get(`${item.id}|${offerId}`);
+    if (!cell || !hasCurrentPrice(cell) || cell.qualification?.allowed === false) return;
     const remaining = Math.max(0, item.needQty - item.awardedQty);
     const issue = cell ? awardQuantityIssue(cell, remaining, remaining) : 'Offer line is unavailable.';
     if (issue) {
@@ -146,6 +179,8 @@ export function ComparisonMatrix({ matrix }: Props) {
 
   function setSplit(item: ComparisonItem, offerId: string, qty: number) {
     if (!awardableOfferIds.has(offerId)) return;
+    const cell = cellIndex.get(`${item.id}|${offerId}`);
+    if (qty > 0 && (!cell || !hasCurrentPrice(cell) || cell.qualification?.allowed === false)) return;
     setSelection((prev) => {
       const next = new Map(prev);
       const innerOriginal = next.get(item.id) ?? new Map<string, number>();
@@ -190,7 +225,7 @@ export function ComparisonMatrix({ matrix }: Props) {
       for (const [offerId, qty] of inner.entries()) {
         if (qty <= 0) continue;
         const cell = cellIndex.get(`${itemId}|${offerId}`);
-        if (!cell) continue;
+        if (!cell || !hasCurrentPrice(cell) || !awardableOfferIds.has(offerId) || cell.qualification?.allowed === false) continue;
         const item = itemIndex.get(itemId);
         if (!item) continue;
         const remaining = Math.max(0, item.needQty - item.awardedQty);
@@ -200,7 +235,7 @@ export function ComparisonMatrix({ matrix }: Props) {
       if (splits.length > 0) out.push({ demandItemId: itemId, splits });
     }
     return out;
-  }, [selection, cellIndex, itemIndex]);
+  }, [selection, cellIndex, itemIndex, awardableOfferIds]);
 
   const allRowsAwarded = useMemo(() => {
     if (decisions.length !== items.filter((i) => i.awardedQty < i.needQty - EPSILON).length) return false;
@@ -378,7 +413,7 @@ export function ComparisonMatrix({ matrix }: Props) {
     if (!cheapest) return sum;
     const cell = cellIndex.get(`${item.id}|${cheapest}`);
     if (!cell) return sum;
-    return sum + cell.unitPrice * item.needQty;
+    return sum + (cell.unitPriceBase ?? 0) * item.needQty;
   }, 0);
 
   /* ── Render ───────────────────────────────────────────────────────── */
@@ -603,7 +638,7 @@ function MobileItemCard({
     if (!aCell && !bCell) return 0;
     if (!aCell) return 1;
     if (!bCell) return -1;
-    return aCell.unitPrice - bCell.unitPrice;
+    return (aCell.unitPriceBase ?? Infinity) - (bCell.unitPriceBase ?? Infinity);
   });
 
   return (
@@ -688,6 +723,9 @@ function MobileItemCard({
                 onPickSingle={() => onPickSingle(supplier.offerId)}
                 onSetSplit={(qty) => onSetSplit(supplier.offerId, qty)}
               />
+              {cell?.qualification && supplier.supplierCompanyId && <div className="px-3 pb-2 text-sm">
+                <QualificationLink companyId={supplier.supplierCompanyId}/>
+              </div>}
             </li>
           );
         })}
@@ -740,7 +778,7 @@ function MobileOfferRow({
   const blockedByQuantity =
     demandSatisfied ||
     (mode === 'single' ? singleModeIssue !== null : !quantityRule.hasValidQuantity);
-  const blocked = expired || !isReviewed || blockedByQuantity;
+  const blocked = cell.unitPriceBase === null || expired || !isReviewed || blockedByQuantity || cell.qualification?.allowed === false;
   const isAllocated = allocatedQty > 0;
   const rowBg = isSingleSelected || isAllocated
     ? 'var(--accent-tint)'
@@ -750,6 +788,7 @@ function MobileOfferRow({
 
   const innerInfo = (
     <>
+      <QualificationStatus cell={cell}/>
       <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 8 }}>
         <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-1)' }}>
           {supplier.name}
@@ -789,6 +828,7 @@ function MobileOfferRow({
           <span>Valid {new Date(cell.validUntil).toLocaleDateString('en-GB')}</span>
         )}
         {expired && <span style={{ color: 'var(--tone-critical-fg)' }}>EXPIRED</span>}
+        {cell.unitPriceBase === null && <span>Base price unavailable</span>}
         {!isReviewed && (
           <span style={{ color: 'var(--tone-attention-fg)' }}>REVIEW REQUIRED</span>
         )}
@@ -824,7 +864,7 @@ function MobileOfferRow({
             step={quantityRule.step}
             value={allocatedQty || ''}
             placeholder="qty"
-            disabled={demandSatisfied || expired || !isReviewed || !quantityRule.hasValidQuantity}
+            disabled={demandSatisfied || cell.unitPriceBase === null || expired || !isReviewed || !quantityRule.hasValidQuantity}
             aria-invalid={selectedQuantityIssue !== null}
             title={selectedQuantityIssue ?? undefined}
             onChange={(e) => {
@@ -1188,7 +1228,7 @@ function SupplierHead({ supplier }: { supplier: ComparisonSupplier }) {
       }}
     >
       <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--text-1)' }}>
-        {supplier.name}
+        {supplier.supplierCompanyId ? <QualificationLink companyId={supplier.supplierCompanyId}>{supplier.name}</QualificationLink> : supplier.name}
       </div>
       <div
         style={{
@@ -1206,7 +1246,7 @@ function SupplierHead({ supplier }: { supplier: ComparisonSupplier }) {
         {supplier.inquiryId.slice(0, 8)} · {respondedAt.toLocaleDateString('en-GB')}
       </div>
       <div className="tnum" style={{ fontSize: 12, fontWeight: 600, marginTop: 4, color: 'var(--text-1)' }}>
-        Total {supplier.totalOffer} {supplier.currency}
+        Total {supplier.totalOffer === null ? '—' : `${supplier.totalOffer} ${supplier.currency}`}
       </div>
     </div>
   );
@@ -1260,7 +1300,7 @@ function OfferCell({
   const blockedByQuantity =
     demandSatisfied ||
     (mode === 'single' ? singleModeIssue !== null : !quantityRule.hasValidQuantity);
-  const blocked = expired || !isReviewed || blockedByQuantity;
+  const blocked = cell.unitPriceBase === null || expired || !isReviewed || blockedByQuantity || cell.qualification?.allowed === false;
   const isAllocated = allocatedQty > 0;
   const cellBg = isSingleSelected || isAllocated
     ? 'var(--accent-tint)'
@@ -1270,6 +1310,7 @@ function OfferCell({
 
   const innerContent = (
     <>
+      <QualificationStatus cell={cell}/>
       <div
         className="tnum"
         style={{
@@ -1305,6 +1346,7 @@ function OfferCell({
         {expired && (
           <span style={{ color: 'var(--tone-critical-fg)' }}>EXPIRED</span>
         )}
+        {cell.unitPriceBase === null && <span>Base price unavailable</span>}
         {!isReviewed && (
           <span style={{ color: 'var(--tone-attention-fg)' }}>REVIEW REQUIRED</span>
         )}
@@ -1348,7 +1390,7 @@ function OfferCell({
             step={quantityRule.step}
             value={allocatedQty || ''}
             placeholder="qty"
-            disabled={demandSatisfied || expired || !isReviewed || !quantityRule.hasValidQuantity}
+            disabled={demandSatisfied || cell.unitPriceBase === null || expired || !isReviewed || !quantityRule.hasValidQuantity}
             aria-invalid={selectedQuantityIssue !== null}
             title={selectedQuantityIssue ?? undefined}
             onChange={(e) => {
@@ -1433,8 +1475,8 @@ function SelectionSummary({
     void itemId;
     for (const [offerId, qty] of inner.entries()) {
       const cell = cellIndex.get(`${itemId}|${offerId}`);
-      if (!cell) continue;
-      const unit = cell.unitPriceBase ?? cell.unitPrice;
+      if (!cell || cell.unitPriceBase === null) continue;
+      const unit = cell.unitPriceBase;
       const subtotal = unit * qty;
       totalSelected += subtotal;
       const entry = perSupplier.get(offerId) ?? { lines: 0, total: 0 };

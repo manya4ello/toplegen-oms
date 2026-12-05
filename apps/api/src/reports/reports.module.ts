@@ -16,6 +16,14 @@ import { ReportsController } from './reports.controller';
 import { ManagementPictureService } from './management-picture.service';
 import { ReportsService } from './reports.service';
 import { ReportsExportService } from './reports-export.service';
+import { TradeAnalyticsService } from './trade-analytics.service';
+import { TradeAnalyticsController } from './trade-analytics.controller';
+
+import { CashAnalyticsService } from './cash-analytics.service';
+
+import { StockAnalyticsService } from './stock-analytics.service';
+
+import { FunnelAnalyticsService } from './funnel-analytics.service';
 
 @Module({
   imports: [
@@ -33,8 +41,16 @@ import { ReportsExportService } from './reports-export.service';
     VatModule,
     WorkItemsModule,
   ],
-  controllers: [ReportsController],
-  providers: [ReportsService, ReportsExportService, ManagementPictureService],
+  controllers: [ReportsController, TradeAnalyticsController],
+  providers: [
+    FunnelAnalyticsService,
+    StockAnalyticsService,
+    CashAnalyticsService,
+    ReportsService,
+    ReportsExportService,
+    ManagementPictureService,
+    TradeAnalyticsService,
+  ],
   exports: [ReportsService],
 })
 export class ReportsModule {}

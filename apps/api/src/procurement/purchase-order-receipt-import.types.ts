@@ -4,6 +4,9 @@ export interface PurchaseOrderReceiptColumnMapping {
   quantity: string;
   serialNumber: string | null;
   batchNumber: string | null;
+  condition?: string | null;
+  /** Installation policy captured by the server when it parses the workbook. */
+  inspectionRequired?: true;
   headerRow: number;
   dataStartRow: number;
 }
@@ -21,6 +24,7 @@ export interface PurchaseOrderReceiptPreviewRow {
   quantity: string | null;
   serialNumber: string | null;
   batchNumber: string | null;
+  condition?: 'OK' | 'Damaged' | 'PendingInspection' | null;
   status: PurchaseOrderReceiptRowStatus;
   purchaseOrderLineId: string | null;
   productId: string | null;
@@ -135,6 +139,7 @@ export interface PurchaseOrderReceiptReversalResult {
     productId: string;
     serialNumber: string | null;
     batchNumber: string | null;
+    quarantineQuantity?: string;
     onHandQuantity: string;
     reservedQuantity: string;
     availableQuantity: string;

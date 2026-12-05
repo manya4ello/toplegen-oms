@@ -1,12 +1,12 @@
+const amountFormat = new Intl.NumberFormat('en-US', {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+
 export function formatPortalAmount(value: string): string {
-  if (!/\d/.test(value)) return value;
-
   const numericText = value.replace(/[^0-9.+-]/g, '');
-  const amount = Number(numericText);
-  if (!Number.isFinite(amount)) return value;
-
-  return amount.toLocaleString('en-US', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
+  if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(numericText)) return value;
+  // ECMA-402 formats decimal strings exactly. TypeScript's Intl overload omits strings.
+  const format = amountFormat.format as (value: string | number | bigint) => string;
+  return format(numericText);
 }

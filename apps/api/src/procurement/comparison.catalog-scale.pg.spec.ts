@@ -118,7 +118,7 @@ describePostgres('catalog-scale comparison PostgreSQL contract', () => {
     expect(matrix.items).toHaveLength(ITEM_COUNT);
     expect(matrix.suppliers).toHaveLength(SUPPLIER_COUNT);
     expect(matrix.cells).toHaveLength(CELL_COUNT);
-    expect(currencies.getCrossRate).toHaveBeenCalledTimes(2);
+    expect(currencies.getCrossRate).not.toHaveBeenCalled();
     expect(elapsedMs).toBeLessThan(MAX_COMPARISON_MS);
     console.info(
       JSON.stringify({

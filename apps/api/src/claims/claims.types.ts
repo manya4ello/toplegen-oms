@@ -76,8 +76,46 @@ export interface ClaimListItem {
 export interface ClaimWorkspace {
   claim: ClaimDetail;
   items: ClaimItemRecord[];
-  timeline: Array<{ at: string; label: string; actor: string }>;
+  timeline: ClaimTimelineEntry[];
 }
+
+export type ClaimReturnReceiptLine = {
+  claimItemId: string;
+  quantity: number;
+  serialNumber?: string;
+  batchNumber?: string;
+  sourceShipmentLineId?: string;
+};
+
+export type ReceiveClaimRequest = {
+  expectedUpdatedAt: string;
+  lines: ClaimReturnReceiptLine[];
+};
+
+export type ClaimInventoryReturnLine = {
+  claimItemId: string;
+  quantity: number;
+  serialNumber: string | null;
+  batchNumber: string | null;
+  sourceShipmentLineId: string | null;
+  movementId: string | null;
+  movementNo: string | null;
+  outcome: 'posted' | 'not_posted';
+  reason?: 'no_product' | 'not_accepted';
+};
+
+export type ClaimInventoryReturn = {
+  requested: boolean;
+  posted: boolean;
+  lines: ClaimInventoryReturnLine[];
+};
+
+export type ClaimTimelineEntry = {
+  at: string;
+  label: string;
+  actor: string;
+  inventoryReturn?: ClaimInventoryReturn;
+};
 
 export interface ClaimsWorkspace {
   summary: {

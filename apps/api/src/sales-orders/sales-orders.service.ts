@@ -16,7 +16,7 @@ import {
 } from '@nestjs/common';
 import { Prisma, type SalesOrder } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service';
-import { parseMoney } from '../common/money';
+import { parseFinancialAmount } from '../common/money-input';
 import { TenantContextService } from '../common/tenant-context.service';
 import type { AuthUser } from '../auth/auth.types';
 import {
@@ -834,7 +834,7 @@ export class SalesOrdersService implements OnModuleInit {
   private commitmentBasis(order: SalesOrderRecord, lines = order.lines) {
     return { currencyCode: order.order.currencyCode, paymentTerms: order.order.paymentTerms,
       incoterm: order.order.incoterm,
-      totalAmount: `${order.order.currencyCode} ${lines.reduce((sum, line) => sum + parseMoney(line.lineTotal), 0).toFixed(2)}`,
+      totalAmount: `${order.order.currencyCode} ${lines.reduce((sum, line) => sum + parseFinancialAmount(line.lineTotal), 0).toFixed(2)}`,
       lines: lines.map(line => ({ id: line.id, productId: line.productId ?? null,
         requestedText: line.requestedText, productName: line.productName, quantity: line.quantity,
         uom: line.uom, unitPrice: line.unitPrice, lineTotal: line.lineTotal })) };
@@ -944,7 +944,7 @@ export class SalesOrdersService implements OnModuleInit {
       id: firstLine.originalItemId, at: '2000-01-01T00:00:00.000Z', lineIds: command.lines.map(line => line.originalItemId),
     }).orderRecord;
     await this.validateDirectOrderProducts(tx, candidate, [...new Set(command.lines.map(line => line.productId))], tenantId);
-    const combinedTotal = new Prisma.Decimal(existing ? parseMoney(existing.order.totalAmount) : 0).plus(parseMoney(candidate.order.totalAmount));
+    const combinedTotal = new Prisma.Decimal(existing ? parseFinancialAmount(existing.order.totalAmount) : 0).plus(parseFinancialAmount(candidate.order.totalAmount));
     if (!combinedTotal.isFinite() || combinedTotal.times(100).greaterThan(Number.MAX_SAFE_INTEGER))
       throw new BadRequestException('Native sales order money overflow');
     if (command.kind === 'sales_order.create') {
@@ -962,7 +962,7 @@ export class SalesOrdersService implements OnModuleInit {
     return { target, input, effects: { status: 'draft', currencyCode: input.currencyCode,
       before: existing ? this.commitmentBasis(existing) : null,
       added: this.commitmentBasis(candidate),
-      totalAmount: `${input.currencyCode} ${((existing ? parseMoney(existing.order.totalAmount) : 0) + parseMoney(candidate.order.totalAmount)).toFixed(2)}`,
+      totalAmount: `${input.currencyCode} ${((existing ? parseFinancialAmount(existing.order.totalAmount) : 0) + parseFinancialAmount(candidate.order.totalAmount)).toFixed(2)}`,
       initialAuthorizationScopes: initialScopes, approvalDecision: command.approvalContext,
       approvalActor: { id: actor.id, name: actor.displayName || actor.login },
       demandCreated: false, receivableCreated: false, stockMoved: false } };
@@ -1657,7 +1657,7 @@ export class SalesOrdersService implements OnModuleInit {
           'Draft sales order already has a receivable projection',
         );
       }
-      const amount = parseMoney(nextOrder.order.totalAmount);
+      const amount = parseFinancialAmount(nextOrder.order.totalAmount);
       const balanceEntryId = randomUUID();
       await tx.finBalanceEntry.create({
         data: {
@@ -1757,7 +1757,7 @@ export class SalesOrdersService implements OnModuleInit {
         'Sales order must contain lines before confirmation',
       );
     }
-    if (parseMoney(order.order.totalAmount) <= 0) {
+    if (parseFinancialAmount(order.order.totalAmount) <= 0) {
       throw new BadRequestException(
         'Sales order total must be positive before confirmation',
       );
@@ -1980,6 +1980,7 @@ export class SalesOrdersService implements OnModuleInit {
       trackingRef: string;
     },
     actor: AuthUser,
+    transaction?: { tx: Prisma.TransactionClient; afterCommit: Array<() => void> },
   ): Promise<SalesOrderWorkspace> {
     const order = await this.getSalesOrderRecord(orderId);
     assertOperationalSalesOrder(order.order);
@@ -1996,21 +1997,16 @@ export class SalesOrdersService implements OnModuleInit {
       );
     }
 
-    const targetLine =
-      order.lines.find((line) => line.id === salesOrderLineId) ??
-      order.lines.find(
-        (line) => line.productName && line.openQty > line.deliveredQty,
-      ) ??
-      order.lines[0];
+    const targetLine = salesOrderLineId === null
+      ? order.lines.find(line => line.productName && line.openQty > line.deliveredQty) ?? order.lines[0]
+      : order.lines.find(line => line.id === salesOrderLineId);
 
     if (!targetLine) {
       throw new NotFoundException('Sales order line not found');
     }
 
-    targetLine.deliveredQty = Math.min(
-      targetLine.quantity,
-      targetLine.deliveredQty + quantity,
-    );
+    if (targetLine.deliveredQty + quantity > targetLine.quantity) throw new ConflictException('Customer delivery exceeds ordered line quantity');
+    targetLine.deliveredQty += quantity;
     order.fulfillment = this.buildFulfillment(order.lines);
     order.order.status =
       order.fulfillment.deliveredQty >= order.fulfillment.openQty
@@ -2039,6 +2035,15 @@ export class SalesOrdersService implements OnModuleInit {
       actor: actor.displayName,
     });
 
+    if (transaction) {
+      const { persisted, prev } = await this.writeSalesOrderWith(transaction.tx, order);
+      if (!persisted) throw new NotFoundException('Sales order not found');
+      if (prev && prev.status !== order.order.status) transaction.afterCommit.push(() => {
+        void this.portalNotification.notifyOrderStatusChange({ tenantId: prev.tenantId, companyId: prev.companyId,
+          orderNo: prev.orderNo, oldStatus: prev.status, newStatus: order.order.status });
+      });
+      return order;
+    }
     await this.persistSalesOrder(order);
 
     return this.getSalesOrderWorkspace(orderId);
@@ -2491,12 +2496,12 @@ export class SalesOrdersService implements OnModuleInit {
         order.order.approvalContext !== undefined &&
         order.order.approvalContext !== null
           ? (order.order.approvalContext as unknown as Prisma.InputJsonValue)
-          : Prisma.JsonNull,
+          : Prisma.DbNull,
       commitmentSnapshotJson:
         order.order.commitmentSnapshot !== undefined &&
         order.order.commitmentSnapshot !== null
           ? (order.order.commitmentSnapshot as unknown as Prisma.InputJsonValue)
-          : Prisma.JsonNull,
+          : Prisma.DbNull,
       sourceQuotationRevisionId:
         order.order.sourceQuotationRevisionId ?? null,
       sourceQuotationRevisionNo:
@@ -2703,7 +2708,7 @@ export class SalesOrdersService implements OnModuleInit {
     orderId: string,
     requestingUser: string,
     newLinesJson: SalesOrderLine[],
-  ): Promise<never> {
+  ): Promise<void> {
     const order = await this.getSalesOrderRecord(orderId);
     assertOperationalSalesOrder(order.order);
 
@@ -2723,7 +2728,7 @@ export class SalesOrdersService implements OnModuleInit {
     order.order.priceUnlockRequestedBy = requestingUser;
     await this.persistSalesOrder(order);
 
-    void this.alertsService.createAlert({
+    await this.alertsService.createAlert({
       severity: 'critical',
       category: 'price_change_request',
       title: `Price change requested on confirmed order ${order.order.orderNo}`,
@@ -2733,9 +2738,6 @@ export class SalesOrdersService implements OnModuleInit {
       entityLabel: order.order.orderNo,
     });
 
-    throw new ForbiddenException(
-      'Price change on confirmed order requires approval. Request submitted.',
-    );
   }
 
   private detectPriceChange(lockedLines: unknown, newLines: unknown): boolean {

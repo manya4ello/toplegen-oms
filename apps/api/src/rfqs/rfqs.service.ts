@@ -1188,7 +1188,7 @@ export class RfqsService implements OnModuleInit {
     actor: AuthUser,
   ): Promise<RfqWorkspace> {
     if (!VALID_RFQ_STATUSES.includes(body.status)) {
-      throw noIdempotencyEffect(new NotFoundException(
+      throw noIdempotencyEffect(new BadRequestException(
         `Invalid status. Allowed: ${VALID_RFQ_STATUSES.join(', ')}`,
       ));
     }

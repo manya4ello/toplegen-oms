@@ -4,6 +4,7 @@ export interface AiModelOption {
 }
 
 export const OPENAI_MODEL_OPTIONS: readonly AiModelOption[] = [
+  { id: 'gpt-6-luna', label: 'GPT-6 Luna' },
   { id: 'gpt-5-nano', label: 'GPT-5 nano' },
   { id: 'gpt-5-mini', label: 'GPT-5 mini' },
   { id: 'gpt-4o-mini', label: 'GPT-4o mini' },
@@ -32,12 +33,14 @@ export interface AiModelAssignment {
   available: boolean;
 }
 
-export function modelOptionsWithCurrent(currentModel: string): readonly AiModelOption[] {
+export function modelOptionsWithCurrent(currentModel: string, available?: readonly string[]): readonly AiModelOption[] {
+  const options = available?.map(id => OPENAI_MODEL_OPTIONS.find(option => option.id === id) ?? { id, label: id })
+    ?? OPENAI_MODEL_OPTIONS;
   const current = currentModel.trim();
-  if (!current || OPENAI_MODEL_OPTIONS.some((option) => option.id === current)) {
-    return OPENAI_MODEL_OPTIONS;
+  if (!current || options.some((option) => option.id === current)) {
+    return options;
   }
-  return [{ id: current, label: current }, ...OPENAI_MODEL_OPTIONS];
+  return [{ id: current, label: current }, ...options];
 }
 
 export function resolveAiModelAssignment(

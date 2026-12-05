@@ -13,6 +13,7 @@ import { Composer } from './_components/composer';
 import { SideRail } from './_components/side-rail';
 import { InboxShortcuts } from './_components/inbox-shortcuts';
 import { ThreadOutcomePanel } from './_components/thread-outcome-panel';
+import { WorkMatchPanel } from './_components/work-match';
 import { InboxMetrics } from './_components/inbox-metrics';
 import { canReviewSupplierOffers } from './[threadId]/supplier-offer-review-access';
 
@@ -208,7 +209,7 @@ export default async function InboxPage({
     ? buildHref({ q, status, source, thread: nextThread.id, page: currentPage })
     : listHref;
   const outcomePanel = (instance: 'narrow' | 'wide') =>
-    workspace && workspace.thread.status !== 'archived' ? (
+    workspace ? <>{workspace.workMatch && <WorkMatchPanel match={workspace.workMatch} threadId={workspace.thread.id} locale={locale} canWrite={inboxWriteAllowed} />}{workspace.thread.status !== 'archived' && (
       <ThreadOutcomePanel
         threadId={workspace.thread.id}
         version={workspace.thread.version}
@@ -221,7 +222,7 @@ export default async function InboxPage({
         copy={p.outcome}
         instance={instance}
       />
-    ) : null;
+    )}</> : null;
 
   return (
     <main

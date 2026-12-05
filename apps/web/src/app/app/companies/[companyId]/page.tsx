@@ -1,4 +1,5 @@
 import Link from 'next/link';
+import {CompanyTrade} from '../../reports/analytics/company-trade';
 import { notFound, redirect } from 'next/navigation';
 import { ApiError, apiFetch } from '@/lib/api';
 import { EntityAttachments } from '@/components/entity-attachments';
@@ -45,6 +46,7 @@ import {
 import { ContractsTab } from './contracts-tab';
 import { CompanyICountSyncStatus, ICountDocumentSourceStatus } from './icount-document-status';
 import { CompanyICountStatement } from './icount-client-statement';
+import { SupplierQualification, type QualificationWorkspace } from './supplier-qualification';
 
 export async function generateMetadata() {
   return { title: `Company | Toplegen` };
@@ -203,6 +205,9 @@ export default async function CompanyDetailPage({
     }),
   ]);
   const permissions = new Set(me.user.permissions);
+  const qualification = activeTab === 'procurement' && workspace.company.roles.includes('supplier') && permissions.has('purchase_order.read')
+    ? await apiFetch<QualificationWorkspace>(`/procurement/supplier-qualifications/${companyId}`, { headers: authHeader }).catch(() => 'unavailable' as const)
+    : null;
   const companyHeaderKpis: CompanyHeaderKpis = {
     activeRfqs: permissions.has('rfq.read') ? workspace.salesContext.activeRfqs : null,
     openQuotations: permissions.has('quotation.read') ? workspace.salesContext.openQuotations : null,
@@ -371,6 +376,12 @@ export default async function CompanyDetailPage({
           />
         )}
 
+        {activeTab === 'orders' && permissions.has('sales_order.read') && <CompanyTrade companyId={companyId} token={token} locale={locale} side="sales"/>}
+        {qualification === 'unavailable' && <p role="status">{locale === 'ru' ? 'Не удалось загрузить допуск поставщика.'
+          : locale === 'he' ? 'לא ניתן לטעון את אישור הספק.' : 'Supplier qualification could not be loaded.'}</p>}
+        {qualification && qualification !== 'unavailable' && <SupplierQualification companyId={companyId} data={qualification} locale={locale}
+          canAssess={permissions.has('compliance.manage')} canSetScope={permissions.has('settings.manage')} />}
+        {activeTab === 'procurement' && permissions.has('purchase_order.read') && permissions.has('pricing.cost.read') && <CompanyTrade companyId={companyId} token={token} locale={locale} side="purchases"/>}
         {activeTab === 'rfqs' && (
           rfqAccess.kind === 'denied'
             ? <AccessDeniedPane title={p.tabRfqs} locale={locale} />

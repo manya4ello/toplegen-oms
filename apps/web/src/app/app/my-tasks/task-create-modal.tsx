@@ -6,10 +6,14 @@ import { useLocale } from "@/components/providers";
 import { UserAutocomplete } from "@/components/user-autocomplete";
 import type { ManagedUserSummary } from "@/lib/domain";
 import { proxyPost } from "@/lib/proxy-api";
+import { qualityCopy } from "@/lib/quality-action-copy";
+import { QualityIntake, readQualityStart } from "@/components/quality-intake";
+import type { QualitySourceKind } from "@/lib/quality-action-types";
 
 type User = Pick<ManagedUserSummary, "id" | "displayName" | "login" | "roles">;
 
 interface TaskCreateModalProps {
+  qualityOrigin?: { kind: QualitySourceKind; reference: string };
   onClose: () => void;
   onCreated: () => void;
   prefill?: {
@@ -37,8 +41,9 @@ export function TaskCreateModal({
   onClose,
   onCreated,
   prefill,
+  qualityOrigin,
 }: TaskCreateModalProps) {
-  const { t } = useLocale();
+  const { t, locale } = useLocale();
   const copy = t.pages.myWork;
   const [users, setUsers] = useState<User[]>([]);
   const [title, setTitle] = useState("");
@@ -49,7 +54,7 @@ export function TaskCreateModal({
     "human",
   );
   const [executorName, setExecutorName] = useState("");
-  const [processKey, setProcessKey] = useState("general");
+  const [processKey, setProcessKey] = useState(qualityOrigin ? "corrective_action" : "general");
   const [sourceType, setSourceType] = useState<
     "manual" | "phone" | "email" | "messenger" | "mcp" | "portal" | "file"
   >("manual");
@@ -106,7 +111,7 @@ export function TaskCreateModal({
     prefill?.companyName;
   const roleOptions = useMemo(() => selectedUser?.roles ?? [], [selectedUser]);
 
-  async function handleSubmit(event: React.FormEvent) {
+  async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!title.trim()) return setError(copy.requiredTitle);
     if (!assigneeId) return setError(copy.requiredAssignee);
@@ -128,7 +133,8 @@ export function TaskCreateModal({
             ? selectedUser?.displayName
             : executorName.trim() || null,
         processKey,
-        sourceType,
+        sourceType: processKey === "corrective_action" ? "manual" : sourceType,
+        ...(processKey === "corrective_action" && { correctiveAction: readQualityStart(new FormData(event.currentTarget)) }),
         sourceLabel: sourceLabel.trim() || null,
         dueDate: dueDate || null,
         priority,
@@ -144,6 +150,7 @@ export function TaskCreateModal({
   }
 
   const processOptions = [
+    ["corrective_action", qualityCopy[locale].title],
     ["general", copy.processGeneral],
     ["sales", copy.processSales],
     ["procurement", copy.processProcurement],
@@ -302,6 +309,7 @@ export function TaskCreateModal({
             </span>
             <select
               value={processKey}
+              disabled={Boolean(qualityOrigin)}
               onChange={(event) => setProcessKey(event.target.value)}
               className={FIELD}
             >
@@ -344,7 +352,8 @@ export function TaskCreateModal({
               {copy.sourceTypeLabel}
             </span>
             <select
-              value={sourceType}
+              disabled={processKey === "corrective_action"}
+              value={processKey === "corrective_action" ? "manual" : sourceType}
               onChange={(event) =>
                 setSourceType(event.target.value as typeof sourceType)
               }
@@ -378,6 +387,7 @@ export function TaskCreateModal({
               className={`${FIELD} h-auto py-2`}
             />
           </label>
+          {processKey === "corrective_action" && <QualityIntake origin={qualityOrigin} claim={prefill?.claimNo || prefill?.claimId} />}
 
           {error && (
             <p

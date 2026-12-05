@@ -248,6 +248,7 @@ export function localizedServerMessage(
 }
 
 export function neutralizeSpreadsheetFormula(value: string): string {
+  if (/^-\d+(?:[.,]\d+)?$/.test(value)) return value;
   return /^\s*[=+\-@]/.test(value) ? `'${value}` : value;
 }
 

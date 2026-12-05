@@ -13,6 +13,7 @@ import {
 } from './inbox.controller';
 import { InboxExtractionController } from './inbox-extraction.controller';
 import { InboxService } from './inbox.service';
+import { InboxWorkMatchService } from './inbox-work-match.service';
 import { InboxClassifierService } from './inbox-classifier.service';
 import { InboxDraftService } from './inbox-draft.service';
 import { EmailDraftService } from '../communication/email-draft.service';
@@ -78,6 +79,7 @@ import { InboxCandidateRerankProvider } from './extraction/inbox-candidate-reran
     },
     InboxService,
     InboxClassifierService,
+    InboxWorkMatchService,
     InboxDraftService,
     InboxEntityLinkService,
     InboxSupplierParserService,

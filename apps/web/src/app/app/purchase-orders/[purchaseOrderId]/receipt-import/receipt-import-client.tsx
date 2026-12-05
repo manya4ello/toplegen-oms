@@ -5,11 +5,13 @@ import Link from 'next/link';
 import type { Locale } from '@/lib/i18n';
 
 type Mapping = {
+  inspectionRequired?: true;
   supplierCode: string | null;
   internalSku: string | null;
   quantity: string;
   serialNumber: string | null;
   batchNumber: string | null;
+  condition?: string | null;
   headerRow: number;
   dataStartRow: number;
 };
@@ -21,6 +23,7 @@ type PreviewRow = {
   quantity: string | null;
   serialNumber: string | null;
   batchNumber: string | null;
+  condition?: 'OK' | 'Damaged' | 'PendingInspection' | null;
   status: 'matched' | 'unmatched' | 'duplicate' | 'invalid';
   productName: string | null;
   uom: string | null;
@@ -61,10 +64,12 @@ type Result = {
 
 const COPY = {
   ru: {
+    pendingCondition: 'Состояние не указано · карантин до осмотра',
+    declaredOk: 'Указано годным · карантин до осмотра',
     eyebrow: 'ЗАКУПКИ · ПРИЁМКА', title: 'Импорт приёмки из Excel',
     intro: 'Сначала проверьте сопоставление строк. Склад изменится только после отдельного подтверждения.',
     source: '1. Файл и колонки', file: 'Файл Excel (.xlsx, до 5 МБ)', supplier: 'Код поставщика', sku: 'Внутренний SKU',
-    qty: 'Количество', serial: 'Серийный номер', batch: 'Партия', header: 'Строка заголовка', start: 'Первая строка данных',
+    qty: 'Количество', serial: 'Серийный номер', batch: 'Партия', condition: 'Состояние (OK / Damaged)', damaged: 'Повреждено · карантин', header: 'Строка заголовка', start: 'Первая строка данных',
     optional: 'авто', preview: 'Проверить файл', previewing: 'Проверяем…', mapped: 'Распознанные колонки',
     review: '2. Результат проверки', matched: 'Готово', unmatched: 'Не найдено', duplicate: 'Дубликаты', invalid: 'Ошибки', excluded: 'Исключено',
     row: 'Строка', code: 'Код / SKU', product: 'Товар', status: 'Статус', reason: 'Причина',
@@ -76,10 +81,12 @@ const COPY = {
     result: 'Строк: {rows}; количество: {qty}.', retry: 'Выбрать другой файл', error: 'Не удалось выполнить операцию.',
   },
   en: {
+    pendingCondition: 'Condition unspecified · quarantine until inspection',
+    declaredOk: 'Declared OK · quarantine until inspection',
     eyebrow: 'PROCUREMENT · RECEIPT', title: 'Import receipt from Excel',
     intro: 'Review every mapping first. Inventory changes only after a separate confirmation.',
     source: '1. File and columns', file: 'Excel file (.xlsx, up to 5 MB)', supplier: 'Supplier code', sku: 'Internal SKU',
-    qty: 'Quantity', serial: 'Serial number', batch: 'Batch', header: 'Header row', start: 'First data row',
+    qty: 'Quantity', serial: 'Serial number', batch: 'Batch', condition: 'Condition (OK / Damaged)', damaged: 'Damaged · quarantine', header: 'Header row', start: 'First data row',
     optional: 'auto', preview: 'Check file', previewing: 'Checking…', mapped: 'Detected columns',
     review: '2. Validation result', matched: 'Ready', unmatched: 'Unmatched', duplicate: 'Duplicates', invalid: 'Invalid', excluded: 'Excluded',
     row: 'Row', code: 'Code / SKU', product: 'Product', status: 'Status', reason: 'Reason',
@@ -91,10 +98,12 @@ const COPY = {
     result: 'Rows: {rows}; quantity: {qty}.', retry: 'Choose another file', error: 'The operation could not be completed.',
   },
   he: {
+    pendingCondition: 'המצב לא צוין · בהסגר עד לבדיקה',
+    declaredOk: 'דווח כתקין · בהסגר עד לבדיקה',
     eyebrow: 'רכש · קליטה', title: 'ייבוא קליטה מ-Excel',
     intro: 'תחילה יש לבדוק את התאמת כל השורות. המלאי משתנה רק לאחר אישור נפרד.',
     source: '1. קובץ ועמודות', file: 'קובץ Excel (.xlsx, עד 5MB)', supplier: 'קוד ספק', sku: 'SKU פנימי',
-    qty: 'כמות', serial: 'מספר סידורי', batch: 'אצווה', header: 'שורת כותרת', start: 'שורת נתונים ראשונה',
+    qty: 'כמות', serial: 'מספר סידורי', batch: 'אצווה', condition: 'מצב (OK / Damaged)', damaged: 'פגום · הסגר', header: 'שורת כותרת', start: 'שורת נתונים ראשונה',
     optional: 'אוטומטי', preview: 'בדיקת קובץ', previewing: 'בודק…', mapped: 'עמודות שזוהו',
     review: '2. תוצאת הבדיקה', matched: 'מוכן', unmatched: 'לא נמצא', duplicate: 'כפילויות', invalid: 'שגיאות', excluded: 'לא ייכלל',
     row: 'שורה', code: 'קוד / SKU', product: 'מוצר', status: 'סטטוס', reason: 'סיבה',
@@ -107,8 +116,17 @@ const COPY = {
   },
 } as const;
 
+function conditionLabel(row: PreviewRow, mapping: Mapping, locale: Locale) {
+  const copy = COPY[locale];
+  if (row.condition === 'Damaged') return copy.damaged;
+  if (row.condition === 'PendingInspection') return copy.pendingCondition;
+  if (row.condition === 'OK' && mapping.inspectionRequired) return copy.declaredOk;
+  return row.condition ?? (mapping.condition || mapping.inspectionRequired ? '—' : 'OK');
+}
+
 const ROW_MESSAGE_TRANSLATIONS: Record<'ru' | 'he', Record<string, string>> = {
   ru: {
+    'Condition must be OK or Damaged': 'Укажите OK или Damaged в столбце состояния.',
     'Provide a supplier code or internal SKU': 'Укажите код поставщика или внутренний SKU.',
     'Quantity must be positive, at most 12 integer digits and 6 decimal places': 'Количество должно быть положительным: не более 12 цифр до и 6 цифр после запятой.',
     'Supplier code resolves to more than one product': 'Код поставщика соответствует нескольким товарам.',
@@ -123,6 +141,7 @@ const ROW_MESSAGE_TRANSLATIONS: Record<'ru' | 'he', Record<string, string>> = {
     'This product is tracked by batch and the row carries none': 'Товар учитывается по партиям, а в строке партии нет.',
   },
   he: {
+    'Condition must be OK or Damaged': 'יש להזין OK או Damaged בעמודת המצב.',
     'Provide a supplier code or internal SKU': 'יש להזין קוד ספק או SKU פנימי.',
     'Quantity must be positive, at most 12 integer digits and 6 decimal places': 'הכמות חייבת להיות חיובית, עם עד 12 ספרות שלמות ו-6 ספרות אחרי הנקודה.',
     'Supplier code resolves to more than one product': 'קוד הספק מתאים ליותר ממוצר אחד.',
@@ -149,8 +168,9 @@ function nullableColumn(value: string): string | null {
 }
 
 const ERROR_COPY: Record<Locale, Record<string, string>> = {
-  en: {},
+  en: { PO_RECEIPT_INSPECTION_CHANGED: 'Inspection policy changed. Check the file again.' },
   ru: {
+    PO_RECEIPT_INSPECTION_CHANGED: 'Изменился порядок осмотра. Проверьте файл заново.',
     PO_RECEIPT_SHIPMENT_CONFLICT: 'Для этого PO уже создана входящая отгрузка. Примите товар из отгрузки, чтобы не задвоить склад.',
     PO_RECEIPT_QUANTITY_COLUMN_REQUIRED: 'Не найдена колонка количества. Укажите её букву вручную.',
     PO_RECEIPT_PRODUCT_COLUMN_REQUIRED: 'Не найдена колонка кода поставщика или внутреннего SKU. Укажите её вручную.',
@@ -159,6 +179,7 @@ const ERROR_COPY: Record<Locale, Record<string, string>> = {
     IDEMPOTENCY_KEY_REUSED: 'Ключ операции уже использован для другого файла. Выберите файл заново.',
   },
   he: {
+    PO_RECEIPT_INSPECTION_CHANGED: 'מדיניות הבדיקה השתנתה. יש לבדוק שוב את הקובץ.',
     PO_RECEIPT_SHIPMENT_CONFLICT: 'ל-PO זה כבר קיים משלוח נכנס. יש לקלוט דרך המשלוח כדי למנוע קליטה כפולה.',
     PO_RECEIPT_QUANTITY_COLUMN_REQUIRED: 'עמודת הכמות לא זוהתה. יש להזין את אות העמודה ידנית.',
     PO_RECEIPT_PRODUCT_COLUMN_REQUIRED: 'עמודת קוד הספק או ה-SKU הפנימי לא זוהתה. יש להזין אותה ידנית.',
@@ -168,9 +189,10 @@ const ERROR_COPY: Record<Locale, Record<string, string>> = {
   },
 };
 
-async function readError(response: Response, fallback: string, locale: Locale): Promise<string> {
+async function readError(response: Response, fallback: string, locale: Locale, onCode?: (code: string) => void): Promise<string> {
   try {
     const payload = await response.json() as { code?: string; message?: string | string[] };
+    if (payload.code) onCode?.(payload.code);
     if (payload.code && ERROR_COPY[locale][payload.code]) return ERROR_COPY[locale][payload.code]!;
     return Array.isArray(payload.message) ? payload.message.join(' ') : payload.message || fallback;
   } catch {
@@ -191,7 +213,7 @@ export function PurchaseOrderReceiptImportClient({
 }) {
   const c = COPY[locale];
   const [file, setFile] = useState<File | null>(null);
-  const [mapping, setMapping] = useState({ supplierCode: '', internalSku: '', quantity: '', serialNumber: '', batchNumber: '', headerRow: 1, dataStartRow: 2 });
+  const [mapping, setMapping] = useState({ supplierCode: '', internalSku: '', quantity: '', serialNumber: '', batchNumber: '', condition: '', headerRow: 1, dataStartRow: 2 });
   const [preview, setPreview] = useState<Preview | null>(null);
   const [result, setResult] = useState<Result | null>(null);
   const [location, setLocation] = useState('Main');
@@ -210,7 +232,7 @@ export function PurchaseOrderReceiptImportClient({
     form.set('file', file);
     const mapped: Mapping = {
       supplierCode: nullableColumn(mapping.supplierCode), internalSku: nullableColumn(mapping.internalSku),
-      quantity: mapping.quantity.trim().toUpperCase(), serialNumber: nullableColumn(mapping.serialNumber), batchNumber: nullableColumn(mapping.batchNumber),
+      quantity: mapping.quantity.trim().toUpperCase(), serialNumber: nullableColumn(mapping.serialNumber), batchNumber: nullableColumn(mapping.batchNumber), condition: nullableColumn(mapping.condition),
       headerRow: mapping.headerRow, dataStartRow: mapping.dataStartRow,
     };
     form.set('mappingJson', JSON.stringify(mapped));
@@ -235,7 +257,16 @@ export function PurchaseOrderReceiptImportClient({
         headers: { 'Content-Type': 'application/json', 'Idempotency-Key': (confirmKey.current ??= crypto.randomUUID()) },
         body: JSON.stringify({ previewHash: preview.previewHash, acknowledgeExcludedRows: acknowledged, location: location.trim(), note: note.trim() || undefined }),
       });
-      if (!response.ok) throw new Error(await readError(response, c.error, locale));
+      if (!response.ok) {
+        const message = await readError(response, c.error, locale, (code) => {
+          if (response.status !== 409 || code !== 'PO_RECEIPT_INSPECTION_CHANGED') return;
+          previewKey.current = null;
+          confirmKey.current = null;
+          setPreview(null);
+          setAcknowledged(false);
+        });
+        throw new Error(message);
+      }
       setResult(await response.json() as Result);
     } catch (cause) { setError(cause instanceof Error ? cause.message : c.error); }
     finally { setBusy(null); }
@@ -262,6 +293,7 @@ export function PurchaseOrderReceiptImportClient({
             ['quantity', c.qty],
             ['serialNumber', c.serial],
             ['batchNumber', c.batch],
+            ['condition', c.condition],
           ] as const).map(([key, label]) => (
             <label key={key} className="text-sm font-medium text-slate-700">{label}<span className="ml-1 text-xs font-normal text-slate-400">({c.optional})</span><input aria-label={label} value={mapping[key]} placeholder={c.optional} maxLength={3} className={fieldClass} onChange={(event) => { previewKey.current = null; confirmKey.current = null; setMapping((old) => ({ ...old, [key]: event.target.value })); }} /></label>
           ))}
@@ -282,6 +314,7 @@ export function PurchaseOrderReceiptImportClient({
             `${c.qty} ${preview.mapping.quantity}`,
             preview.mapping.serialNumber && `${c.serial} ${preview.mapping.serialNumber}`,
             preview.mapping.batchNumber && `${c.batch} ${preview.mapping.batchNumber}`,
+            preview.mapping.condition && `${c.condition} ${preview.mapping.condition}`,
           ].filter(Boolean).join(' · ')}</p>
           <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-5">
             {([['matched', c.matched], ['unmatched', c.unmatched], ['duplicate', c.duplicate], ['invalid', c.invalid], ['excluded', c.excluded]] as const).map(([key, label]) => <div key={key} className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2"><p className="text-xs text-slate-500">{label}</p><p className="text-xl font-semibold">{preview.counts[key]}</p></div>)}
@@ -289,8 +322,8 @@ export function PurchaseOrderReceiptImportClient({
           {/* Shown only when the operator mapped these columns, so an
               ordinary quantity import is not widened for nothing. */}
           <div className="mt-4 overflow-x-auto rounded-md border border-slate-200">
-            <table className="min-w-full text-left text-sm rtl:text-right"><thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500"><tr><th className="px-3 py-2">{c.row}</th><th className="px-3 py-2">{c.code}</th><th className="px-3 py-2">{c.product}</th><th className="px-3 py-2">{c.qty}</th>{identityMapped && <th className="px-3 py-2">{`${c.serial} / ${c.batch}`}</th>}<th className="px-3 py-2">{c.status}</th><th className="px-3 py-2">{c.reason}</th></tr></thead>
-              <tbody className="divide-y divide-slate-200">{preview.rows.map((row) => <tr key={row.rowNumber} className={row.status === 'matched' ? 'bg-emerald-50/40 text-emerald-950' : 'bg-amber-50/40 text-amber-950'}><td className="px-3 py-2 font-mono">{row.rowNumber}</td><td className="px-3 py-2"><span className="break-all">{row.supplierCode || row.internalSku || '—'}</span></td><td className="px-3 py-2">{row.productName || '—'}</td><td className="px-3 py-2">{row.quantity ?? '—'} {row.uom ?? ''}</td>{identityMapped && <td className="px-3 py-2">{[row.serialNumber, row.batchNumber].filter(Boolean).join(' / ') || '—'}</td>}<td className="px-3 py-2 font-medium">{statusText[row.status]}</td><td className="max-w-md px-3 py-2 opacity-80">{row.messages.map((message) => rowMessage(message, locale)).join(' ') || '—'}</td></tr>)}</tbody>
+            <table className="min-w-full text-left text-sm rtl:text-right"><thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500"><tr><th className="px-3 py-2">{c.row}</th><th className="px-3 py-2">{c.code}</th><th className="px-3 py-2">{c.product}</th><th className="px-3 py-2">{c.qty}</th><th className="px-3 py-2">{c.condition}</th>{identityMapped && <th className="px-3 py-2">{`${c.serial} / ${c.batch}`}</th>}<th className="px-3 py-2">{c.status}</th><th className="px-3 py-2">{c.reason}</th></tr></thead>
+              <tbody className="divide-y divide-slate-200">{preview.rows.map((row) => <tr key={row.rowNumber} className={row.status === 'matched' ? 'bg-emerald-50/40 text-emerald-950' : 'bg-amber-50/40 text-amber-950'}><td className="px-3 py-2 font-mono">{row.rowNumber}</td><td className="px-3 py-2"><span className="break-all">{row.supplierCode || row.internalSku || '—'}</span></td><td className="px-3 py-2">{row.productName || '—'}</td><td className="px-3 py-2">{row.quantity ?? '—'} {row.uom ?? ''}</td><td className="px-3 py-2">{conditionLabel(row, preview.mapping, locale)}</td>{identityMapped && <td className="px-3 py-2">{[row.serialNumber, row.batchNumber].filter(Boolean).join(' / ') || '—'}</td>}<td className="px-3 py-2 font-medium">{statusText[row.status]}</td><td className="max-w-md px-3 py-2 opacity-80">{row.messages.map((message) => rowMessage(message, locale)).join(' ') || '—'}</td></tr>)}</tbody>
             </table>
           </div>
         </section>

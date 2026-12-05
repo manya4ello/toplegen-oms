@@ -1,5 +1,7 @@
 # Connecting An External AI To Toplegen
 
+Trade analytics is available through GET /api/v1/analytics/trade/{sales|purchases} and the trade_analytics MCP tool. Pass from/to (inclusive calendar dates), by (company, month, product, brand, category, manager, country or currency), companyId, basis (commitment or invoices) and optionally view=facts, group, limit and offset. Decimal amounts are strings. Null amounts and missing rates are explicit. Service accounts can request sales with sales_order.read. Purchases require a human principal with purchase_order.read and pricing.cost.read. Restricted managers see their own documents.
+
 This guide is for users and administrators connecting an external AI agent, script, or integration platform to Toplegen.
 
 ## Summary
@@ -143,7 +145,7 @@ After connecting, verify that the client exposes `list_companies`, `create_compa
 Tenant MCP tools are grouped by routine work:
 
 - CRM: `list_companies`, `resolve_company`, `create_company`, and `update_company`; both mutations require `confirmed=true`, `companies.write`, and an idempotent request;
-- controlled work: `list_my_tasks`, `get_task`, `update_task`;
+- Controlled work includes `list_my_tasks`, `get_task`, `create_corrective_action_task` and `update_task`. Read the current revision before applying a corrective-action decision. [Corrective-action workflow](WORKFLOWS.md#follow-a-nonconformity-through-verification)
 - Inbox: `inbox_list`, `inbox_get`, and `inbox_set_outcome`; the mutation requires `confirmed=true`, the current `expectedVersion`, and changes Toplegen only;
 - quotations: `list_quotations`, `get_quotation`, `confirm_quotation_from_awarded_rfq`, `confirm_quotation`, `request_quotation_approval`, `approve_quotation`, `reject_quotation_approval`;
 - execution status: `list_sales_orders`, `get_sales_order`, `list_purchase_orders`, `get_purchase_order`, `list_shipments`, `get_shipment`;

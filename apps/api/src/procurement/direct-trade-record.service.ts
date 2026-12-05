@@ -1214,17 +1214,13 @@ export class DirectTradeRecordService {
       'purchaseTotalAmount',
     );
     if (purchaseTotalAmount === undefined) {
-      const lineTotal = lines.reduce(
-        (sum, line) =>
-          line.purchaseUnitPrice === undefined
-            ? sum
-            : sum + line.quantity * line.purchaseUnitPrice,
-        0,
-      );
-      const goods = purchaseGoodsAmount ?? (lineTotal > 0 ? lineTotal : 0);
-      const additional = purchaseAdditionalCost ?? 0;
-      purchaseTotalAmount =
-        goods || additional ? goods + additional : undefined;
+      const complete = lines.length > 0 && lines.every((line) => line.purchaseUnitPrice !== undefined);
+      const goods = purchaseGoodsAmount !== undefined ? new Prisma.Decimal(purchaseGoodsAmount)
+        : complete ? lines.reduce((sum, line) => sum.add(new Prisma.Decimal(line.purchaseUnitPrice!).mul(line.quantity)), new Prisma.Decimal(0))
+        : null;
+      if (goods !== null) {
+        purchaseTotalAmount = goods.add(purchaseAdditionalCost ?? 0).toDecimalPlaces(2).toNumber();
+      }
     }
     return {
       mode: raw.mode,
@@ -1451,7 +1447,7 @@ export class DirectTradeRecordService {
     if (!Number.isFinite(parsed) || parsed < 0) {
       throw new BadRequestException(`${field} must be a non-negative number`);
     }
-    return Math.round(parsed * 100) / 100;
+    return new Prisma.Decimal(parsed).toDecimalPlaces(2).toNumber();
   }
 
   private decimal(value: number | undefined): Prisma.Decimal | null {

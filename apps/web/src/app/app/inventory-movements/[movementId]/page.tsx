@@ -3,7 +3,11 @@ import { notFound, redirect } from 'next/navigation';
 import { ApiError, apiFetch } from '@/lib/api';
 import type { InventoryMovementWorkspace } from '@/lib/domain';
 import { getSessionToken } from '@/lib/session';
+import { QualitySourceTasks } from '@/components/quality-source-tasks';
 import { MOVEMENT_TYPE_LABEL } from '@/lib/labels';
+import { getServerLocale } from '@/lib/server-locale';
+import { warehouseReturnCopy, quarantineMovementDecisions } from '@/lib/warehouse-return-copy';
+import { QuarantineDisposition } from './quarantine-disposition';
 
 export default async function InventoryMovementDetailPage({
   params,
@@ -32,6 +36,18 @@ export default async function InventoryMovementDetailPage({
     throw error;
   }
 
+  const { locale } = await getServerLocale();
+  const copy = warehouseReturnCopy[locale];
+  const decision = quarantineMovementDecisions[workspace.movement.movementType];
+  let warehouseActor: string | null = null;
+  if (workspace.quarantineDisposition) {
+    const me = await apiFetch<{ user: { id: string; tenantId: string; permissions: string[] } }>('/auth/me',
+      { headers: { Authorization: `Bearer ${token}` } }).catch(() => null);
+    if (me?.user.id && me.user.tenantId && ['inventory.read', 'inventory.write', 'inventory.dispose_quarantine']
+      .every(permission => me.user.permissions.includes(permission))) {
+      warehouseActor = me.user.tenantId + ':' + me.user.id;
+    }
+  }
   return (
     <main className="page-bg min-h-screen px-6 py-8 text-slate-950 dark:text-slate-100">
       <section className="mx-auto grid max-w-7xl gap-6">
@@ -59,13 +75,15 @@ export default async function InventoryMovementDetailPage({
           </div>
         </header>
 
+        {workspace.quarantineDisposition && <QuarantineDisposition key={movementId + ':' + warehouseActor}
+          movement={workspace.movement} disposition={workspace.quarantineDisposition} actorScope={warehouseActor} locale={locale} />}
         <section className="grid gap-6 lg:grid-cols-[1.15fr_0.85fr]">
           <article className="rounded-lg border border-slate-200 bg-white p-6 shadow-[0_18px_60px_rgba(15,23,42,0.06)]">
             <div className="grid gap-6 md:grid-cols-2">
               <div>
                 <p className="font-mono text-xs uppercase tracking-[0.22em] text-slate-500">Movement payload</p>
                 <div className="mt-4 grid gap-2 text-sm text-slate-700">
-                  <p>Type: {MOVEMENT_TYPE_LABEL[workspace.movement.movementType] ?? workspace.movement.movementType}</p>
+                  <p>Type: {decision ? copy[decision] : MOVEMENT_TYPE_LABEL[workspace.movement.movementType] ?? workspace.movement.movementType}</p>
                   <p>Qty: {workspace.movement.quantity} {workspace.movement.uom}</p>
                   <p>From: {workspace.movement.fromBucket ?? '—'}</p>
                   <p>To: {workspace.movement.toBucket ?? '—'}</p>
@@ -76,7 +94,11 @@ export default async function InventoryMovementDetailPage({
               <div>
                 <p className="font-mono text-xs uppercase tracking-[0.22em] text-slate-500">Reference</p>
                 <div className="mt-4 grid gap-2 text-sm text-slate-700">
-                  <p>{workspace.movement.referenceLabel}</p>
+                  {workspace.movement.sourceMovementId
+                    ? <Link className="text-accent underline" href={'/app/inventory-movements/' + encodeURIComponent(workspace.movement.sourceMovementId)}>
+                      {copy.original} · <bdi>{workspace.movement.referenceLabel}</bdi>
+                    </Link>
+                    : <p>{workspace.movement.referenceLabel}</p>}
                   <p>{workspace.movement.note}</p>
                 </div>
                 <div className="mt-4 rounded-lg border border-cyan-200 bg-cyan-50 px-4 py-4 text-sm leading-6 text-cyan-950">
@@ -121,6 +143,7 @@ export default async function InventoryMovementDetailPage({
             </article>
           </aside>
         </section>
+        <QualitySourceTasks kind="inventory_movement" reference={movementId} />
       </section>
     </main>
   );

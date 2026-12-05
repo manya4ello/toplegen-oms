@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useSyncExternalStore } from 'react';
 import { LANDING_LANGS, type LandingLang } from './landing-i18n';
 import { ChatWidget } from './chat-widget';
 
@@ -18,34 +18,33 @@ interface Props {
   initialLang: LandingLang;
 }
 
+function subscribePreferences(update: () => void) {
+  window.addEventListener('storage', update);
+  window.addEventListener('landing-preferences', update);
+  return () => {
+    window.removeEventListener('storage', update);
+    window.removeEventListener('landing-preferences', update);
+  };
+}
+
 export default function LandingPageClient({ initialLang }: Props) {
-  const [lang, setLang] = useState<LandingLang>(initialLang);
+  const lang = useSyncExternalStore(subscribePreferences, () => {
+    const stored = localStorage.getItem('tlg-lang');
+    return LANG_OPTIONS.find((option) => option.code === stored)?.code ?? initialLang;
+  }, () => initialLang);
   const [langOpen, setLangOpen] = useState(false);
   // Self-contained landing theme — defaults to dark (signature look, no flash),
   // toggled via the nav button and persisted locally. Does NOT touch the global
   // app theme (login/app keep their own). The `dark` class on the root <main>
   // drives every `ldark:` utility below via the `.dark *` variant.
-  const [theme, setTheme] = useState<LandingTheme>('dark');
+  const theme = useSyncExternalStore<LandingTheme>(subscribePreferences,
+    () => localStorage.getItem('tlg-landing-theme') === 'light' ? 'light' : 'dark',
+    () => 'dark');
   const langRef = useRef<HTMLDivElement>(null);
   const t = LANDING_LANGS[lang];
 
-  // After mount, let localStorage override only when the user previously made
-  // an explicit different choice. The server already picked the right initial
-  // from cookie / Accept-Language so this avoids the EN-flash on first paint.
-  useEffect(() => {
-    const stored = localStorage.getItem('tlg-lang');
-    if (stored && stored in LANDING_LANGS && stored !== initialLang) {
-      setLang(stored as LandingLang);
-    }
-    const storedTheme = localStorage.getItem('tlg-landing-theme');
-    if (storedTheme === 'light' || storedTheme === 'dark') {
-      setTheme(storedTheme);
-    }
-  }, [initialLang]);
-
   // Persist & update dir
   useEffect(() => {
-    localStorage.setItem('tlg-lang', lang);
     document.documentElement.lang = lang;
     document.documentElement.dir = t.dir;
     // Set locale cookie so login/register pages match language
@@ -62,16 +61,14 @@ export default function LandingPageClient({ initialLang }: Props) {
   }, []);
 
   const switchLang = (code: LandingLang) => {
-    setLang(code);
+    localStorage.setItem('tlg-lang', code);
+    window.dispatchEvent(new Event('landing-preferences'));
     setLangOpen(false);
   };
 
   const toggleTheme = () => {
-    setTheme((prev) => {
-      const next = prev === 'dark' ? 'light' : 'dark';
-      localStorage.setItem('tlg-landing-theme', next);
-      return next;
-    });
+    localStorage.setItem('tlg-landing-theme', theme === 'dark' ? 'light' : 'dark');
+    window.dispatchEvent(new Event('landing-preferences'));
   };
 
   const logoSrc =

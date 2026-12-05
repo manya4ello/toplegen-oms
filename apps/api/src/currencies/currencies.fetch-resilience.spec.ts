@@ -210,7 +210,7 @@ describe('CurrenciesService rate source failures', () => {
         reply({
           json: {
             result: 'success',
-            rates: { USD: 1, ILS: 3.7, GBP: 0, JPY: -5, CHF: 0.9 },
+            rates: { USD: 1, ILS: 3.7, GBP: 0, JPY: -5, CAD: 'n/a', AUD: Infinity, CHF: 0.9 },
           },
         }),
       );

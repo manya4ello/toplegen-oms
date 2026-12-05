@@ -9,6 +9,7 @@ describe('quotation grid stale reload', () => {
   );
 
   it('does not alter ordinary exported text', () => {
+    expect(neutralizeSpreadsheetFormula('-42.50')).toBe('-42.50');
     expect(neutralizeSpreadsheetFormula('Insert A')).toBe('Insert A');
   });
 });

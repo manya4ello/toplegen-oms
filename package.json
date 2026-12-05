@@ -13,7 +13,7 @@
     "typecheck": "corepack pnpm -r --if-present typecheck",
     "prepush:local": "node scripts/pre-push-local-check.mjs",
     "prepush:browser": "node scripts/pre-push-local-check.mjs --browser",
-    "test:deployment": "node --test scripts/deployment/*.test.mjs",
+    "test:deployment": "node --test --test-concurrency=1 scripts/deployment/*.test.mjs",
     "hooks:install": "node scripts/install-git-hooks.mjs",
     "docs:maps": "node scripts/generate-project-maps.mjs",
     "docs:check": "node scripts/generate-project-maps.mjs --check",

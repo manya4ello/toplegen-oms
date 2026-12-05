@@ -1,5 +1,3 @@
-import type { IncomingEmailData } from './email.types';
-
 export interface IEmailProvider {
   sendEmail(
     to: string,
@@ -10,6 +8,4 @@ export interface IEmailProvider {
       attachments?: Array<{ filename: string; contentBase64: string; mimeType: string }>;
     },
   ): Promise<{ messageId: string }>;
-
-  getNewMessages(since?: string): Promise<IncomingEmailData[]>;
 }

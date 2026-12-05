@@ -23,7 +23,12 @@ export default async function ProductDetailPage({
   }
 
   const { productId } = await params;
-  const { t } = await getServerLocale();
+  const { t, locale } = await getServerLocale();
+  const stock = locale === 'ru'
+    ? {title:'Складские остатки',onHand:'На складе',reserved:'Зарезервировано',available:'Доступно',quarantine:'Карантин',unavailable:'Нет данных',serial:'Серийный номер',batch:'Партия',orders:'Открытые заказы поставщикам'}
+    : locale === 'he'
+    ? {title:'יתרות מלאי',onHand:'במלאי',reserved:'שמור',available:'זמין',quarantine:'בהסגר',unavailable:'אין נתונים',serial:'מספר סידורי',batch:'אצווה',orders:'הזמנות רכש פתוחות'}
+    : {title:'Stock balances',onHand:'On hand',reserved:'Reserved',available:'Available',quarantine:'Quarantine',unavailable:'Unavailable',serial:'Serial number',batch:'Batch',orders:'Open purchase orders'};
 
   let workspace: ProductWorkspace;
   try {
@@ -40,6 +45,9 @@ export default async function ProductDetailPage({
     }),
     apiFetch<{ items: CompanyListItem[] }>('/companies', {
       headers: { Authorization: `Bearer ${token}` },
+    }).catch((error: unknown) => {
+      if (error instanceof ApiError && error.status === 403) return { items: [] };
+      throw error;
     }),
   ]);
 
@@ -110,22 +118,28 @@ export default async function ProductDetailPage({
               </div>
               <div>
                 <p className="font-mono text-xs uppercase tracking-[0.22em] text-slate-500">
-                  Availability
+                  {stock.title}
                 </p>
-                <div className="mt-4 grid gap-3">
+                {workspace.availability.onHand === null ? <p className="mt-4">{stock.unavailable}</p> : <div className="mt-4 grid gap-3">
                   <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3">
-                    <p className="text-xs uppercase tracking-[0.18em] text-emerald-800">On hand</p>
+                    <p className="text-xs uppercase tracking-[0.18em] text-emerald-800">{stock.onHand}</p>
                     <p className="mt-1 text-xl font-semibold text-emerald-950">{workspace.availability.onHand}</p>
                   </div>
                   <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3">
-                    <p className="text-xs uppercase tracking-[0.18em] text-amber-800">Reserved</p>
+                    <p className="text-xs uppercase tracking-[0.18em] text-amber-800">{stock.reserved}</p>
                     <p className="mt-1 text-xl font-semibold text-amber-950">{workspace.availability.reserved}</p>
                   </div>
                   <div className="rounded-lg border border-cyan-200 bg-cyan-50 px-4 py-3">
-                    <p className="text-xs uppercase tracking-[0.18em] text-cyan-800">Available</p>
+                    <p className="text-xs uppercase tracking-[0.18em] text-cyan-800">{stock.available}</p>
                     <p className="mt-1 text-xl font-semibold text-cyan-950">{workspace.availability.available}</p>
                   </div>
-                </div>
+                  <p>{stock.quarantine} · {workspace.availability.quarantine ?? stock.unavailable}</p>
+                </div>}
+                {!!workspace.availability.identities?.length && <div className="mt-4 overflow-x-auto"><table className="w-full text-start text-sm">
+                  <thead><tr>{[stock.serial,stock.batch,stock.onHand,stock.reserved,stock.available,stock.quarantine].map(label=><th scope="col" className="p-2 text-start" key={label}>{label}</th>)}</tr></thead>
+                  <tbody>{workspace.availability.identities.map(row=><tr key={JSON.stringify([row.serialNumber,row.batchNumber])}>
+                    {[row.serialNumber ?? '—',row.batchNumber ?? '—',row.onHand,row.reserved,row.available,row.quarantine].map((value,i)=><td key={i} className="p-2">{value}</td>)}
+                  </tr>)}</tbody></table></div>}
               </div>
             </div>
 
@@ -153,7 +167,7 @@ export default async function ProductDetailPage({
               </p>
               <div className="mt-4 grid gap-3 text-sm text-slate-700">
                 <p>Active RFQs: {workspace.procurementContext.activeRfqs}</p>
-                <p>Open purchase orders: {workspace.procurementContext.openPurchaseOrders}</p>
+                <p>{stock.orders} · {workspace.procurementContext.openPurchaseOrders ?? stock.unavailable}</p>
                 <p>Pending supplier offers: {workspace.procurementContext.pendingSupplierOffers}</p>
               </div>
             </article>

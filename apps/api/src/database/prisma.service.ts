@@ -9,7 +9,8 @@ import { PrismaClient, Prisma } from '@prisma/client';
 import { TenantContextService } from '../common/tenant-context.service';
 
 /**
- * All Prisma model names that have a `tenantId` field.
+ * Models for which the Prisma guard applies the current tenant automatically.
+ * Other tenant-owned models require explicit scoping at their call sites.
  * Used by the tenant query extension to auto-inject tenantId.
  */
 export const TENANT_SCOPED_MODELS = new Set([
@@ -35,8 +36,14 @@ export const TENANT_SCOPED_MODELS = new Set([
   'SalesRfq',
   'SalesQuotation',
   'SalesOrder',
+  'SalesDeliveryCommitment',
+  'ShipmentQualityRelease',
+  'ShipmentDeliveryProof',
   'ProcSupplierInquiry',
   'ProcSupplierOffer',
+  'ProcSupplierQualificationScope',
+  'ProcSupplierQualificationDecision',
+  'ProcSupplierQualificationCheck',
   'ProcPurchaseOrder',
   'ProcPurchaseOrderReceiptReversal',
   'ExternalIntakePreview',

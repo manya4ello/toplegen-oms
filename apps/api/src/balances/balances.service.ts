@@ -1011,10 +1011,10 @@ export class BalancesService implements OnModuleInit {
         }
 
         if (
-          document.title
-            .toLowerCase()
-            .includes(entry.companyName.toLowerCase()) ||
-          document.title.toLowerCase().includes(entry.referenceNo.toLowerCase())
+          [entry.companyName, entry.referenceNo].some((value) => {
+            const term = value.trim().toLowerCase();
+            return term.length > 0 && document.title.toLowerCase().includes(term);
+          })
         ) {
           matchScore += 15;
           matchReason = matchReason

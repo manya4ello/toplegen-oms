@@ -176,7 +176,7 @@ suite('erasure of selected activity files: bytes, quota, aliases, fences and cra
       const residual=new PiiResidualErasureService(db,c,r,a,new EmailConnectorAccessService(db),{},{}),s=new PiiFileErasureService(db,residual,a);
       await c.run(p.tenantId,()=>r.run({requestId:'synthetic',auth:{source:'session',actorUserId:p.actor.id}},()=>s.confirm(p.jobId,p.operationId,{previewDigest:p.previewDigest},p.actor)));throw Error('Checkpoint not reached');})().catch(e=>{console.error(e.message);process.exitCode=1;});
     `;
-    try {await promisify(execFile)(process.execPath,['-e',child],{cwd:process.cwd(),env:{...process.env,SYNTHETIC_PROOF_INPUT:JSON.stringify(payload)},timeout:20000});throw Error('Child did not crash');}
+    try {await promisify(execFile)(process.execPath,['-e',child],{cwd:process.cwd(),env:{...process.env,SYNTHETIC_PROOF_INPUT:JSON.stringify(payload)},timeout:90_000});throw Error('Child did not crash');}
     catch(error){expect({code:(error as {code:unknown}).code,stderr:(error as {stderr?:unknown}).stderr}).toMatchObject({code:81});}
     const pending=await base.attachment.findUniqueOrThrow({where:{id:file.id}});expect(pending.piiErasureOperationId).toBe(p.operationId);
     expect(fs.existsSync(file.storagePath)).toBe(checkpoint==='intent');
@@ -187,7 +187,7 @@ suite('erasure of selected activity files: bytes, quota, aliases, fences and cra
     expect(await base.piiAnonymizationLog.count({where:{tenantId,entityId:file.id}})).toBe(1);
     expect(await base.authAuditEvent.count({where:{tenantId,entityId:p.operationId,action:'pii_erasure.file_deleted'}})).toBe(1);
     expect(fs.existsSync(file.storagePath)).toBe(false);
-  });
+  }, 180_000); // the child loads the compiled API before it crashes itself; 20 s was not enough on a busy host
   it.each(['attachments','crm_activity_attachments'] as const)('blocks native reads, deletes and parent edits while an erasure is pending for %s', async store => {
     const file=await fixture(store),p=await preview(file);
     const companies=new CompaniesService(db,audit,context),attachments=new AttachmentsService(db,audit,context);

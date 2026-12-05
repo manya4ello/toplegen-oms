@@ -42,6 +42,7 @@ export interface ComparisonItem {
 }
 
 export interface ComparisonSupplier {
+  supplierCompanyId?: string | null;
   /** Supplier offer id — one entry per (supplier × inquiry) combination. */
   offerId: string;
   inquiryId: string;
@@ -50,13 +51,14 @@ export interface ComparisonSupplier {
   /** When the offer was received (proxy for response time). */
   respondedAt: string;
   /** Aggregate of all offer lines for this supplier in this comparison. */
-  totalOffer: string;
+  totalOffer: string | null;
   leadTimeAggregate: number | null;
   /** Status pulled through from the offer ('received' / 'under_review' / etc.). */
   status: string;
 }
 
 export interface ComparisonCell {
+  qualification?: { allowed: boolean; reason: string };
   /** Durable offer-line identity used by the award command. */
   offerLineId: string;
   demandItemId: string;

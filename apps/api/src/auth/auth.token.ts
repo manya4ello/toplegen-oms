@@ -120,7 +120,7 @@ export function verifyToken(
   ) as TokenPayload;
 
   const nowSec = Math.floor(Date.now() / 1000);
-  if (payload.exp !== undefined && payload.exp <= nowSec) {
+  if (!Number.isSafeInteger(payload.exp) || payload.exp <= nowSec) {
     throw new UnauthorizedException('Token expired');
   }
 

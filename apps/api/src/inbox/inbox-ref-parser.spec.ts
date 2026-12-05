@@ -16,6 +16,7 @@ describe('supplier inquiry reference markers', () => {
   });
 
   it('does not duplicate an existing inquiry marker', () => {
+    expect(appendRefMarker('Request [REF:inq-2026-1]', 'INQ-2026-1')).toBe('Request [REF:inq-2026-1]');
     expect(appendRefMarker('Request [ref:INQ-2026-1]', 'INQ-2026-1')).toBe(
       'Request [ref:INQ-2026-1]',
     );

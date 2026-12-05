@@ -68,6 +68,7 @@ export interface TaskAssigneeItem {
 }
 
 export interface TaskItem {
+  correctiveAction?: import('./corrective-action').QualityRecord;
   id: string;
   taskNo: string;
   title: string;
@@ -125,6 +126,7 @@ export interface TaskItem {
 }
 
 export interface CreateTaskRequest {
+  correctiveAction?: import('./corrective-action').QualityStart;
   title: string;
   assigneeId: string;
   responsibleRoleCode: string;
@@ -162,6 +164,7 @@ export interface CreateTaskRequest {
 }
 
 export interface UpdateTaskRequest {
+  correctiveAction?: import('./corrective-action').QualityCommand;
   title?: string;
   assigneeId?: string;
   status?: TaskStatus;
@@ -302,6 +305,8 @@ export interface TaskAlertItem {
 }
 
 export interface TaskDetail extends TaskItem {
+  canManageCorrectiveAction: boolean;
+  canReviewCorrectiveAction: boolean;
   history: TaskEventItem[];
   handoffs: TaskHandoffItem[];
   alerts: TaskAlertItem[];

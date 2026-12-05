@@ -83,6 +83,7 @@ export interface InboxThreadMetrics {
 }
 
 export interface InboxThreadWorkspace {
+  workMatch?: (import('./inbox-work-match').WorkMatch & {applied:boolean;revoked:boolean})|null;
   thread: InboxThreadListItem & {
     externalThreadRef: string;
     riskLevel: 'normal' | 'attention' | 'urgent';

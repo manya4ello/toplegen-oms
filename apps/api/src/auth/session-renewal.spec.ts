@@ -20,6 +20,11 @@ const user: AuthUser = {
 };
 
 describe('BUG-207 session renewal primitives', () => {
+  it('requires a finite expiration timestamp', () => {
+    const token = signToken(user, SECRET, 0, Number.NaN);
+    expect(() => verifyToken(token, SECRET)).toThrow();
+  });
+
   it('carries the original sign-in time so the cap is not reset by renewing', () => {
     const now = Math.floor(Date.now() / 1000);
     // Signed in six hours ago; this renewal must not pretend that just happened.

@@ -199,6 +199,7 @@ function makeHarness(
       : sql;
     const text = query.strings.join('?');
     if (text.includes('set_config')) return [];
+    if (text === 'SELECT clock_timestamp() AS now') return [{ now: new Date() }];
     if (text.includes('AS live'))
       return [{ live: query.values[0] > new Date() }];
     if (text.includes('FROM external_intake_previews'))

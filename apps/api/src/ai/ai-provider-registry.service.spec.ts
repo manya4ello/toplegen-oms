@@ -83,6 +83,20 @@ describe('AiProviderRegistryService security and route changes', () => {
     return { service, prisma, audit, testCandidate };
   }
 
+  it('loads text model IDs from the fixed OpenAI endpoint using the selected tenant profile', async () => {
+    process.env.INTEGRATION_SECRET = 'test-ai-provider-secret-123';
+    const upstream = jest.spyOn(global, 'fetch').mockResolvedValue(Response.json({
+      object: 'list', data: ['gpt-6-luna', 'gpt-7-example', 'gpt-4o-audio-preview', 'text-embedding-3-small'].map(id => ({ id })),
+    }));
+    const selected = profile({ kind: 'openai' });
+    const { service, prisma } = setup(selected, encryptCredentials({ apiKey: 'fixture-model-list-key' }));
+    expect(await service.listOpenAiModels(selected.id)).toEqual({ models: ['gpt-6-luna', 'gpt-7-example'] });
+    expect(prisma.aiProviderProfile.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: selected.id, tenantId: actor.tenantId, kind: 'openai', isActive: true },
+    }));
+    expect(String(upstream.mock.calls[0]?.[0])).toBe('https://api.openai.com/v1/models');
+  });
+
   it('stores credentials encrypted, returns only redacted state, and never includes the secret in audit detail', async () => {
     const { service, prisma, audit } = setup();
     const result = await service.saveProvider({

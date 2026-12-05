@@ -156,8 +156,6 @@ const PUBLIC_ROUTES_ALLOWLIST: string[] = [
   'POST /test/teardown (TestUtilsController.teardown)',
   'POST /test/u11-reference-portal/setup (TestUtilsController.setupU11ReferencePortal)',
   'POST /test/u15-commercial/setup (TestUtilsController.setupU15Commercial)',
-  'POST /test/u18-management-picture/setup (TestUtilsController.setupU18ManagementPicture)',
-  'POST /test/u5-rfq-intake/setup (TestUtilsController.setupU5RfqIntake)',
   'POST /users/invite/:token/accept (UsersController.acceptInvite)',
 ];
 

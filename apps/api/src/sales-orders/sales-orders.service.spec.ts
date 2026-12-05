@@ -1,4 +1,4 @@
-import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { SalesOrdersService } from './sales-orders.service';
 import { directOrderLegacyRequestHash } from './sales-order-direct-operation';
 import { quotationRevisionSnapshotHash } from '../quotations/quotation-revision-snapshot';
@@ -1076,7 +1076,7 @@ describe('SalesOrdersService', () => {
     it('answers a price change on a confirmed order with a request for approval, recorded and alerted', async () => {
       const ws = await confirmed();
 
-      await expect(service.requestPriceChange(ws.order.id, 'user-1', repriced(ws, 'USD 120.00'))).rejects.toBeInstanceOf(ForbiddenException);
+      await expect(service.requestPriceChange(ws.order.id, 'user-1', repriced(ws, 'USD 120.00'))).resolves.toBeUndefined();
 
       expect((await service.getSalesOrderWorkspace(ws.order.id)).order.priceUnlockRequestedBy).toBe('user-1');
       expect(h.alerts.createAlert).toHaveBeenCalledWith(
@@ -1086,7 +1086,7 @@ describe('SalesOrdersService', () => {
 
     it('applies the approved prices, locks them anew, clears the request and resolves the alert', async () => {
       const ws = await confirmed();
-      await expect(service.requestPriceChange(ws.order.id, 'user-1', repriced(ws, 'USD 120.00'))).rejects.toBeInstanceOf(ForbiddenException);
+      await expect(service.requestPriceChange(ws.order.id, 'user-1', repriced(ws, 'USD 120.00'))).resolves.toBeUndefined();
 
       const approved = await service.approvePriceChange(ws.order.id, 'approver', repriced(ws, 'USD 120.00'));
 

@@ -30,6 +30,7 @@ export function toTaskItem(
   }).length;
 
   return {
+    ...(raw.correctiveActionJson ? { correctiveAction: raw.correctiveActionJson as TaskItem['correctiveAction'] } : {}),
     id: raw.id as string,
     taskNo: raw.taskNo as string,
     title: raw.title as string,

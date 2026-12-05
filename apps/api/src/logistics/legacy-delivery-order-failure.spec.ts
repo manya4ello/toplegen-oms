@@ -27,6 +27,7 @@ describe('legacy shipment movement ordering', () => {
     const service = Object.assign(Object.create(LogisticsService.prototype), {
       getShipmentRecord: jest.fn().mockResolvedValue(cached),
       legacyShipmentMutationQueues: new Map(),
+      prismaService: { connectionEnabled: false },
       tenantContext: { getTenantId: () => 'tenant' },
       persistShipment: persist,
       inventoryService: { createShipmentMovement: inventory },

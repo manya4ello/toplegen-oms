@@ -1,11 +1,13 @@
 import { ExecutionContext, ForbiddenException } from '@nestjs/common';
-import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { registeredRoutes } from '../../test/helpers/registered-routes';
 import { AuthGuard } from './auth.guard';
 import { DEFAULT_ROLE_CATALOG, SERVICE_AGENT_ROLE } from './auth.seed';
 import { isHumanPrincipal, normalizePrincipalType } from './auth.types';
 import { ServiceAccountsController } from './service-accounts.controller';
-import { AllowServicePrincipal } from './service-principal.decorator';
+import {
+  AllowServicePrincipal,
+  SERVICE_PRINCIPAL_ALLOWED_KEY,
+} from './service-principal.decorator';
 
 const service = {
   id: 'service-1',
@@ -97,8 +99,11 @@ describe('service principal boundary', () => {
   });
 
   it('opens exactly these routes: every addition is a decision about its response', () => {
-    const marked = sourceFiles(join(__dirname, '..'))
-      .flatMap((file) => markedRoutes(file))
+    // Real registered routes (AppModule graph + Nest decorator metadata), not a text scan.
+    // AuthGuard reads the marker from the handler only, so that is what opens a route.
+    const marked = registeredRoutes()
+      .filter((route) => Reflect.getMetadata(SERVICE_PRINCIPAL_ALLOWED_KEY, route.handler) === true)
+      .map((route) => `${route.file} ${route.handlerName}`)
       .sort();
     expect(marked).toEqual(
       [
@@ -130,6 +135,7 @@ describe('service principal boundary', () => {
         'public-api/public-api.controller.ts listCompanies',
         'public-api/public-api.controller.ts listProducts',
         'public-api/public-api.controller.ts listRfqs',
+        'reports/trade-analytics.controller.ts sales',
         'public-api/service-principal-read.controller.ts customerDocuments',
         'public-api/service-principal-read.controller.ts customerBalances',
         'public-api/service-principal-read.controller.ts shipmentDocuments',
@@ -152,29 +158,3 @@ describe('service principal boundary', () => {
     ).not.toThrow();
   });
 });
-
-function sourceFiles(dir: string): string[] {
-  return readdirSync(dir).flatMap((name) => {
-    const path = join(dir, name);
-    if (statSync(path).isDirectory()) return sourceFiles(path);
-    return name.endsWith('.controller.ts') ? [path] : [];
-  });
-}
-
-/** The handler name following each @AllowServicePrincipal in a controller file. */
-function markedRoutes(file: string): string[] {
-  const relative = file.slice(join(__dirname, '..').length + 1).replace(/\\/g, '/');
-  const lines = readFileSync(file, 'utf8').split(/\r?\n/);
-  const routes: string[] = [];
-  lines.forEach((line, index) => {
-    if (line.trim() !== '@AllowServicePrincipal()') return;
-    for (let next = index + 1; next < lines.length; next += 1) {
-      const match = lines[next]!.match(/^\s*(?:async\s+)?([A-Za-z]\w*)\(/);
-      if (match && !lines[next]!.trim().startsWith('@')) {
-        routes.push(`${relative} ${match[1]}`);
-        return;
-      }
-    }
-  });
-  return routes;
-}

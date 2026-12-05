@@ -22,7 +22,7 @@ const mockPrisma = {
 const mockAudit = { recordEvent: jest.fn().mockResolvedValue(undefined) };
 const mockAlerts = { createAlert: jest.fn().mockResolvedValue(undefined) };
 const mockInventory = {
-  createClaimMovement: jest.fn().mockResolvedValue(undefined),
+  createClaimMovement: jest.fn().mockResolvedValue({ id: 'movement-id', movementNo: 'MOV-1' }),
 };
 const mockHandoffs = {
   createHandoff: jest.fn().mockResolvedValue(null),
@@ -31,7 +31,7 @@ const mockHandoffs = {
 
 const actor: AuthUser = {
   id: 'user-1', tenantId: 'test-tenant', login: 'admin', displayName: 'Admin',
-  roles: ['system_admin'], permissions: [],
+  roles: ['system_admin'], permissions: ['claim.write', 'inventory.write'],
 };
 
 function makeCreateInput(overrides: Record<string, unknown> = {}) {
@@ -327,6 +327,17 @@ describe('ClaimsService', () => {
   // ── inventory movements ─────────────────────────────────────────────────────
 
   describe('inventory movements on resolveClaim', () => {
+    it('requires warehouse authority only for a requested physical acceptance', async () => {
+      const { claim } = await service.createClaim(makeCreateInput(), actor);
+      await service.reviewClaim(claim.id, {}, actor);
+      const claimsOnly: AuthUser = { ...actor, permissions: ['claim.write'] };
+      await expect(service.resolveClaim(claim.id, { decision: 'accepted', postInventoryReturn: true }, claimsOnly))
+        .rejects.toMatchObject({ response: { missingPermissions: ['inventory.write'] } });
+      const accepted = await service.resolveClaim(claim.id, { decision: 'accepted' }, claimsOnly);
+      expect(accepted.timeline[0].inventoryReturn).toEqual({ requested: false, posted: false, lines: [] });
+      expect(mockInventory.createClaimMovement).not.toHaveBeenCalled();
+    });
+
     it('posts return_from_customer movement when accepted + postInventoryReturn', async () => {
       const created = await service.createClaim(makeCreateInput({ claimType: 'from_customer' }), actor);
       await service.reviewClaim(created.claim.id, {}, actor);
@@ -367,11 +378,14 @@ describe('ClaimsService', () => {
     it('does not post inventory when claim is rejected', async () => {
       const created = await service.createClaim(makeCreateInput(), actor);
       await service.reviewClaim(created.claim.id, {}, actor);
-      await service.resolveClaim(
+      const rejected = await service.resolveClaim(
         created.claim.id,
         { decision: 'rejected', postInventoryReturn: true },
         actor,
       );
+      expect(rejected.timeline[0].inventoryReturn).toMatchObject({
+        requested: true, posted: false, lines: [{ outcome: 'not_posted', reason: 'not_accepted', movementId: null }],
+      });
       expect(mockInventory.createClaimMovement).not.toHaveBeenCalled();
     });
   });

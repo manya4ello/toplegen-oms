@@ -107,6 +107,7 @@ export interface ShipmentWorkspace {
     availableToDeliver: number;
     remainingQty: number;
     operatorHoldReason: string | null;
+    qualityControlEpoch?: string;
     attentionLevel: 'normal' | 'attention' | 'critical';
     attentionReason: string | null;
     blockingReason: string | null;
@@ -130,6 +131,9 @@ export interface ShipmentWorkspace {
   }>;
   receipts: Array<{
     id: string;
+    operationKeyHash?: string;
+    requestHash?: string;
+    qualityReleases?: Array<{ releaseId: string; quantity: string }>;
     eventType: 'dispatch' | 'receipt' | 'delivery';
     loadId: string;
     loadRef: string;

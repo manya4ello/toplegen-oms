@@ -13,7 +13,7 @@ import { Prisma } from '@prisma/client';
 import type { AuthUser } from '../../auth/auth.types';
 import { FinanceLedgerService } from '../../balances/finance-ledger.service';
 import { stableStringify } from '../../common/idempotency.service';
-import { parseMoney } from '../../common/money';
+import { parseFinancialAmount } from '../../common/money-input';
 import { PrismaService } from '../../database/prisma.service';
 import { ICountClient } from '../icount/icount.client';
 import { mapICountDocToFiscal } from '../icount/icount.mapper';
@@ -58,6 +58,8 @@ export class BillingService {
     }
 
     assertOperationalSalesOrder(order);
+
+    const orderTotal = parseFinancialAmount(order.totalAmount);
 
     // Authenticate with iCount
     const creds = await this.configService.getCredentials(tenantId, 'icount');
@@ -183,7 +185,7 @@ export class BillingService {
         doc_type: docType,
         client_name: order.customerCompanyName,
         date: new Date().toISOString().slice(0, 10),
-        total_price: parseMoney(order.totalAmount),
+        total_price: orderTotal,
         doc_url: createRes.doc_url,
       },
       tenantId,

@@ -308,6 +308,10 @@ export class AuthService implements OnModuleInit {
       : rawIdentifier.trim().toLowerCase();
 
     if (recovery?.userType === 'auth_user' && recovery.recoveryTenantId) {
+      const beforeLock = await this.prismaService.authUser.findUnique({
+        where: { id: recovery.userId }, select: { passwordHash: true },
+      });
+      const proof = this.checkLoginPassword(credentials.password, beforeLock?.passwordHash);
       let committedUser: AuthSeedUserRecord | undefined;
       const recovered = await this.prismaService.$transaction(async (tx) => {
         if (
@@ -349,6 +353,7 @@ export class AuthService implements OnModuleInit {
           credentials,
           context,
           tx,
+          proof,
         );
         committedUser = candidate;
         return result;
@@ -440,29 +445,36 @@ export class AuthService implements OnModuleInit {
     return this.completePasswordLogin(candidate, credentials, context);
   }
 
+  private checkLoginPassword(password: string, hash?: string | null) {
+    const matched = verifyLoginPassword(password, hash);
+    const replacement = matched && hash && !hash.startsWith('$2b$') && !hash.startsWith('$2a$')
+      ? hashPassword(password) : undefined;
+    return { hash, matched, replacement };
+  }
+
   private async completePasswordLogin(
     candidate: AuthSeedUserRecord | null,
     credentials: LoginRequest,
     context?: { ip?: string | null; userAgent?: string | null },
     transaction?: Prisma.TransactionClient,
+    checked?: ReturnType<AuthService['checkLoginPassword']>,
   ): Promise<LoginResponse> {
     if (candidate && this.prismaService.connectionEnabled && !transaction) {
+      const proof = this.checkLoginPassword(credentials.password, candidate.passwordHash);
       const userId = candidate.id, tenantId = candidate.tenantId;
       if (!tenantId) throw new UnauthorizedException('Invalid login or password');
       return this.prismaService.$transaction(async tx => {
         if (!(await lockAuthUserActorFence(tx, tenantId, userId))) throw new UnauthorizedException('Invalid login or password');
         const current = (await findAuthUsersByPasswordIdentifier(tx, credentials.login ?? '', tenantId)).find(u => u.id === userId);
-        return this.completePasswordLogin(current ? this.mapPersistedUser(current) : null, credentials, context, tx);
+        return this.completePasswordLogin(current ? this.mapPersistedUser(current) : null, credentials, context, tx, proof);
       });
     }
     const database = transaction ?? this.prismaService;
     const identifier = this.prismaService.connectionEnabled
       ? await normalizeAuthIdentifier(database, credentials.login ?? '')
       : credentials.login?.trim().toLowerCase() ?? '';
-    const passwordMatched = verifyLoginPassword(
-      credentials.password,
-      candidate?.passwordHash,
-    );
+    const proof = checked ?? this.checkLoginPassword(credentials.password, candidate?.passwordHash);
+    const passwordMatched = proof.matched && proof.hash === candidate?.passwordHash;
     if (!candidate || !passwordMatched) {
       // Record the failure before throwing so subsequent attempts count.
       if (identifier) {
@@ -479,11 +491,8 @@ export class AuthService implements OnModuleInit {
     }
 
     // Migrate legacy SHA-256 hash to bcrypt on first successful login
-    if (
-      !candidate.passwordHash.startsWith('$2b$') &&
-      !candidate.passwordHash.startsWith('$2a$')
-    ) {
-      candidate.passwordHash = hashPassword(credentials.password);
+    if (proof.replacement) {
+      candidate.passwordHash = proof.replacement;
       if (this.prismaService.connectionEnabled) {
         await database.authUser.update({
           where: { id: candidate.id },
@@ -1882,6 +1891,18 @@ export class AuthService implements OnModuleInit {
         actor,
         userId,
         async (transaction) => {
+          // Offboarding holds the user row lock. Recheck eligibility after any
+          // concurrent login or activity that finished while waiting for it.
+          const current = await transaction.authUser.findUnique({ where: { id: userId } });
+          if (!current || current.tenantId !== actor.tenantId || !isHumanPrincipal(current.principalType)) {
+            throw new BadRequestException('User not found');
+          }
+          if (current.lastLoginAt) {
+            throw new BadRequestException('Cannot delete a user who has already logged in. Deactivate them instead.');
+          }
+          if (await transaction.authAuditEvent.count({ where: { actorUserId: userId } })) {
+            throw new BadRequestException('Cannot delete a user who has audit history. Deactivate them instead.');
+          }
           const [grantHistory, ownedConnectorHistory] = await Promise.all([
             transaction.emailConnectorGrant.count({
               where: { tenantId: actor.tenantId, userId },

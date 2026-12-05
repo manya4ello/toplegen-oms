@@ -12,12 +12,13 @@ if (enabled && (!databaseUrl || !['localhost', '127.0.0.1'].includes(new URL(dat
 const pg = enabled ? describe : describe.skip;
 
 pg('iCount document refresh on PostgreSQL', () => {
-  const tenantId = `icount-sync-${randomUUID()}`, otherTenant = `icount-other-${randomUUID()}`;
+  const otherTenant = `icount-other-${randomUUID()}`;
+  const tenantIds = [otherTenant];
   const oldUrl = process.env.DATABASE_URL, oldAuto = process.env.DATABASE_AUTO_CONNECT;
   const getDocuments = jest.fn();
   const touchLastSync = jest.fn();
   let db: PrismaService, sync: SyncService;
-  let companyId: string;
+  let tenantId: string, companyId: string;
   let nextDocNo = 100;
   const source = (docnum: number, changes: Record<string, unknown> = {}) => normalizeICountDocument({
     doctype: 'invoice', docnum, dateissued: '2025-01-01', client_id: '77', client_name: 'Synthetic customer',
@@ -29,19 +30,23 @@ pg('iCount document refresh on PostgreSQL', () => {
     process.env.DATABASE_AUTO_CONNECT = 'true';
     db = new PrismaService({ getTenantId: () => tenantId } as never);
     await db.connectIfConfigured();
-    const company = await db.crmCompany.create({ data: { tenantId, legalName: 'Synthetic iCount customer', displayName: 'Synthetic iCount customer', externalSource: 'icount', externalId: '77' } });
-    companyId = company.id;
     sync = new SyncService(db, { authenticate: jest.fn().mockResolvedValue({ cid: 'fixture' }), getDocuments } as never,
       { getCredentials: jest.fn().mockResolvedValue({ cid: 'fixture' }), touchLastSync } as never,
       { reloadFromPrisma: jest.fn() } as never);
   });
-  beforeEach(() => { getDocuments.mockReset(); touchLastSync.mockClear(); });
+  beforeEach(async () => {
+    tenantId = `icount-sync-${randomUUID()}`;
+    tenantIds.push(tenantId);
+    const company = await db.crmCompany.create({ data: { tenantId, legalName: 'Synthetic iCount customer', displayName: 'Synthetic iCount customer', externalSource: 'icount', externalId: '77' } });
+    companyId = company.id;
+    getDocuments.mockReset();
+    touchLastSync.mockClear();
+  });
   afterAll(async () => {
     if (db) {
-      const tenantIds = [tenantId, otherTenant];
       await db.externalSyncLog.deleteMany({ where: { tenantId: { in: tenantIds } } });
       await db.fiscalDocument.deleteMany({ where: { tenantId: { in: tenantIds } } });
-      await db.crmCompany.deleteMany({ where: { tenantId } });
+      await db.crmCompany.deleteMany({ where: { tenantId: { in: tenantIds } } });
       await db.$disconnect();
     }
     if (oldUrl === undefined) delete process.env.DATABASE_URL; else process.env.DATABASE_URL = oldUrl;
@@ -199,10 +204,25 @@ pg('iCount document refresh on PostgreSQL', () => {
     expect(result).toMatchObject({ errorNote: 'ICOUNT_SYNC_PERSISTENCE_UNKNOWN', receiptPersisted: false,
       report: { outcome: 'incomplete', writeProgress: { countsExact: false, pending: null } } });
     expect(touchLastSync).not.toHaveBeenCalled();
+    const receipts = await db.externalSyncLog.findMany({ where: { tenantId, provider: 'icount', entityType: 'documents' }, select: { id: true } });
+    expect(receipts).toHaveLength(1);
+    // The public history lookup must choose by start time even when the older receipt was inserted last.
+    await db.externalSyncLog.create({ data: { tenantId, provider: 'icount', entityType: 'documents', status: 'done', startedAt: new Date('2000-01-01T00:00:00Z') } });
     const durable = await withDatabase(db).getLatestDocumentRun(tenantId);
-    expect(durable).toMatchObject({ status: 'failed', errorNote: 'ICOUNT_SYNC_PERSISTENCE_UNKNOWN', recordsTotal: 2, recordsCreated: 1 });
-    expect(await db.fiscalDocument.count({ where: { tenantId, docNo: { in: [String(firstNo), String(secondNo)] } } })).toBe(1);
+    expect(durable).toMatchObject({
+      id: receipts[0]!.id, status: 'failed', errorNote: 'ICOUNT_SYNC_PERSISTENCE_UNKNOWN',
+      recordsTotal: 2, recordsCreated: 1, recordsUpdated: 0,
+      reportJson: { writeProgress: { phase: 'applying', committedCreated: 1, committedUpdated: 0, pending: 1, countsExact: true } },
+    });
+    const documents = () => db.fiscalDocument.findMany({
+      where: { tenantId, docNo: { in: [String(firstNo), String(secondNo)] } },
+      select: { id: true, docNo: true },
+    });
+    const committed = await documents();
+    expect(committed).toEqual([{ id: expect.any(String), docNo: String(firstNo) }]);
     expect((await withDatabase(db).runSync(tenantId, ['documents']))[0]).toMatchObject({ recordsCreated: 1, recordsUpdated: 1 });
-    expect(await db.fiscalDocument.count({ where: { tenantId, docNo: { in: [String(firstNo), String(secondNo)] } } })).toBe(2);
+    const replayed = await documents();
+    expect(replayed).toHaveLength(2);
+    expect(replayed).toEqual(expect.arrayContaining([committed[0], { id: expect.any(String), docNo: String(secondNo) }]));
   });
 });

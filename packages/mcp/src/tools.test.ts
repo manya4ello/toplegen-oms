@@ -224,6 +224,7 @@ describe("reviewed RFQ draft notes", () => {
 
 describe("tool surface per connection mode", () => {
   const TENANT_TOOLS = [
+    "trade_analytics",
     // documents
     "document_artifact_sources", "document_artifact_candidates", "document_artifact_get", "document_artifact_prepare",
     "document_artifact_confirm", "document_artifact_unpublish",
@@ -242,7 +243,7 @@ describe("tool surface per connection mode", () => {
     "inbox_list", "inbox_get", "inbox_set_outcome", "list_companies", "resolve_company", "create_company", "update_company",
     "list_products", "resolve_product",
     // rfqs and tasks
-    "list_rfqs", "get_rfq", "prepare_rfq", "confirm_rfq", "create_rfq", "update_rfq_status", "list_my_tasks", "get_task", "update_task",
+    "list_rfqs", "get_rfq", "prepare_rfq", "confirm_rfq", "create_rfq", "update_rfq_status", "list_my_tasks", "get_task", "update_task", "create_corrective_action_task",
     // quotations
     "list_quotations", "get_quotation", "confirm_quotation_from_awarded_rfq", "confirm_quotation", "request_quotation_approval",
     "approve_quotation", "reject_quotation_approval",
@@ -259,6 +260,19 @@ describe("tool surface per connection mode", () => {
 
   it("exposes exactly the intended tools to a tenant user", () => {
     assert.deepEqual([...connect("tenant").tools.keys()].sort(), [...TENANT_TOOLS].sort());
+  });
+
+  it("reads trade aggregates through the selected side and forwards the period", async () => {
+    await withSdk(async (caller, calls) => {
+      const query = { from: "2026-01-01", to: "2026-01-31", by: "company" };
+      for (const side of ["sales", "purchases"]) {
+        const result = await caller.callTool({ name: "trade_analytics", arguments: { side, ...query } });
+        assert.notEqual(result.isError, true);
+      }
+      assert.deepEqual(calls, ["sales", "purchases"].map(side => ({
+        method: "GET", path: `/api/v1/analytics/trade/${side}`, options: { query },
+      })));
+    });
   });
 
   it("exposes exactly the bounded portal tools to a portal user, and no tenant tool", () => {
@@ -373,6 +387,8 @@ describe("what a tool sends to the API", () => {
       expected: { method: "PATCH", path: "/api/v1/companies/company%2F1", body: { notes: "Verified supplier" }, options: { idempotencyKey: "company-update-1" } } },
     { tool: "update_task", input: { id: "task/1", status: "waiting" },
       expected: { method: "PATCH", path: "/api/v1/tasks/task%2F1", body: { status: "waiting" }, options: { idempotencyKey: "task-update-generated-key" } } },
+    { tool: "update_task", input: { id: "task/1", correctiveAction: { action: "not_required", revision: 1, rationale: "Duplicate incident verified" } },
+      expected: { method: "PATCH", path: "/api/v1/tasks/task%2F1", body: { correctiveAction: { action: "not_required", revision: 1, rationale: "Duplicate incident verified" } }, options: { idempotencyKey: "task-update-generated-key" } } },
     { tool: "confirm_quotation_from_awarded_rfq", input: { confirmed: true, rfqId: "rfq/1" },
       expected: { method: "POST", path: "/api/v1/quotations/from-rfq/rfq%2F1", body: {}, options: { idempotencyKey: "quotation-from-rfq-generated-key" } } },
     { tool: "confirm_quotation", input: { confirmed: true, requesterCompanyName: "Technoliga", currencyCode: "EUR", notes: "Source: attached customer quotation",

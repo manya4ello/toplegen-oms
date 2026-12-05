@@ -103,6 +103,7 @@ describePostgres('quotation revision approval PostgreSQL contract', () => {
       { getQuotationWorkspace: jest.fn() } as never,
       auditService,
       {
+        getMinimumMarginPct: () => 10,
         getPricingForLine: jest.fn().mockResolvedValue({
           costPrice: 80,
           sellingPrice: 100,

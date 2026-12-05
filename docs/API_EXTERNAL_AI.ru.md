@@ -156,7 +156,7 @@ Portal mode для клиентов/дилеров:
 Tenant MCP tools сгруппированы по рутинной работе:
 
 - CRM: `list_companies`, `resolve_company`, `create_company`, `update_company`; обе мутации требуют `confirmed=true`, право `companies.write` и идемпотентный запрос;
-- controlled work: `list_my_tasks`, `get_task`, `update_task`;
+- Для задач доступны `list_my_tasks`, `get_task`, `create_corrective_action_task` и `update_task`. Перед записью решения по корректирующему действию прочитайте текущую ревизию. [Порядок работы](WORKFLOWS.md#follow-a-nonconformity-through-verification)
 - Inbox: `inbox_list`, `inbox_get`, `inbox_set_outcome`; последний требует `confirmed=true`, актуальную `expectedVersion` и меняет только Toplegen;
 - quotations: `list_quotations`, `get_quotation`, `confirm_quotation_from_awarded_rfq`, `confirm_quotation`, `request_quotation_approval`, `approve_quotation`, `reject_quotation_approval`;
 - execution status: `list_sales_orders`, `get_sales_order`, `list_purchase_orders`, `get_purchase_order`, `list_shipments`, `get_shipment`;

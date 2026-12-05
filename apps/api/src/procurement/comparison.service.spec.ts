@@ -279,6 +279,7 @@ function makeFakePrisma() {
 
   return {
     connectionEnabled: true,
+    procSupplierQualificationScope: { findMany: async () => [] },
     procDemandGroup,
     procDemandGroupItem,
     procSupplierOfferLine,
@@ -542,10 +543,8 @@ describe('ProcurementComparisonService', () => {
       );
     });
 
-    it('populates unitPriceBase via FX conversion for cross-currency cells', async () => {
-      // Group is USD-base; one offer is EUR (cross-rate via ILS) and one is
-      // USD (identity). With EUR=4.0 ILS and USD=3.7 ILS, 1 EUR = 4.0/3.7
-      // USD ≈ 1.08108108. So 100 EUR ≈ 108.11 USD.
+    it('uses the recorded FX snapshot for cross-currency cells', async () => {
+      // The EUR snapshot differs from today's cross-rate. Award and preview use the snapshot.
       const summary = await service.createDemandGroup(
         {
           label: 'FX',
@@ -570,7 +569,7 @@ describe('ProcurementComparisonService', () => {
       prisma._seed.offerLines.push({
         id: 'line-eur', offerId: 'offer-eur', demandItemId: it0.id,
         productId: null, sku: null, description: null,
-        unitPrice: 100, currency: 'EUR', unitPriceBase: null,
+        unitPrice: 100, currency: 'EUR', unitPriceBase: 112.40,
         leadDays: 14, moq: null, multiples: null, validUntil: null, alternativeProductId: null,
       });
       prisma._seed.offerLines.push({
@@ -586,10 +585,10 @@ describe('ProcurementComparisonService', () => {
       // Same-currency identity — no FX call needed.
       expect(usdCell?.unitPriceBase).toBe(110);
       // Cross-currency: 100 EUR × (4.0 / 3.7) ≈ 108.11 USD.
-      expect(eurCell?.unitPriceBase).toBeCloseTo(108.11, 2);
+      expect(eurCell?.unitPriceBase).toBe(112.40);
     });
 
-    it('leaves unitPriceBase null when FX rate is missing', async () => {
+    it('leaves unitPriceBase null when the recorded price is missing', async () => {
       const summary = await service.createDemandGroup(
         {
           label: 'FX-missing',
@@ -676,9 +675,7 @@ describe('ProcurementComparisonService', () => {
       expect(matrix.items).toHaveLength(100);
       expect(matrix.suppliers).toHaveLength(5);
       expect(matrix.cells).toHaveLength(500);
-      expect(currencies.getCrossRate).toHaveBeenCalledTimes(2);
-      expect(currencies.getCrossRate).toHaveBeenCalledWith('EUR', 'USD');
-      expect(currencies.getCrossRate).toHaveBeenCalledWith('GBP', 'USD');
+      expect(currencies.getCrossRate).not.toHaveBeenCalled();
     });
   });
 

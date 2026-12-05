@@ -43,7 +43,6 @@ const DEFAULT_SEED_RULE: Omit<PricingRuleRecord, 'createdAt'> = {
 @Injectable()
 export class PricingService implements OnModuleInit {
   private rules: PricingRuleRecord[] = [];
-  private cachedTenantId: string | null = null;
 
   constructor(
     private readonly prismaService: PrismaService,
@@ -61,33 +60,30 @@ export class PricingService implements OnModuleInit {
     }
 
     await this.seedIfNeeded();
-    this.rules = await this.loadFromPrisma();
   }
 
-  private async ensureCache(): Promise<void> {
-    if (!this.prismaService.connectionEnabled) return;
-    const tid = this.tenantContext.getTenantId();
-    if (tid !== this.cachedTenantId) {
-      this.rules = await this.loadFromPrisma();
-      this.cachedTenantId = tid;
-    }
+  private currentRules(): Promise<PricingRuleRecord[]> {
+    return this.prismaService.connectionEnabled ? this.loadFromPrisma() : Promise.resolve(this.rules);
   }
 
   async getRulesWorkspace(): Promise<PricingRulesWorkspace> {
-    await this.ensureCache();
-    const activeRules = this.rules.filter((r) => r.isActive);
+    const activeRules = (await this.currentRules()).filter((r) => r.isActive);
     const globalRule = activeRules.find((r) => r.scopeType === 'global') ?? null;
 
     return { rules: activeRules, globalRule };
   }
 
-  getMarginForPrice(costPrice: number, sellingPrice: number, minimumMarginPct?: number) {
+  getMinimumMarginPct(): number {
+    return parseFloat(this.systemSettingsService.get('min_margin_pct') ?? '10');
+  }
+
+  getMarginForPrice(costPrice: number, sellingPrice: number, minimumMarginPct = this.getMinimumMarginPct()) {
     const marginPct = sellingPrice > 0
       ? ((sellingPrice - costPrice) / sellingPrice) * 100
       : 0;
     return {
       marginPct,
-      belowMinMargin: marginPct < (minimumMarginPct ?? parseFloat(this.systemSettingsService.get('min_margin_pct') ?? '10')),
+      belowMinMargin: marginPct < minimumMarginPct,
     };
   }
 
@@ -96,15 +92,16 @@ export class PricingService implements OnModuleInit {
     manufacturerName?: string,
     categoryName?: string,
     clientCompanyId?: string,
+    minimumMarginPct = this.getMinimumMarginPct(),
   ): Promise<PricingCalculation> {
-    await this.ensureCache();
-    const rule = this.resolveRule(manufacturerName, categoryName, clientCompanyId);
-    return this.calculatePrice(costPrice, rule);
+    const rule = this.resolveRule(await this.currentRules(), manufacturerName, categoryName, clientCompanyId);
+    return this.calculatePrice(costPrice, rule, minimumMarginPct);
   }
 
   calculatePrice(
     costPrice: number,
     rule: PricingRuleRecord | null,
+    minimumMarginPct = this.getMinimumMarginPct(),
   ): PricingCalculation {
     if (!rule || costPrice <= 0) {
       return {
@@ -113,7 +110,7 @@ export class PricingService implements OnModuleInit {
         markupPct: 0,
         marginPct: 0,
         appliedRule: null,
-        belowMinMargin: costPrice > 0,
+        belowMinMargin: costPrice > 0 && 0 < minimumMarginPct,
       };
     }
 
@@ -145,7 +142,7 @@ export class PricingService implements OnModuleInit {
         ruleValue: rule.ruleValue,
         computedMarkupPct: markupPct,
       },
-      belowMinMargin: marginPct < parseFloat(this.systemSettingsService.get('min_margin_pct') ?? '10'),
+      belowMinMargin: marginPct < minimumMarginPct,
     };
   }
 
@@ -169,9 +166,9 @@ export class PricingService implements OnModuleInit {
       createdAt: now,
     };
 
-    await this.persistRule(rule);
+    await this.persistRule(rule, 'create');
     await this.writeChangelog(id, 'created', actor, null, rule);
-    this.rules.unshift(rule);
+    if (!this.prismaService.connectionEnabled) this.rules.unshift(rule);
     void this.auditService.recordEvent({
       actorLogin: actor,
       action: 'pricing_rule.created',
@@ -189,7 +186,7 @@ export class PricingService implements OnModuleInit {
     input: UpdatePricingRuleRequest,
     actor: string,
   ): Promise<PricingRuleRecord> {
-    const rule = this.findRuleById(ruleId);
+    const rule = await this.findRuleById(ruleId);
     const before = { ...rule };
 
     const updated = { ...rule };
@@ -200,7 +197,7 @@ export class PricingService implements OnModuleInit {
     if (input.validUntil !== undefined) updated.validUntil = input.validUntil;
     if (input.notes !== undefined) updated.notes = input.notes;
 
-    await this.persistRule(updated);
+    await this.persistRule(updated, 'update');
     await this.writeChangelog(ruleId, 'updated', actor, null, { before, after: updated });
     Object.assign(rule, updated);
     void this.auditService.recordEvent({
@@ -215,10 +212,10 @@ export class PricingService implements OnModuleInit {
   }
 
   async deactivateRule(ruleId: string, actor: string): Promise<void> {
-    const rule = this.findRuleById(ruleId);
+    const rule = await this.findRuleById(ruleId);
     const deactivated = { ...rule, isActive: false };
 
-    await this.persistRule(deactivated);
+    await this.persistRule(deactivated, 'update');
     await this.writeChangelog(ruleId, 'deactivated', actor, null, deactivated);
     rule.isActive = false;
     void this.auditService.recordEvent({
@@ -231,6 +228,7 @@ export class PricingService implements OnModuleInit {
   }
 
   private resolveRule(
+    rules: PricingRuleRecord[],
     manufacturerName?: string,
     categoryName?: string,
     clientCompanyId?: string,
@@ -255,7 +253,7 @@ export class PricingService implements OnModuleInit {
       const scopeValue = scopeValues[scopeType];
       if (!scopeValue) continue;
 
-      const candidates = this.rules.filter(
+      const candidates = rules.filter(
         (r) =>
           isValid(r) &&
           r.scopeType === scopeType &&
@@ -270,45 +268,33 @@ export class PricingService implements OnModuleInit {
     return null;
   }
 
-  private findRuleById(ruleId: string): PricingRuleRecord {
-    const rule = this.rules.find((r) => r.id === ruleId);
+  private async findRuleById(ruleId: string): Promise<PricingRuleRecord> {
+    const rule = (await this.currentRules()).find((r) => r.id === ruleId);
     if (!rule) throw new NotFoundException(`Pricing rule ${ruleId} not found`);
     return rule;
   }
 
-  private async persistRule(rule: PricingRuleRecord): Promise<void> {
+  private async persistRule(rule: PricingRuleRecord, operation: 'create' | 'update'): Promise<void> {
     if (!this.prismaService.connectionEnabled) return;
 
-    await this.prismaService.pricingRule.upsert({
-      where: { id: rule.id },
-      update: {
-        name: rule.name,
-        scopeType: rule.scopeType,
-        scopeValue: rule.scopeValue,
-        ruleType: rule.ruleType,
-        ruleValue: rule.ruleValue,
-        priority: rule.priority,
-        validFrom: rule.validFrom ? new Date(rule.validFrom) : null,
-        validUntil: rule.validUntil ? new Date(rule.validUntil) : null,
-        isActive: rule.isActive,
-        notes: rule.notes,
-      },
-      create: {
-        id: rule.id,
-        tenantId: this.tenantContext.getTenantId(),
-        name: rule.name,
-        scopeType: rule.scopeType,
-        scopeValue: rule.scopeValue,
-        ruleType: rule.ruleType,
-        ruleValue: rule.ruleValue,
-        priority: rule.priority,
-        validFrom: rule.validFrom ? new Date(rule.validFrom) : null,
-        validUntil: rule.validUntil ? new Date(rule.validUntil) : null,
-        isActive: rule.isActive,
-        notes: rule.notes,
-        createdBy: rule.createdBy,
-      },
+    const tenantId = this.tenantContext.getTenantId();
+    const data = {
+      name: rule.name, scopeType: rule.scopeType, scopeValue: rule.scopeValue,
+      ruleType: rule.ruleType, ruleValue: rule.ruleValue, priority: rule.priority,
+      validFrom: rule.validFrom ? new Date(rule.validFrom) : null,
+      validUntil: rule.validUntil ? new Date(rule.validUntil) : null,
+      isActive: rule.isActive, notes: rule.notes,
+    };
+    if (operation === 'create') {
+      await this.prismaService.pricingRule.create({
+        data: { ...data, id: rule.id, tenantId, createdBy: rule.createdBy },
+      });
+      return;
+    }
+    const result = await this.prismaService.pricingRule.updateMany({
+      where: { id: rule.id, tenantId }, data,
     });
+    if (!result.count) throw new NotFoundException(`Pricing rule ${rule.id} not found`);
   }
 
   private async writeChangelog(

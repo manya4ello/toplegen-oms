@@ -1,3 +1,5 @@
+import { Prisma } from '@prisma/client';
+import { vatOnNet } from '../vat/vat-amount';
 import type { VatRuleDto } from '../vat/vat.types';
 
 /**
@@ -56,6 +58,10 @@ function sameCountry(
   return Boolean(a && b && a === b);
 }
 
+export function vatRatePercent(rate: number): number {
+  return new Prisma.Decimal(rate).times(100).toNumber();
+}
+
 export function resolveQuotationVatBasis(
   input: QuotationVatBasisInput,
 ): QuotationVatBasisResult {
@@ -64,19 +70,19 @@ export function resolveQuotationVatBasis(
     return {
       basis: 'rule_override',
       rule: input.overrideRule,
-      ratePct: input.overrideRule.rate * 100,
+      ratePct: vatRatePercent(input.overrideRule.rate),
     };
   }
   if (input.counterpartyRule) {
     return {
       basis: 'counterparty_rule',
       rule: input.counterpartyRule,
-      ratePct: input.counterpartyRule.rate * 100,
+      ratePct: vatRatePercent(input.counterpartyRule.rate),
     };
   }
 
-  // Without the buyer's country nothing can be justified — including zero.
-  if (!input.customerCountry?.trim()) {
+  // Both countries are required to distinguish a domestic sale from an export.
+  if (!input.customerCountry?.trim() || !input.tenantCountry?.trim()) {
     return { basis: 'undetermined', rule: null, ratePct: 0 };
   }
 
@@ -88,7 +94,7 @@ export function resolveQuotationVatBasis(
       ? {
           basis: 'domestic',
           rule: input.customerCountryRule,
-          ratePct: input.customerCountryRule.rate * 100,
+          ratePct: vatRatePercent(input.customerCountryRule.rate),
         }
       : { basis: 'undetermined', rule: null, ratePct: 0 };
   }
@@ -103,7 +109,11 @@ export function resolveQuotationVatBasis(
  */
 export function quotationVatAmount(net: number, ratePct: number): number {
   if (!Number.isFinite(net) || !Number.isFinite(ratePct)) return 0;
-  return Math.round(net * (ratePct / 100) * 100) / 100;
+  const rate = new Prisma.Decimal(ratePct).div(100);
+  // Older snapshots multiplied the Decimal(5,4) rule by 100 in binary floating point.
+  const storedRate = rate.toDecimalPlaces(4).toNumber();
+  const decimalRate = storedRate * 100 === ratePct ? storedRate : rate;
+  return vatOnNet(new Prisma.Decimal(net), decimalRate).toNumber();
 }
 
 /**

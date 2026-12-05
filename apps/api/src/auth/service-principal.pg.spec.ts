@@ -177,7 +177,7 @@ pg('service accounts and phone lookup on PostgreSQL', () => {
     const build = () => new QuotationsService(
       { registerQuotation: jest.fn() } as never, db, { getQuotationWorkspace: jest.fn() } as never, audit as never,
       // The real no-rule branch: without a markup rule the selling price is the cost.
-      { getPricingForLine: async (cost: number) => PricingService.prototype.calculatePrice.call({}, cost, null) } as never,
+      { getMinimumMarginPct: () => 10, getPricingForLine: async (cost: number) => PricingService.prototype.calculatePrice.call({}, cost, null, 10) } as never,
       { createAlert: jest.fn(), resolveByEntity: jest.fn() } as never, context as never,
       { createHandoff: jest.fn(), cancelPendingForEntity: jest.fn() } as never,
       { convertCross: jest.fn().mockResolvedValue(333.33), getRateForDate: jest.fn().mockResolvedValue('1') } as never,

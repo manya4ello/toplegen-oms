@@ -20,6 +20,7 @@ import type { AuthUser } from '../auth/auth.types';
 import { PermissionsGuard } from '../auth/permissions.guard';
 import { RequirePermissions } from '../auth/permissions.decorator';
 import { InboxService } from './inbox.service';
+import { InboxWorkMatchService } from './inbox-work-match.service';
 import { InboxDraftService } from './inbox-draft.service';
 import { InboxEntityLinkService } from './inbox-entity-link.service';
 import { InboxSupplierOfferWorkflowService } from './inbox-supplier-offer-workflow.service';
@@ -56,6 +57,7 @@ export class InboxController {
     private readonly entityLinkService: InboxEntityLinkService,
     private readonly supplierOfferWorkflow: InboxSupplierOfferWorkflowService,
     private readonly inboxOutcomeService: InboxOutcomeService,
+    private readonly workMatches: InboxWorkMatchService,
   ) {}
 
   @Get()
@@ -74,6 +76,23 @@ export class InboxController {
       offset,
       limit,
     );
+  }
+
+  @Get('work-match/summary')
+  @RequirePermissions('tasks.oversee','inbox.read')
+  matchSummary(@Query('from') from?: string,@Query('to') to?: string){return this.workMatches.summary(from,to);}
+
+  @Get('work-match/preview')
+  @RequirePermissions('tasks.oversee','inbox.read')
+  matchPreview(@Query('from') from?:string,@Query('to') to?:string,@Query('after') after?:string){return this.workMatches.preview(from,to,after);}
+
+  @Post(':id/work-match/undo')
+  @RequirePermissions('inbox.read','inbox.write')
+  async undoMatch(@Param('id') id:string,@CurrentUser() actor:AuthUser){
+    await this.inboxService.requireThreadCapabilities(id,actor,['read','manage']);
+    await this.workMatches.undo(id,actor);
+    this.inboxService.invalidateCommittedThreadCache(id);
+    return {restored:true};
   }
 
   @Get('metrics')

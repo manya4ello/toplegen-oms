@@ -55,7 +55,7 @@ describe('BUG-241 pre-effect rejections release the idempotency key', () => {
     it('rejects an invalid status before the write', async () => {
       const service = rfqs();
       await expectSameKeyRetryReachesRejection(memoryIdempotency(),
-        () => service.updateStatus(randomUUID(), { status: 'not-a-status' } as never, actor), { status: 404 });
+        () => service.updateStatus(randomUUID(), { status: 'not-a-status' } as never, actor), { status: 400 });
     });
 
     it('rejects append commands before the write', async () => {

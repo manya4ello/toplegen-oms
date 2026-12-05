@@ -382,6 +382,7 @@ model CrmCompany {
   quotationDeliveries      SalesQuotationDelivery[]
   supplierInboundGroups    ExternalInboundGroup[]
   supplierPurchaseOrders   ProcPurchaseOrder[]
+  qualificationDecisions   ProcSupplierQualificationDecision[]
   balanceAdjustments       FinBalanceAdjustment[]
 
   @@unique([tenantId, id], map: "crm_companies_tenant_id_key")
@@ -595,6 +596,10 @@ model CatalogSupplierProductLink {
 }
 
 model SalesIntakeThread {
+  workMatchJson         Json?
+  workMatchState        String?
+  workMatchAppliedAt    DateTime?
+  workMatchRevokedAt    DateTime?
   piiRevision           Int                             @default(0)
   id                    String                          @id @default(uuid()) @db.Uuid
   tenantId              String                          @default("default")
@@ -1429,6 +1434,8 @@ model SalesOrder {
   demandGroup               ProcDemandGroup?          @relation("SalesOrderDemand")
   receivableIntent          FinBalanceEntry?          @relation("SalesOrderReceivableIntent")
   shipments                 LogShipment[]             @relation("SalesOrderShipments")
+  deliveryCommitments       SalesDeliveryCommitment[]
+  deliveryProofs            ShipmentDeliveryProof[]
   inventoryAllocations      LogInventoryAllocation[]
   marginSnapshot            FinMarginSnapshot?
   landedCostAllocations     LandedCostAllocation[]
@@ -1443,6 +1450,89 @@ model SalesOrder {
   @@index([documentStatusLegal])
   @@index([tenantId, companyId, sourceReferenceNormalized])
   @@map("sales_orders")
+}
+
+/// Versions preserve the customer's agreed receipt date and exact line obligations.
+model SalesDeliveryCommitment {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String
+  orderId     String   @db.Uuid
+  revision    Int
+  operationId String   @db.Uuid
+  requestHash String
+  dueDate     String?  @db.VarChar(10)
+  agreedOn    String   @db.VarChar(10)
+  factsHash   String
+  agreedFacts Json
+  timeZone    String?
+  source      String
+  reason      String
+  linesJson   Json
+  actorId     String   @db.Uuid
+  actorName   String
+  recordedAt  DateTime @default(now())
+  order       SalesOrder @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  releases    ShipmentQualityRelease[]
+
+  @@unique([tenantId, orderId, revision])
+  @@unique([tenantId, operationId])
+  @@index([tenantId, dueDate])
+  @@map("sales_delivery_commitments")
+}
+
+model ShipmentQualityRelease {
+  id           String   @id @default(uuid()) @db.Uuid
+  tenantId     String
+  shipmentId   String   @db.Uuid
+  loadId       String
+  orderLineId  String
+  commitmentId String   @db.Uuid
+  loadFactsHash String
+  quantity     Decimal  @db.Decimal(18, 6)
+  consumed     Decimal  @default(0) @db.Decimal(18, 6)
+  finding      String
+  evidence     String
+  operationId  String   @db.Uuid
+  requestHash  String
+  actorId      String   @db.Uuid
+  actorName    String
+  recordedAt   DateTime @default(now())
+  shipment     LogShipment @relation(fields: [shipmentId], references: [id], onDelete: Restrict)
+  commitment   SalesDeliveryCommitment @relation(fields: [commitmentId], references: [id], onDelete: Restrict)
+
+  @@unique([tenantId, operationId])
+  @@index([tenantId, shipmentId, loadId, commitmentId], map: "shipment_quality_releases_tenantId_shipmentId_loadId_commit_idx")
+  @@map("shipment_quality_releases")
+}
+
+model ShipmentDeliveryProof {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String
+  shipmentId  String   @db.Uuid
+  eventId     String
+  orderId     String   @db.Uuid
+  orderLineId String
+  productId   String   @db.Uuid
+  uom         String
+  quantity    Decimal  @db.Decimal(18, 6)
+  receivedOn  String   @db.VarChar(10)
+  receiver    String
+  source      String
+  sourceKey   String
+  operationId String   @db.Uuid
+  requestHash String
+  actorId     String   @db.Uuid
+  actorName   String
+  recordedAt  DateTime @default(now())
+  shipment    LogShipment @relation(fields: [shipmentId], references: [id], onDelete: Restrict)
+
+  order       SalesOrder @relation(fields: [orderId], references: [id], onDelete: Restrict)
+
+  @@unique([tenantId, operationId])
+  @@unique([tenantId, orderId, orderLineId, sourceKey], map: "shipment_delivery_proofs_order_line_source_key")
+  @@unique([tenantId, shipmentId, eventId, sourceKey], map: "shipment_delivery_proofs_tenantId_shipmentId_eventId_source_key")
+  @@index([tenantId, orderId, orderLineId])
+  @@map("shipment_delivery_proofs")
 }
 
 /// Replay record for direct sales-order creation (BUG-205).
@@ -1996,6 +2086,61 @@ model ProcSupplierResponseRevisionLine {
   @@index([inquiryLineId])
   @@index([alternativeProductId])
   @@map("proc_supplier_response_revision_lines")
+}
+
+// Existing installations have no active purchasing scope until an administrator enables one.
+model ProcSupplierQualificationScope {
+  id         String   @id @default(uuid()) @db.Uuid
+  tenantId   String
+  kind       String
+  value      String
+  enabled    Boolean
+  revision   Int
+  updatedAt  DateTime @updatedAt
+  actorId    String   @db.Uuid
+  decisions  ProcSupplierQualificationDecision[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, kind, value])
+  @@map("proc_supplier_qualification_scopes")
+}
+
+model ProcSupplierQualificationDecision {
+  id                String   @id @default(uuid()) @db.Uuid
+  tenantId          String
+  scopeId           String   @db.Uuid
+  supplierCompanyId String   @db.Uuid
+  revision          Int
+  outcome           String
+  criteria          String
+  evidence          String
+  reason            String
+  validFrom         DateTime
+  validUntil        DateTime?
+  reviewDueAt       DateTime?
+  actorId           String   @db.Uuid
+  createdAt         DateTime @default(now())
+  scope             ProcSupplierQualificationScope @relation(fields: [tenantId, scopeId], references: [tenantId, id], onDelete: Restrict)
+  supplier          CrmCompany @relation(fields: [tenantId, supplierCompanyId], references: [tenantId, id], onDelete: Restrict, map: "proc_qualification_supplier_fkey")
+
+  @@unique([tenantId, scopeId, supplierCompanyId, revision], map: "proc_qualification_revision_key")
+  @@index([tenantId, supplierCompanyId, createdAt], map: "proc_qualification_supplier_created_idx")
+  @@map("proc_supplier_qualification_decisions")
+}
+
+model ProcSupplierQualificationCheck {
+  id                String   @id @default(uuid()) @db.Uuid
+  tenantId          String
+  subjectId         String   @db.Uuid
+  action            String
+  supplierCompanyId String?  @db.Uuid
+  actorId           String   @db.Uuid
+  evidenceJson      Json
+  createdAt         DateTime @default(now())
+
+  @@index([tenantId, subjectId, createdAt], map: "proc_qualification_subject_created_idx")
+  @@index([tenantId, supplierCompanyId, createdAt], map: "proc_qualification_check_supplier_idx")
+  @@map("proc_supplier_qualification_checks")
 }
 
 model ProcSupplierOffer {
@@ -2650,6 +2795,8 @@ model LogShipment {
   inventoryMovements     LogInventoryMovement[]
   notificationDeliveries LogShipmentNotificationDelivery[]
   nonEmailDeliveries    LogShipmentNonEmailDelivery[]
+  releaseDecisions      ShipmentQualityRelease[]
+  deliveryProofs        ShipmentDeliveryProof[]
 
   @@unique([externalGroupId, sourcePurchaseOrderId], map: "inbound_group_parent_key")
   @@unique([tenantId, shipmentNo])
@@ -2929,14 +3076,18 @@ model LogInventoryMovement {
   purchaseOrderLineId     String?  @db.Uuid
   salesOrderId            String?  @db.Uuid
   sourceSalesOrderLineId  String?  @db.Uuid
+  sourceMovementId        String?  @db.Uuid
   createdAt               DateTime @default(now())
   updatedAt               DateTime @updatedAt
 
   shipment      LogShipment?      @relation(fields: [shipmentId], references: [id], onDelete: Restrict)
   shipmentLine  LogShipmentLine?  @relation(fields: [shipmentLineId], references: [id], onDelete: Restrict)
   shipmentEvent LogShipmentEvent? @relation(fields: [shipmentEventId], references: [id], onDelete: Restrict)
+  sourceMovement LogInventoryMovement? @relation("QuarantineSource", fields: [sourceMovementId], references: [id], onDelete: Restrict)
+  dispositions LogInventoryMovement[] @relation("QuarantineSource")
 
   @@unique([tenantId, movementNo])
+  @@index([tenantId, sourceMovementId], map: "lim_tenant_source_movement_idx")
   @@index([tenantId])
   @@index([productId])
   @@index([movementType])
@@ -4732,6 +4883,7 @@ model Task {
   creatorId    String?   @db.Uuid
   creatorName  String?
   completedAt  DateTime?
+  correctiveActionJson Json?
 
   // Controlled-work contract. Legacy rows remain controlVersion=0 with
   // unknown nullable values until an explicit activation transition.

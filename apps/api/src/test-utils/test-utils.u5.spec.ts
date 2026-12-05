@@ -2,59 +2,11 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { ForbiddenException } from '@nestjs/common';
-import { TestUtilsController } from './test-utils.controller';
 import { TestUtilsService } from './test-utils.service';
 
 jest.mock('node:fs', () => {
   const actual = jest.requireActual<typeof import('node:fs')>('node:fs');
   return { ...actual, rmSync: jest.fn(actual.rmSync) };
-});
-
-// The RFQ-intake browser specs that used /test/u5-rfq-intake/setup are gone, so
-// the setup fixture itself is no longer covered here. What stays is the route's
-// safety gate (the route still exists) and the shared tenant teardown.
-
-describe('RFQ intake fixture route is locked to the Playwright harness', () => {
-  const originalEnv = { ...process.env };
-  const setup = jest.fn().mockResolvedValue({ tenantId: 'tenant-1' });
-  const controller = new TestUtilsController({
-    setupU5RfqIntake: setup,
-  } as never);
-
-  beforeEach(() => {
-    setup.mockClear();
-    process.env.NODE_ENV = 'test';
-    process.env.PLAYWRIGHT_E2E = 'true';
-    process.env.U5_DB_FIXTURES = 'true';
-    process.env.TEST_CLEANUP_SECRET = 'secret';
-  });
-
-  afterAll(() => {
-    process.env = originalEnv;
-  });
-
-  it.each([
-    ['missing secret', undefined, 'test', 'true', 'true'],
-    ['wrong secret', 'wrong', 'test', 'true', 'true'],
-    ['non-test environment', 'secret', 'production', 'true', 'true'],
-    ['non-Playwright process', 'secret', 'test', 'false', 'true'],
-    ['fixture flag disabled', 'secret', 'test', 'true', 'false'],
-  ])('denies %s', async (_label, secret, nodeEnv, playwright, fixtures) => {
-    process.env.NODE_ENV = nodeEnv;
-    process.env.PLAYWRIGHT_E2E = playwright;
-    process.env.U5_DB_FIXTURES = fixtures;
-
-    await expect(controller.setupU5RfqIntake(secret)).rejects.toBeInstanceOf(
-      ForbiddenException,
-    );
-    expect(setup).not.toHaveBeenCalled();
-  });
-
-  it('serves the fixture when every lock passes', async () => {
-    await expect(controller.setupU5RfqIntake('secret')).resolves.toEqual({
-      tenantId: 'tenant-1',
-    });
-  });
 });
 
 describe('Test tenant teardown', () => {

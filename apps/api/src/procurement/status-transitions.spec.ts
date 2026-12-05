@@ -6,7 +6,7 @@
  * validates the TRANSITION against PO_TRANSITIONS.
  */
 
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import { ProcurementService } from './procurement.service';
 import type { AuthUser } from '../auth/auth.types';
 
@@ -16,18 +16,24 @@ const mockPrisma = {
   connectionEnabled: false,
   connectIfConfigured: jest.fn().mockResolvedValue(false),
 };
-const mockAudit = { recordEvent: jest.fn().mockResolvedValue(undefined) };
+const mockAudit = {
+  recordEvent: jest.fn().mockResolvedValue(undefined),
+  recordEventDurably: jest.fn(),
+};
 const mockAlerts = { createAlert: jest.fn().mockResolvedValue(undefined) };
 const mockSalesOrders = {};
 const mockHandoffs = { createHandoff: jest.fn().mockResolvedValue(null) };
 const mockCompanies = {};
 
-const actor = { id: 'u', login: 'a', displayName: 'A' } as unknown as AuthUser;
+const actor: AuthUser = {
+  id: 'u', tenantId, login: 'a', displayName: 'A',
+  roles: ['buyer'], permissions: ['purchase_order.write'],
+};
 
-function makeService(): ProcurementService {
+function makeService(prisma: { connectionEnabled: boolean } = mockPrisma): ProcurementService {
   return new ProcurementService(
     mockSalesOrders as any,
-    mockPrisma as any,
+    prisma as any,
     mockAudit as any,
     mockAlerts as any,
     mockTenantContext as any,
@@ -59,6 +65,25 @@ function seedPo(service: ProcurementService, status: string) {
     tenantId,
     Promise.resolve({ inquiries: [], offers: [], purchaseOrders: [record] }),
   );
+  return record;
+}
+
+function makeDatabaseFixture() {
+  const tx = {
+    $executeRaw: jest.fn(),
+    procPurchaseOrder: {
+      findFirst: jest.fn().mockResolvedValue({
+        id: 'po-1', tenantId, status: 'received', sourceDemandGroupId: null,
+      }),
+      update: jest.fn(),
+    },
+    procSupplierQualificationScope: { findFirst: jest.fn().mockResolvedValue(null) },
+  };
+  const prisma = {
+    connectionEnabled: true,
+    $transaction: jest.fn(async (callback: (value: typeof tx) => unknown) => callback(tx)),
+  };
+  return { tx, service: makeService(prisma) };
 }
 
 describe('Purchase-order state machine (BUG-149)', () => {
@@ -96,14 +121,26 @@ describe('Purchase-order state machine (BUG-149)', () => {
   });
 
   it('validates the locked database status rather than a warm legacy cache', async () => {
-    const tx = { $executeRaw: jest.fn(), procPurchaseOrder: { findFirst: jest.fn().mockResolvedValue({ id: 'po-1', tenantId, status: 'received', sourceDemandGroupId: null }), update: jest.fn() } };
-    const prisma = { connectionEnabled: true, $transaction: jest.fn(async (callback: (value: typeof tx) => unknown) => callback(tx)) };
-    const service = new ProcurementService(mockSalesOrders as never, prisma as never, mockAudit as never, mockAlerts as never, mockTenantContext as never, mockHandoffs as never, mockCompanies as never);
-    seedPo(service, 'draft');
+    const { tx, service } = makeDatabaseFixture();
+    const cached = seedPo(service, 'draft');
     await expect(service.updatePurchaseOrderStatus('po-1', 'sent', actor)).rejects.toThrow(/received.*sent/);
+    expect(tx.procPurchaseOrder.findFirst).toHaveBeenCalledWith({ where: { id: 'po-1', tenantId } });
     expect(tx.procPurchaseOrder.update).not.toHaveBeenCalled();
     expect(tx.$executeRaw.mock.calls.flatMap(([sql]) => sql.values)).toContain(`purchase-order:${tenantId}:po-1`);
     expect(tx.$executeRaw.mock.invocationCallOrder[0]).toBeLessThan(tx.procPurchaseOrder.findFirst.mock.invocationCallOrder[0]!);
+    expect(cached.purchaseOrder.status).toBe('draft');
+    expect(cached.timeline).toEqual([]);
+    expect(mockAudit.recordEventDurably).not.toHaveBeenCalled();
+  });
+
+  it('refuses a buyer from another tenant before locking or reading the order', async () => {
+    const { tx, service } = makeDatabaseFixture();
+    await expect(service.updatePurchaseOrderStatus('po-1', 'sent', { ...actor, tenantId: 'tenant-2' }))
+      .rejects.toThrow(ForbiddenException);
+    expect(tx.$executeRaw).not.toHaveBeenCalled();
+    expect(tx.procPurchaseOrder.findFirst).not.toHaveBeenCalled();
+    expect(tx.procPurchaseOrder.update).not.toHaveBeenCalled();
+    expect(mockAudit.recordEventDurably).not.toHaveBeenCalled();
   });
 });
 

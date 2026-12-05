@@ -61,11 +61,12 @@ describe('AI provider routing screen', () => {
     global.fetch = originalFetch;
   });
 
-  async function open(routeResponse?: () => Response) {
+  async function open(routeResponse?: () => Response, profile = provider, modelList?: () => Response) {
     const fetcher = jest.fn().mockImplementation(async (url: string, init?: RequestInit) => {
       if (init?.method === 'PATCH') return routeResponse?.() ?? jsonResponse({});
       if (url.endsWith('/settings/ai')) return jsonResponse({ aiEnabled: true, aiConsentGivenAt: '2026-07-15T08:00:00.000Z' });
-      if (url.endsWith('/ai/admin/providers')) return jsonResponse({ providers: [provider], routes: [route] });
+      if (url.endsWith('/ai/admin/providers')) return jsonResponse({ providers: [profile], routes: [route] });
+      if (url.endsWith('/models') && modelList) return modelList();
       if (url.endsWith('/ai/admin/templates')) return jsonResponse(templates);
       if (url.endsWith('/ai/admin/employees')) return jsonResponse([employee]);
       if (url.includes('/ai/admin/metrics')) return jsonResponse(metrics);
@@ -78,6 +79,30 @@ describe('AI provider routing screen', () => {
   }
   const patches = (fetcher: jest.Mock) => fetcher.mock.calls.filter(([, init]) => init?.method === 'PATCH');
   const saveRoute = () => user.click(screen.getAllByRole('button', { name: 'Save route' })[0] as HTMLElement);
+
+  it('refreshes account models and saves a newly published ID without changing other routes', async () => {
+    let models = ['gpt-6-luna'];
+    const calls = jest.fn(() => jsonResponse({ models }));
+    const fetcher = await open(undefined, { ...provider, kind: 'openai' }, calls);
+    await screen.findAllByRole('option', { name: 'GPT-6 Luna' });
+    models = ['gpt-6-luna', 'gpt-7-example'];
+    await user.click(screen.getByRole('button', { name: 'Refresh model list' }));
+    const [option] = await screen.findAllByRole('option', { name: 'gpt-7-example' });
+    await user.selectOptions(option!.parentElement!, 'gpt-7-example');
+    await saveRoute();
+    expect(JSON.parse(patches(fetcher)[0][1].body)).toEqual({providerProfileId: provider.id, model: 'gpt-7-example'});
+    expect(calls.mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('retains the saved model and accepts manual entry when discovery fails', async () => {
+    const fetcher = await open(undefined, { ...provider, kind: 'openai' }, () => jsonResponse({}, 503));
+    await screen.findByText('Could not load available models. You can enter a model ID.');
+    const select = screen.getAllByDisplayValue('qwen3:8b')[0]!;
+    await user.selectOptions(select, '');
+    await user.type(screen.getByRole('textbox', { name: 'Model' }), 'gpt-new');
+    await saveRoute();
+    expect(JSON.parse(patches(fetcher)[0][1].body).model).toBe('gpt-new');
+  });
 
   it('shows a provider only as redacted credential state, an employee whose evaluation went stale, the success rate and every role template', async () => {
     await open();
