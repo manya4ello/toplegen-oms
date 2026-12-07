@@ -21,7 +21,9 @@ export function QualityActionPanel({ task, saving, onSave }: {
   const external = record?.sourceKind === "audit" || record?.sourceKind === "software_defect";
   const [expanded, setExpanded] = useState(false);
   const [required, setRequired] = useState(true);
-  const [outcome, setOutcome] = useState<QualityOutcome>("insufficient");
+  const [selection, setSelection] = useState<{ revision: number; outcome: QualityOutcome }>();
+  const outcome = selection && selection.revision === record?.revision ? selection.outcome : "insufficient";
+  const latestReview = record?.review;
   if (!record && (!editable || task.sourceType !== "manual" || task.sourceId || !task.isControlled || !task.assigneeId || ["done", "canceled"].includes(task.status))) return null;
   if (!record && !expanded) return <Button onClick={() => setExpanded(true)}>{c.start}</Button>;
 
@@ -58,9 +60,13 @@ export function QualityActionPanel({ task, saving, onSave }: {
   const reviews = task.history.filter(e => e.eventType === "corrective_action_verify");
   return <section className="rounded-card border border-border-1 bg-surface p-5">
     <h2 className="text-base font-semibold">{c.title}{record && <span className="ms-2 text-sm font-normal text-text-2">{c[record.phase]}</span>}</h2>
+    {latestReview && <div className="mt-3 border-b border-border-1 pb-3 text-sm">
+      <h3 className="font-semibold">{c.latestReview} · {c[latestReview.outcome]}</h3>
+      <p className="mt-1 whitespace-pre-wrap break-words text-text-2">{latestReview.observation}</p>
+    </div>}
     {record && <dl className="mt-3 space-y-2 text-sm">{summaries.map(([label, value]) =>
       <div key={String(label)}><dt className="font-medium">{label}</dt><dd className="whitespace-pre-wrap break-words text-text-2">{value}</dd></div>)}</dl>}
-    {!!reviews.length && <details className="mt-3 text-sm" open={record?.phase === "closed"}><summary>{c.history}</summary><ul className="mt-2 space-y-2">{reviews.map(e => {
+    {!!reviews.length && <details className="mt-3 text-sm"><summary>{c.history}</summary><ul className="mt-2 space-y-2">{reviews.map(e => {
       const snapshot = e.detail?.correctiveAction as typeof record;
       const review = snapshot?.review;
       return review && <li key={e.id}><strong>{c[review.outcome]}</strong> · {review.actorName} · <time dateTime={review.at}>{new Date(review.at).toLocaleString(locale)}</time>
@@ -75,9 +81,11 @@ export function QualityActionPanel({ task, saving, onSave }: {
         {record.phase === "assessment" && !required ? textArea("rationale") : <>
           {textArea("cause", record.plan?.cause)}{textArea("similarCases", record.plan?.similarCases)}
           {textArea("measure", record.plan?.measure)}{textArea("criterion", record.plan?.criterion)}
-          <label className="block text-sm font-medium">{c.dueDate}<input type="date" className={control} name="dueDate" required /></label></>}
+          <label className="block text-sm font-medium">{c.dueDate}<input type="date" className={control} name="dueDate" required
+            defaultValue={record.phase === "rework" ? task.dueDate?.slice(0, 10) : undefined} /></label></>}
       </> : <>
-        <label className="block text-sm font-medium">{c.verify}<select className={control} value={outcome} onChange={e => setOutcome(e.target.value as QualityOutcome)}>
+        <label className="block text-sm font-medium">{c.verify}<select className={control} value={outcome}
+          onChange={e => setSelection({ revision: record.revision, outcome: e.target.value as QualityOutcome })}>
           {outcomes.map(result => <option key={result} value={result}>{c[result]}</option>)}</select></label>
         {textArea("observation")}
         {outcome !== "effective" && <label className="block text-sm font-medium">{c.nextDueDate}<input className={control} type="date" name="nextDueDate" required /></label>}

@@ -28,6 +28,8 @@ import {
   validateInboundEmailAttachmentEnvelope,
 } from '../common/inbound-email-attachment-admission';
 
+import { admitExtraction } from './extraction/inbox-extraction-admission';
+
 const MANIFEST_LEASE_MS = 60_000;
 const LOSER_WAIT_ATTEMPTS = 20;
 const LOSER_WAIT_MS = 50;
@@ -42,6 +44,7 @@ export interface IngestInboundEmailAttachmentsInput {
   providerMessageId: string;
   rfcMessageId?: string | null;
   ownerUserId: string;
+  ordinaryArrival?: boolean;
   attachments: readonly IncomingEmailAttachmentEnvelope[];
   loadAttachment?: IncomingEmailAttachmentLoader;
 }
@@ -374,6 +377,9 @@ export class InboxEmailAttachmentService {
             emailAttachmentFailureDetail: inspection.failureDetail,
           },
         });
+        if (input.ordinaryArrival && inspection.status === 'accepted' && inspection.descriptorCount === 0) {
+          await admitExtraction(tx, tenantId, { threadId: input.threadId, messageId: input.messageId }, 'automatic');
+        }
         if (
           inspection.status === 'accepted' &&
           inspection.descriptorCount > 0

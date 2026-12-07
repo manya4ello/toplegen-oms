@@ -634,6 +634,7 @@ model SalesIntakeThread {
   cleanupItems          InboxCleanupItem[]
   readStates            InboxThreadRead[]
   extractionJobs        EmailExtractionJob[]
+  extractionAutomationTasks EmailExtractionAutomationTask[]
 
   @@unique([tenantId, id], map: "sales_intake_threads_tenant_id_key")
   @@index([tenantId])
@@ -763,6 +764,7 @@ model SalesIntakeMessage {
   thread                            SalesIntakeThread              @relation(fields: [threadId], references: [id], onDelete: Cascade)
   emailAttachments                  SalesIntakeEmailAttachment[]
   extractionJobs                    EmailExtractionJob[]
+  extractionAutomationTasks EmailExtractionAutomationTask[]
   supplierResponses                 ProcSupplierResponse[]
   deliveryAttempts                  CommunicationDeliveryAttempt[]
   operationalLinks                  CommunicationMessageLink[]
@@ -775,7 +777,48 @@ model SalesIntakeMessage {
   @@map("sales_intake_messages")
 }
 
-/// One user-triggered, one-message product extraction. The source body is never
+/// Installation approval and the UTC-day reservation counter. No policy rows are seeded.
+model EmailExtractionAutomationPolicy {
+  tenantId        String   @id
+  automatic       Boolean  @default(false)
+  bulk            Boolean  @default(false)
+  connectorId     String
+  actorId         String   @db.Uuid
+  enabledSince    DateTime @default(now())
+  dailyTokenLimit Int      @default(0)
+  budgetDay       DateTime? @db.Date
+  reservedTokens  Int      @default(0)
+  tasks           EmailExtractionAutomationTask[]
+
+  @@map("email_extraction_automation_policies")
+}
+
+/// One admission per source. Interrupted or uncertain paid calls require manual recovery.
+model EmailExtractionAutomationTask {
+  id             String   @id @default(uuid()) @db.Uuid
+  tenantId       String
+  threadId       String   @db.Uuid
+  messageId      String   @db.Uuid
+  actorId        String   @db.Uuid
+  connectorId    String
+  mode           String
+  sourceVersion  String
+  bodyHash       String   @db.VarChar(64)
+  status         String   @default("queued")
+  reservedTokens Int      @default(0)
+  createdAt      DateTime @default(now())
+  leaseUntil     DateTime?
+  policy         EmailExtractionAutomationPolicy @relation(fields: [tenantId], references: [tenantId], onDelete: Cascade)
+  thread         SalesIntakeThread @relation(fields: [tenantId, threadId], references: [tenantId, id], onDelete: Cascade)
+  message        SalesIntakeMessage @relation(fields: [threadId, messageId], references: [threadId, id], onDelete: Cascade)
+
+  @@unique([tenantId, messageId])
+  @@index([status, createdAt, id])
+  @@index([tenantId, status])
+  @@map("email_extraction_automation_tasks")
+}
+
+/// One fenced, one-message product extraction. The source body is never
 /// copied here; only its hash, bounded-call metadata, and extracted fields are
 /// retained. One tenant/message pair can have only one durable extraction.
 model EmailExtractionJob {

@@ -28,6 +28,8 @@ export const TENANT_SCOPED_MODELS = new Set([
   'CatalogProduct',
   'SalesIntakeThread',
   'EmailExtractionJob',
+  'EmailExtractionAutomationPolicy',
+  'EmailExtractionAutomationTask',
   'EmailExtractedItem',
   'EmailExtractionReview',
   'EmailExtractionReviewRevision',

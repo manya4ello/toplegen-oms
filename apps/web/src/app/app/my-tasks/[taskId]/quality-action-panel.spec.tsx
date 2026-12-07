@@ -33,3 +33,24 @@ it('shows the existing assessment to a reader without a mutation control', () =>
   expect(screen.getByText('Ten correct reports')).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Record' })).toBeNull();
 });
+
+it('shows recurrence evidence and carries the promised review date into rework', () => {
+  const save = jest.fn();
+  const record = task.correctiveAction!;
+  const { rerender } = render(<QualityActionPanel task={task} saving={false} onSave={save} />);
+  fireEvent.change(screen.getByLabelText('Verification outcome'), { target: { value: 'ineffective' } });
+  const review = { outcome: 'ineffective' as const, observation: 'One report omitted its last page',
+    at: '2099-10-01T00:00:00.000Z', actorId: 'reviewer', actorName: 'Quality reviewer' };
+  const rework = { ...task, dueDate: '2099-10-10T00:00:00.000Z', correctiveAction: { ...record, revision: 3, phase: 'rework' as const, review } };
+  rerender(<QualityActionPanel task={rework} saving={false} onSave={save} />);
+  expect(screen.getByRole('heading', { name: 'Latest verification · Problem persists' })).toBeTruthy();
+  expect(screen.getByText(review.observation).closest('details')).toBeNull();
+  expect((screen.getByLabelText('Verification deadline') as HTMLInputElement).value).toBe('2099-10-10');
+  fireEvent.change(screen.getByLabelText('Action taken'), { target: { value: 'Validate the last page before publishing' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Record' }));
+  expect(save).toHaveBeenCalledWith({ action: 'plan', revision: 3, ...record.plan,
+    measure: 'Validate the last page before publishing', dueDate: '2099-10-10' });
+
+  rerender(<QualityActionPanel task={{ ...rework, correctiveAction: { ...record, revision: 4, review } }} saving={false} onSave={save} />);
+  expect((screen.getByLabelText('Verification outcome') as HTMLSelectElement).value).toBe('insufficient');
+});

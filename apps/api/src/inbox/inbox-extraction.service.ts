@@ -53,6 +53,7 @@ import { CompanyMatcherService } from './extraction/company-matcher.service';
 import { InboxCandidateRerankProvider } from './extraction/inbox-candidate-rerank.provider';
 import type { MatchedInboxItem, ProductMatchCandidate } from './extraction/inbox-candidates.types';
 import { appliedPolicy, INBOX_MATCHER_VERSION, matchingStaleness, projectSenderReceipt, readMatchingReceipt, senderMetadataHash, type InboxMatchingReceipt } from './extraction/inbox-candidates-receipt';
+import { AutomationStop, type ExtractionAutomationGuard } from './extraction/inbox-extraction-automation.types';
 import { buildExtractionReviewBaseline } from './extraction/inbox-extraction-review-snapshot';
 
 const MAX_OUTPUT_TOKENS = 1_800;
@@ -80,6 +81,7 @@ type Attempt = {
   senderText: string | null;
   senderHash: string;
   prepared?: PreparedInboxSources;
+  automation?: ExtractionAutomationGuard;
 };
 
 @Injectable()
@@ -121,10 +123,12 @@ export class InboxExtractionService {
     messageId: string,
     actor: AuthUser,
     request?: ExtractionRequest,
+    automation?: ExtractionAutomationGuard,
   ) {
     const options = parseExtractionRequest(request);
     const refresh = options && 'mode' in options ? options : undefined;
     const snapshot = await this.capture(threadId, messageId, actor);
+    automation?.assertSource(snapshot);
     const existing = await this.findJob(actor.tenantId, messageId);
     if (
       refresh &&
@@ -135,7 +139,7 @@ export class InboxExtractionService {
     if (existing) {
       if (!refresh && !this.sameSource(existing, snapshot))
         throw this.sourceChanged();
-      if (!refresh && existing.status === 'completed')
+      if (automation || (!refresh && existing.status === 'completed'))
         return this.toResponse(existing, snapshot, actor);
       if (existing.status === 'processing') {
         const now = await this.databaseTime(this.prisma);
@@ -194,6 +198,7 @@ export class InboxExtractionService {
       sourceContentHash: snapshot.sourceHash,
       snapshot,
       actor,
+      automation,
       senderText: snapshot.message.senderText,
       senderHash: senderMetadataHash(snapshot.message.senderText),
     };
@@ -260,7 +265,11 @@ export class InboxExtractionService {
         } : undefined;
         // Parent authority rows precede the job lock; errors propagate unchanged.
         // After this await there is no asynchronous gap before the paid SDK call.
-        await this.assertOwned(attempt);
+        // UTF-8 request bytes conservatively cover byte-fallback tokenizers. Add the
+        // explicit completion limit and a framing allowance. Keep uncertain spend charged.
+        const reserveTokens = automation && chatRequest && !stopped()
+          ? Buffer.byteLength(JSON.stringify(chatRequest), 'utf8') + MAX_OUTPUT_TOKENS + 1024 : undefined;
+        await this.assertOwned(attempt, reserveTokens);
         if (stopped()) {
           prepared.windows = [];
           prepared.inputCharCount = 0;
@@ -384,6 +393,13 @@ export class InboxExtractionService {
         items: matched,
       });
       return this.toResponse(job, snapshot, actor);
+    } catch (error) {
+      if (error instanceof AutomationStop) {
+        // Only an owned job may be released. Revoked mailbox access or changed
+        // source can also preclude that update; its original lease then expires.
+        await this.markFailed({ ...attempt, automation: undefined }, 'AUTOMATION_' + error.outcome.toUpperCase());
+      }
+      throw error;
     } finally {
       clearTimeout(timer);
     }
@@ -537,9 +553,10 @@ export class InboxExtractionService {
       return { job, token: null, generation };
     }
   }
-  private async assertOwned(attempt: Attempt) {
+  private async assertOwned(attempt: Attempt, reserveTokens?: number) {
     await this.prisma.$transaction(async (tx) => {
-      await this.access.requireThreadCapability(attempt.actor, attempt.snapshot.threadId, 'read', tx);
+      if (attempt.automation) await this.fenceSources(attempt, tx);
+      else await this.access.requireThreadCapability(attempt.actor, attempt.snapshot.threadId, 'read', tx);
       await this.lockJob(tx, attempt.tenantId, attempt.jobId);
       const now = await this.databaseTime(tx);
       const job = await tx.emailExtractionJob.findFirst({
@@ -554,6 +571,10 @@ export class InboxExtractionService {
         },
       });
       if (!job) throw this.attemptLost();
+      if (attempt.automation) {
+        await attempt.automation.authorize(tx, reserveTokens);
+        if (!job.leaseUntil || job.leaseUntil <= await this.databaseTime(tx)) throw this.attemptLost();
+      }
     });
   }
   private async fenceSources(attempt: Attempt, tx: Prisma.TransactionClient) {
@@ -576,6 +597,7 @@ export class InboxExtractionService {
       actor,
       tx,
     );
+    attempt.automation?.assertSource(current);
     if (current.sourceHash !== snapshot.sourceHash) throw this.sourceChanged();
     if (senderMetadataHash(current.message.senderText) !== attempt.senderHash)
       throw this.sourceChanged();
@@ -769,6 +791,7 @@ export class InboxExtractionService {
         where: { tenantId: attempt.tenantId, id: attempt.jobId },
       });
       if (!job?.leaseUntil) throw this.attemptLost();
+      await attempt.automation?.authorize(tx);
       const claimed = await tx.emailExtractionJob.updateMany({
         where: {
           tenantId: attempt.tenantId,

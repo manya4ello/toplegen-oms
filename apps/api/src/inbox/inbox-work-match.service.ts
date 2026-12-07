@@ -1,14 +1,22 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
 } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import {
+  Prisma,
+  type CaptureRecord,
+  type SalesIntakeThread,
+} from '@prisma/client';
+import { randomBytes } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type { AuthUser } from '../auth/auth.types';
 import { CaptureService } from '../capture/capture.service';
 import { TenantContextService } from '../common/tenant-context.service';
 import { PrismaService } from '../database/prisma.service';
+import { EmailConnectorAccessService } from '../email/email-connector-access.service';
+import { decryptToken, encryptToken } from '../email/gmail.adapter';
 import { TasksService } from '../tasks/tasks.service';
 import { assessEmail } from './inbox-work-evidence';
 import { recheckSince, type WorkMatch } from './inbox-work-match';
@@ -23,33 +31,82 @@ const selectDecision = {
   workMatchAppliedAt: true,
   workMatchRevokedAt: true,
 };
+const previewPageSize = 25;
+const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 export function matchWindow() {
   const days = Number(process.env.INBOX_MATCH_WORKDAYS ?? 3);
   return Number.isInteger(days) && days >= 1 && days <= 30 ? days : 3;
 }
 export function matchPeriod(from?: string, to?: string) {
   const end = new Date();
-  const startStr =
-      from ?? recheckSince(end, matchWindow()).toISOString().slice(0, 10),
-    endStr = to ?? end.toISOString().slice(0, 10);
-  const start = new Date(startStr + 'T00:00:00Z'),
-    until = new Date(endStr + 'T23:59:59.999Z');
-  if (
-    ![startStr, endStr].every((s) => /^\d{4}-\d{2}-\d{2}$/.test(s)) ||
-    !Number.isFinite(+start + +until) ||
-    start > until ||
-    +until - +start > 366 * 86400000
-  )
+  const startDay =
+    from ?? recheckSince(end, matchWindow()).toISOString().slice(0, 10);
+  const endDay = to ?? end.toISOString().slice(0, 10);
+  const start = utcReportDate(startDay, '00:00:00.000');
+  const until = utcReportDate(endDay, '23:59:59.999');
+  if (start > until || +until - +start > 366 * 86400000)
     throw new BadRequestException('Invalid report period');
   return { gte: start, lte: until };
 }
+
+function utcReportDate(day: string, time: string) {
+  if (
+    typeof day !== 'string' ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(day) ||
+    day.startsWith('0000-')
+  )
+    throw new BadRequestException('Invalid report period');
+  const date = new Date(`${day}T${time}Z`);
+  if (!Number.isFinite(+date) || date.toISOString().slice(0, 10) !== day)
+    throw new BadRequestException('Invalid report period');
+  return date;
+}
+
+type PreviewItem = {
+  threadId: string;
+  subject: string | null;
+  createdAt: Date;
+  state: WorkMatch['state'];
+  reasons: string[];
+  targetNumber?: string;
+  closure?: { eligible: true } | { eligible: false; reason: string };
+};
+
+type ClosableThread = Pick<
+  SalesIntakeThread,
+  'status' | 'linkedEntityType' | 'workMatchRevokedAt' | 'workMatchAppliedAt'
+>;
+
+function closureBlock(
+  thread: ClosableThread,
+  capture: Pick<CaptureRecord, 'disposition' | 'escapedDetectedAt'> | null,
+) {
+  if (thread.workMatchRevokedAt) return 'match_revoked';
+  if (thread.workMatchAppliedAt) return 'match_already_applied';
+  if (!['new', 'open'].includes(thread.status)) return 'thread_not_open';
+  if (
+    thread.linkedEntityType &&
+    !['task', 'capture'].includes(thread.linkedEntityType)
+  )
+    return 'thread_already_linked';
+  if (!capture) return 'capture_missing_or_ambiguous';
+  if (capture.escapedDetectedAt || capture.disposition === 'escaped')
+    return 'capture_escaped';
+  if (capture.disposition && !['controlled_new', 'clarification_visible'].includes(capture.disposition))
+    return 'capture_not_open';
+  return null;
+}
+
 @Injectable()
 export class InboxWorkMatchService {
+  private readonly previewCursorKey = randomBytes(32).toString('hex');
+
   constructor(
     private readonly db: PrismaService,
     private readonly ctx: TenantContextService,
     private readonly capture: CaptureService,
     private readonly tasks: TasksService,
+    private readonly emailAccess: EmailConnectorAccessService,
   ) {}
   private get tenantId() {
     return this.ctx.getTenantId();
@@ -112,23 +169,13 @@ export class InboxWorkMatchService {
             primaryEntityId: id,
           },
         });
-        let close =
-          apply &&
-          !!cap &&
-          !cap.escapedDetectedAt &&
-          ['new', 'open'].includes(thread.status) &&
-          (!thread.linkedEntityType ||
-            ['task', 'capture'].includes(thread.linkedEntityType));
+        let close = apply && !closureBlock(thread, cap);
         if (
           cap?.controlledTaskId &&
           target &&
           (apply || (changed && result.state === 'differences'))
         ) {
-          const task = await tx.task.findFirst({
-            where: { tenantId, id: cap.controlledTaskId },
-            select: { status: true },
-          });
-          if (close && task?.status === 'open') {
+          if (close) {
             const actor: AuthUser = {
               id: 'inbox-match',
               tenantId,
@@ -143,12 +190,13 @@ export class InboxWorkMatchService {
                 taskId: cap.controlledTaskId,
                 captureId,
                 durableSourceId: thread.messages[0]!.id,
+                requireOpen: true,
               },
               actor,
               tx,
             );
             close = canceled.status === 'canceled';
-          } else close = false;
+          }
           if (
             !close &&
             (changed ||
@@ -338,24 +386,141 @@ export class InboxWorkMatchService {
       to: period.lte,
     };
   }
-  async preview(from?: string, to?: string, after?: string) {
-    if (after && !/^[\da-f-]{36}$/i.test(after))
-      throw new BadRequestException('Invalid cursor');
+  async preview(actor: AuthUser, from?: string, to?: string, after?: string) {
+    const tenantId = this.tenantId;
+    if (actor.tenantId !== tenantId) throw new ForbiddenException('Invalid Inbox tenant');
+    const period = matchPeriod(from, to);
+    const scope = JSON.stringify([tenantId, actor.id, period.gte, period.lte]);
+    let anchor = new Date();
+    let lastId: string | undefined;
+    if (after !== undefined) {
+      try {
+        if (typeof after !== 'string' || after.length > 1024) throw new Error();
+        const cursor = JSON.parse(
+          decryptToken(after, this.previewCursorKey),
+        ) as {
+          scope: string;
+          anchor: string;
+          lastId: string;
+        };
+        anchor = new Date(cursor.anchor);
+        if (
+          cursor.scope !== scope ||
+          !uuid.test(cursor.lastId) ||
+          !Number.isFinite(+anchor)
+        )
+          throw new Error();
+        lastId = cursor.lastId;
+      } catch {
+        throw new BadRequestException('Invalid or expired cursor');
+      }
+    }
     const threads = await this.db.salesIntakeThread.findMany({
       where: {
-        tenantId: this.tenantId,
+        tenantId,
         sourceType: 'email',
         status: { not: 'archived' },
-        createdAt: matchPeriod(from, to),
-        ...(after ? { id: { gt: after } } : {}),
+        createdAt: {
+          gte: period.gte,
+          lte: new Date(Math.min(+period.lte, +anchor)),
+        },
+        messages: { none: { direction: 'incoming', persistedAt: { gt: anchor } } },
+        ...(lastId ? { id: { gt: lastId } } : {}),
       },
       orderBy: { id: 'asc' },
-      take: 26,
-      select: { id: true },
+      take: previewPageSize + 1,
+      select: {
+        id: true,
+        subject: true,
+        createdAt: true,
+        workMatchRevokedAt: true,
+        workMatchAppliedAt: true,
+        status: true,
+        linkedEntityType: true,
+        messages: {
+          where: { direction: 'incoming' },
+          take: 2,
+          select: { id: true },
+        },
+      },
     });
-    const counts = { handled: 0, differences: 0, new: 0 };
-    for (const t of threads.slice(0, 25))
-      counts[(await assessEmail(this.db, this.tenantId, t.id)).state]++;
-    return { counts, next: threads.length > 25 ? threads[24]!.id : null };
+    const page = threads.slice(0, previewPageSize);
+    const readable = await this.emailAccess.filterReadableThreadIds(
+      actor,
+      page.map((thread) => thread.id),
+    );
+    const counts = { handled: 0, wouldClose: 0, differences: 0, new: 0 };
+    const items: PreviewItem[] = [];
+    for (const thread of page) {
+      const result = await assessEmail(this.db, tenantId, thread.id).catch((error: unknown) => {
+        if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') return null;
+        throw error;
+      });
+      if (!result) continue;
+      counts[result.state]++;
+      let closure: PreviewItem['closure'];
+      if (result.state === 'handled') {
+        const reason = await this.previewClosureBlock(thread);
+        closure = reason ? { eligible: false, reason } : { eligible: true };
+        if (closure.eligible) counts.wouldClose++;
+      }
+      if (!readable.has(thread.id)) continue;
+      items.push({
+        threadId: thread.id,
+        subject: thread.subject,
+        createdAt: thread.createdAt,
+        state: result.state,
+        reasons: result.reasons,
+        targetNumber: result.target?.number,
+        closure,
+      });
+    }
+    return {
+      counts,
+      items,
+      from: period.gte,
+      to: period.lte,
+      next:
+        threads.length > previewPageSize
+          ? encryptToken(
+              JSON.stringify({ scope, anchor, lastId: page.at(-1)!.id }),
+              this.previewCursorKey,
+            )
+          : null,
+    };
+  }
+
+  private async previewClosureBlock(
+    thread: ClosableThread & { id: string; messages: { id: string }[] },
+  ) {
+    const records = await this.db.captureRecord.findMany({
+      where: {
+        tenantId: this.tenantId,
+        primaryEntityType: 'inbox_thread',
+        primaryEntityId: thread.id,
+      },
+      select: {
+        id: true,
+        disposition: true,
+        escapedDetectedAt: true,
+        controlledTaskId: true,
+      },
+      take: 2,
+    });
+    const capture = records.length === 1 ? records[0]! : null;
+    const reason = closureBlock(thread, capture);
+    if (reason) return reason;
+    if (thread.messages.length !== 1) return 'multiple_messages';
+    if (!capture?.controlledTaskId) return null;
+    const task = await this.tasks.inspectFalsePositiveCaptureTask(
+      {
+        taskId: capture.controlledTaskId,
+        captureId: capture.id,
+        durableSourceId: thread.messages[0]!.id,
+        requireOpen: true,
+      },
+      this.db,
+    );
+    return task.status === 'eligible' ? null : task.reasonCode;
   }
 }

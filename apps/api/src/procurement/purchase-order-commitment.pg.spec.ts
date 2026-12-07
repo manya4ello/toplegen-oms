@@ -998,9 +998,52 @@ describePostgres('purchase-order commitment PostgreSQL contract', () => {
     const converted = await convert();
     expect(converted.purchaseOrders).toHaveLength(1);
     const poId = converted.purchaseOrders[0]!.id;
-    await decide(supplierAId,3,'exception',{validFrom:'2020-01-01T00:00:00Z',validUntil:'2020-02-01T00:00:00Z'});
     const message = evidence(1,'qualification-send');
     const send = () => service.send(poId,message,actor,'qualification-send');
+    // Let the same exception expire after conversion, without changing its revision.
+    jest.useFakeTimers({ now: new Date('2099-01-01T00:00:00Z'), doNotFake: [
+      'nextTick', 'queueMicrotask', 'setImmediate', 'clearImmediate', 'setTimeout', 'clearTimeout',
+      'setInterval', 'clearInterval', 'hrtime', 'performance',
+    ] });
+    try {
+      await expect(send()).rejects.toMatchObject({response: {reason: 'expired'}});
+    } finally { jest.useRealTimers(); }
+    const po = await prisma.procPurchaseOrder.findUniqueOrThrow({where: {id: poId}});
+    const snapshots = po.linesJson as Prisma.InputJsonObject[];
+    // A retained order can also contain a snapshot-only line without a catalogued substitute.
+    await prisma.procPurchaseOrder.update({where: {id: poId}, data: {linesJson: [
+      ...snapshots, {id: randomUUID(), productId: sku.id, isSubstitution: true, alternativeProductName: 'Unmapped kit'},
+    ]}});
+    await expect(send()).rejects.toMatchObject({response: {reason: 'product_unverified'}});
+    expect(await prisma.procPurchaseOrderCommunication.count({where: {tenantId,purchaseOrderId:poId}})).toBe(0);
+
+    const retainedAlternative = await prisma.catalogProduct.create({data: {tenantId,
+      defaultName:'Retained alternate fitting',categoryName:'Fittings',baseUomCode:'pcs'}});
+    const retainedOffer = await prisma.procSupplierOffer.create({ data: { tenantId, offerNo: randomUUID(), inquiryId: inquiry.id,
+      supplierInquiryId: inquiry.id, supplierCompanyName: inquiry.supplierCompanyName, status: 'selected', totalAmount: 'USD 20.00',
+      currencyCode: 'USD', leadTimeDays: 1, linkedOrderNo: orderNo, paymentTerms: 'Net 30', incoterm: 'EXW' } });
+    const retainedOfferLine = await prisma.procSupplierOfferLine.create({data: {offerId:retainedOffer.id,
+      productId:sku.id, alternativeProductId:retainedAlternative.id, description:'Alternate fitting',unitPrice:20}});
+    const retainedScope = await qualifications.setScope({kind:'product',value:retainedAlternative.id,enabled:true,
+      expectedRevision:0,reason:'Check the alternate fitting'},actor);
+    await qualifications.recordDecision(supplierAId,{...base,scopeId:retainedScope.id,expectedRevision:0,outcome:'approved'},actor);
+    await qualifications.recordDecision(supplierAId,{...base,scopeId:retainedScope.id,expectedRevision:1,outcome:'blocked'},actor);
+    const mixedSnapshots = [...snapshots, {id: randomUUID(), productId: sku.id, isSubstitution: false,
+      sourceOfferLineId: retainedOfferLine.id }];
+    await prisma.procPurchaseOrder.update({where: {id: poId}, data: {linesJson: mixedSnapshots}});
+    // A same-tenant offer outside the PO's sources cannot supply this line.
+    await expect(send()).rejects.toMatchObject({response: {reason:'product_unverified'}});
+    await prisma.procPurchaseOrder.update({where: {id: poId}, data: {sourceOfferJson: {
+      ...(po.sourceOfferJson as Prisma.InputJsonObject), sources: [{id:offer.id},{id:retainedOffer.id}],
+    }}});
+    await expect(send()).rejects.toMatchObject({response: {code:'SUPPLIER_QUALIFICATION_REQUIRED',
+      scopeKind:'product',scopeValue:retainedAlternative.id,reason:'blocked'}});
+    expect(await prisma.procPurchaseOrder.findUnique({where: {id:poId}})).toMatchObject({status:'draft',sentAt:null});
+    expect(await prisma.procPurchaseOrderOperation.count({where: {tenantId,purchaseOrderId:poId,kind:'send'}})).toBe(0);
+    expect(await prisma.procPurchaseOrderCommunication.count({where: {tenantId,purchaseOrderId:poId}})).toBe(0);
+    await prisma.procPurchaseOrder.update({where: {id: poId}, data: {linesJson: snapshots,
+      sourceOfferJson: po.sourceOfferJson as Prisma.InputJsonObject }});
+    await decide(supplierAId,3,'exception',{validFrom:'2020-01-01T00:00:00Z',validUntil:'2020-02-01T00:00:00Z'});
     await expect(send()).rejects.toMatchObject({response: {reason:'expired'}});
     expect(await prisma.procPurchaseOrderCommunication.count({where: {tenantId,purchaseOrderId:poId}})).toBe(0);
     // Hold the real decision transaction after its insert, before COMMIT.

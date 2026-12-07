@@ -113,7 +113,16 @@ export async function checkPurchasingQualification(tx: Tx, actor: AuthUser, comm
     evidenceJson: checks as Prisma.InputJsonValue } });
 }
 
-type Po = { id: string; supplierCompanyId: string | null; sourceOfferId: string | null; linesJson: Prisma.JsonValue };
+type Po = { id: string; supplierCompanyId: string | null; sourceOfferId: string | null;
+  sourceOfferJson?: Prisma.JsonValue; linesJson: Prisma.JsonValue };
+
+function jsonObject(value: Prisma.JsonValue | undefined): Prisma.JsonObject | null {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
+}
+
+function jsonUuid(value: Prisma.JsonValue | undefined): string | null {
+  return typeof value === 'string' && qualificationUuid.test(value) ? value.toLowerCase() : null;
+}
 
 /** Legacy offers may have only a display name. Never infer the supplier from that text. */
 export async function qualificationSupplierForOffer(tx: Tx, tenantId: string, offerId: string | null) {
@@ -134,21 +143,37 @@ export async function checkPurchaseOrder(tx: Tx, po: Po, actor: AuthUser, action
     select: { id: true } })) return;
   const lines = await tx.procPurchaseOrderLine.findMany({ where: { tenantId: actor.tenantId, purchaseOrderId: po.id },
     select: { id: true, productId: true, sourceOfferLine: { select: { alternativeProductId: true, productId: true } } } });
-  const legacy = Array.isArray(po.linesJson) ? po.linesJson.map((line) =>
-    line && typeof line === 'object' && !Array.isArray(line) && !line.isSubstitution && typeof line.productId === 'string'
-      ? line.productId : null) : [];
   const supplier = po.supplierCompanyId ?? await qualificationSupplierForOffer(tx, actor.tenantId, po.sourceOfferId);
-  const textSubstitutions = new Set(Array.isArray(po.linesJson) ? po.linesJson.flatMap((line) =>
-    line && typeof line === 'object' && !Array.isArray(line) && line.isSubstitution && typeof line.id === 'string'
-      ? [line.id] : []) : []);
-  // A retained PO can name the requested SKU while its reviewed offer names a
-  // substitute. Include both identified products so a narrow scope cannot be
-  // bypassed through a mismatch between the two documents.
-  const products = lines.length ? lines.flatMap<string | null>((item) => {
-    if (textSubstitutions.has(item.id)) return [null];
-    const reviewed = item.sourceOfferLine?.alternativeProductId ?? item.sourceOfferLine?.productId;
-    return qualificationProducts(reviewed, item.productId);
-  }) : legacy;
+  const products = lines.flatMap(item => qualificationProducts(
+    item.sourceOfferLine?.alternativeProductId ?? item.sourceOfferLine?.productId, item.productId));
+  const normalizedIds = new Set(lines.map(line => line.id));
+  const snapshots = Array.isArray(po.linesJson) ? po.linesJson.map(jsonObject) : [];
+  const snapshotOfferLineIds = snapshots.flatMap(line => {
+    const id = normalizedIds.has(jsonUuid(line?.id) ?? '') ? null : jsonUuid(line?.sourceOfferLineId);
+    return id ? [id] : [];
+  });
+  const sources = jsonObject(po.sourceOfferJson)?.sources;
+  const sourceOfferIds = [po.sourceOfferId, ...(Array.isArray(sources) ? sources.map(source => jsonUuid(jsonObject(source)?.id)) : [])]
+    .filter((id): id is string => id !== null);
+  const reviewedLines = snapshotOfferLineIds.length && sourceOfferIds.length ? await tx.procSupplierOfferLine.findMany({
+    where: { id: { in: snapshotOfferLineIds }, offerId: { in: sourceOfferIds }, offer: { tenantId: actor.tenantId } },
+    select: { id: true, alternativeProductId: true, productId: true },
+  }) : [];
+  const reviewedProducts = new Map(reviewedLines.map(line => [line.id, line.alternativeProductId ?? jsonUuid(line.productId)]));
+  // Some retained orders have normalized rows for only part of the original document.
+  for (const line of snapshots) {
+    if (!line || line.isSubstitution) {
+      products.push(null);
+    } else if (line.sourceOfferLineId != null && !normalizedIds.has(jsonUuid(line.id) ?? '')) {
+      const reviewed = reviewedProducts.get(jsonUuid(line.sourceOfferLineId) ?? '');
+      if (reviewed) products.push(...qualificationProducts(reviewed, jsonUuid(line.productId)));
+      else products.push(null);
+    } else if (typeof line.productId === 'string') {
+      products.push(line.productId.toLowerCase());
+    } else if (!normalizedIds.has(jsonUuid(line.id) ?? '')) {
+      products.push(null);
+    }
+  }
   if (!lines.length && po.sourceOfferId) {
     const offerLines = await tx.procSupplierOfferLine.findMany({ where: { offerId: po.sourceOfferId,
       offer: { tenantId: actor.tenantId } }, select: { productId: true, alternativeProductId: true } });

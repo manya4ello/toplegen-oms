@@ -425,7 +425,7 @@ export class DeliveryQualityService {
       end = dateValue(to);
     if (start > end) throw new BadRequestException('Invalid report period');
     const now = new Date();
-    const [orders, legacyLinks] = await this.db.$transaction(
+    const [orders, fallbackLinks] = await this.db.$transaction(
       [
         this.db.salesOrder.findMany({
           where: { tenantId, status: { not: 'draft' } },
@@ -436,7 +436,7 @@ export class DeliveryQualityService {
             origin: true,
             linesJson: true,
             linkedShipmentsJson: true,
-            shipments: { select: { id: true } },
+            shipments: { select: { id: true, direction: true } },
             deliveryCommitments: {
               where: { tenantId },
               orderBy: { revision: 'asc' },
@@ -458,16 +458,30 @@ export class DeliveryQualityService {
           orderBy: { orderNo: 'asc' },
         }),
         this.db.logShipment.findMany({
-          where: { tenantId, direction: 'legacy', sourceSalesOrderId: null },
-          select: { linkedSalesOrderNo: true, linkedSalesOrderJson: true },
+          where: { tenantId, direction: { not: 'incoming' }, sourceSalesOrderId: null },
+          select: {
+            linkedSalesOrderNo: true, linkedSalesOrderJson: true,
+            lines: {
+              where: { tenantId, inventoryAllocation: { tenantId } },
+              select: { inventoryAllocation: { select: { salesOrderId: true } } },
+            },
+          },
         }),
       ],
       { isolationLevel: 'RepeatableRead' },
     );
-    const legacyOrderIds = new Set(
-      legacyLinks.map((link) => (link.linkedSalesOrderJson as { id?: string } | null)?.id),
-    );
-    const legacyOrderNumbers = new Set(legacyLinks.map((link) => link.linkedSalesOrderNo));
+    const fallbackOrderIds = new Set<string>();
+    const fallbackOrderNumbers = new Set<string>();
+    for (const link of fallbackLinks) {
+      for (const line of link.lines) {
+        if (line.inventoryAllocation) fallbackOrderIds.add(line.inventoryAllocation.salesOrderId);
+      }
+      if (link.linkedSalesOrderNo) fallbackOrderNumbers.add(link.linkedSalesOrderNo);
+      const snapshot = link.linkedSalesOrderJson;
+      if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) continue;
+      if (typeof snapshot.id === 'string') fallbackOrderIds.add(snapshot.id.toLowerCase());
+      if (typeof snapshot.orderNo === 'string') fallbackOrderNumbers.add(snapshot.orderNo);
+    }
     const unclassified: Array<{ id: string; orderNo: string }> = [];
     const rows: Array<{
       id: string;
@@ -498,16 +512,18 @@ export class DeliveryQualityService {
       }
       if (due.dueDate < start || due.dueDate > end || due.dueDate >= calendarDay(now, due.timeZone)) continue;
       const lines = order.linesJson as unknown as SalesOrderLine[];
+      const inboundIds = new Set(order.shipments.filter(s => s.direction === 'incoming').map(s => s.id));
       const noDispatch =
         !isHistoricalSalesOrder(order) &&
         ['confirmed', 'in_progress', 'partially_sourced', 'fully_sourced'].includes(order.status) &&
-        !order.shipments.length &&
-        !legacyOrderIds.has(order.id) &&
-        !legacyOrderNumbers.has(order.orderNo) &&
+        inboundIds.size === order.shipments.length &&
+        !fallbackOrderIds.has(order.id) &&
+        !fallbackOrderNumbers.has(order.orderNo) &&
         Array.isArray(order.linkedShipmentsJson) &&
-        !order.linkedShipmentsJson.length &&
-        lines.length > 0 &&
-        lines.every((line) => line.shippedQty === 0 && line.deliveredQty === 0);
+        order.linkedShipmentsJson.every(link => link && typeof link === 'object' && !Array.isArray(link) &&
+          typeof link.id === 'string' && inboundIds.has(link.id.toLowerCase())) &&
+        Array.isArray(lines) && lines.length > 0 &&
+        lines.every((line) => line?.shippedQty === 0 && line.deliveredQty === 0);
       rows.push({
         id: order.id,
         orderNo: order.orderNo,

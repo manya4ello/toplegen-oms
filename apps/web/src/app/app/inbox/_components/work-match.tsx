@@ -70,7 +70,33 @@ const copy: Record<string, [string, string, string]> = {
     "Manual review required",
     "נדרשת בדיקה ידנית",
   ],
+  match_revoked: ["Пометка снята", "Match revoked", "ההתאמה בוטלה"],
+  match_already_applied: ["Совпадение уже применено", "Match already applied", "ההתאמה כבר הוחלה"],
+  thread_not_open: ["Письмо вне очереди открытых", "Email is outside the open queue", "ההודעה מחוץ לתור הפתוח"],
+  thread_already_linked: ["Письмо уже связано с записью", "Email already linked to a record", "ההודעה כבר מקושרת לרשומה"],
+  capture_missing_or_ambiguous: ["Нет однозначной записи разбора", "No unique intake record", "אין רישום קליטה יחיד"],
+  capture_escaped: ["Разбор ранее вышел из-под контроля", "Intake previously escaped tracking", "הטיפול יצא ממעקב בעבר"],
+  capture_not_open: ["Разбор в другом состоянии", "Intake is outside the active queue", "הקליטה מחוץ לתור הפעיל"],
+  task_missing: ["Не найдена задача", "Task missing", "לא נמצאה משימה"],
+  task_not_open: ["Задача вне очереди открытых", "Task is outside the open queue", "המשימה מחוץ לתור הפתוח"],
+  task_already_canceled: ["Задача уже отменена", "Task already canceled", "המשימה כבר בוטלה"],
+  task_already_completed: ["Задача уже выполнена", "Task already completed", "המשימה כבר הושלמה"],
+  task_non_inbox_source: ["Задача создана вне разбора письма", "Task created outside email intake", "המשימה נוצרה מחוץ לקליטת הדואר"],
+  task_business_linked: ["Задача уже связана с рабочей записью", "Task already linked to a business record", "המשימה כבר מקושרת לרשומה עסקית"],
+  task_human_modified: ["С задачей работал сотрудник", "Staff activity on the task", "עובד טיפל במשימה"],
+  task_protected_handoff: ["Передача задачи уже принята или эскалирована", "Task handoff accepted or escalated", "העברת המשימה התקבלה או הוסלמה"],
 };
+
+export function formatWorkMatchReasons(reasons: string[], locale: string) {
+  const index = locale === "ru" ? 0 : locale === "he" ? 2 : 1;
+  return reasons
+    .map((reason) => {
+      const [code, ...rest] = reason.split(":");
+      return [copy[code!]?.[index] ?? code, ...rest].join(" · ");
+    })
+    .join(", ");
+}
+
 export function WorkMatchPanel({
   match,
   locale,
@@ -117,14 +143,7 @@ export function WorkMatchPanel({
         )}
       </strong>
       {match.target && <span> · {match.target.number}</span>}
-      <p>
-        {match.reasons
-          .map((reason) => {
-            const [code, ...rest] = reason.split(":");
-            return [t(code!), ...rest].join(" · ");
-          })
-          .join(", ")}
-      </p>
+      <p>{formatWorkMatchReasons(match.reasons, locale)}</p>
       {canWrite && match.applied && !match.revoked && (
         <button
           type="button"

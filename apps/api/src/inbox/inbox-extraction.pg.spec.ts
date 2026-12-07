@@ -4,9 +4,18 @@ import {
   ForbiddenException,
   NotFoundException,
 } from '@nestjs/common';
+import { TenantContextService } from '../common/tenant-context.service';
+import { AuditService } from '../users/audit.service';
+import { RequestContextService } from '../common/request-context.service';
+import { AuthService } from '../auth/auth.service';
+import type { EmailConnectorAccessService } from '../email/email-connector-access.service';
+import { InboxExtractionWorkerService } from './extraction/inbox-extraction-worker.service';
+import { admitExtraction } from './extraction/inbox-extraction-admission';
+import { InboxExtractionQueueService } from './extraction/inbox-extraction-queue.service';
 import type { Prisma } from '@prisma/client';
 import type { AuthUser } from '../auth/auth.types';
 import { PrismaService } from '../database/prisma.service';
+import { InboxEmailAttachmentService } from './inbox-email-attachment.service';
 import { InboxExtractionService } from './inbox-extraction.service';
 import { InboxExtractionSourceService } from './extraction/inbox-extraction-source.service';
 import { ProductMatcherService } from './extraction/product-matcher.service';
@@ -135,6 +144,9 @@ describePostgres('FEAT-066 inbox extraction PostgreSQL contract', () => {
       direction?: string;
       sourceType?: string;
       foreign?: boolean;
+      connectorId?: string;
+      unsealed?: boolean;
+      receivedAt?: Date;
     } = {},
   ) {
     const f = {
@@ -158,12 +170,14 @@ describePostgres('FEAT-066 inbox extraction PostgreSQL contract', () => {
         direction: options.direction ?? 'incoming',
         bodyText: options.bodyText ?? BODY,
         senderText: 'buyer@example.com',
-        emailAttachmentDescriptorCount: 0,
-        emailAttachmentDescriptorHash: 'sealed-empty',
-        emailAttachmentDescriptorSealedAt: new Date(),
-        emailAttachmentDescriptorStatus: 'accepted',
-        emailAttachmentDeclaredTotalSize: 0n,
-        receivedAt: new Date(),
+        emailAttachmentDescriptorCount: options.unsealed ? null : 0,
+        emailAttachmentDescriptorHash: options.unsealed ? null : 'sealed-empty',
+        emailAttachmentDescriptorSealedAt: options.unsealed ? null : new Date(),
+        emailAttachmentDescriptorStatus: options.unsealed ? null : 'accepted',
+        emailAttachmentDeclaredTotalSize: options.unsealed ? null : 0n,
+        receivedAt: options.receivedAt ?? new Date(),
+        channel: options.connectorId ? 'email' : undefined,
+        connectorId: options.connectorId,
       },
     });
     fixtures.push(f);
@@ -193,7 +207,7 @@ describePostgres('FEAT-066 inbox extraction PostgreSQL contract', () => {
     const products = new ProductMatcherService(client, context as never);
     const rerank = new InboxCandidateRerankProvider(factory as never);
     const service = new InboxExtractionService(
-      { requireThreadCapability: access } as never,
+      { requireThreadCapability: (threadId: string, user: AuthUser, capability: 'read') => access(user, threadId, capability) } as never,
       client,
       factory as never,
       sources,
@@ -227,6 +241,232 @@ describePostgres('FEAT-066 inbox extraction PostgreSQL contract', () => {
     });
     return { ...result, started: started.promise };
   }
+
+  describe('Parent U6 body-only coordinator', () => {
+    const context = new TenantContextService();
+    const flag = process.env.INBOX_EXTRACTION_AUTOMATION;
+    const connectorId = randomUUID();
+    const role = `automation-${randomUUID()}`;
+    let queue: InboxExtractionQueueService;
+    let access: EmailConnectorAccessService;
+    let auth: AuthService;
+    const policyData = { tenantId, connectorId, actorId: actor.id, dailyTokenLimit: 1_000_000,
+      automatic: true, bulk: true, enabledSince: new Date(Date.now() - 1000) };
+    beforeAll(async () => {
+      await prisma.authRole.create({ data: { code: role, displayName: role, tenantId, description: 'Synthetic coordinator operator', permissionsJson: actor.permissions } });
+      await prisma.authUser.create({ data: { id: actor.id, tenantId, displayName: 'Synthetic reviewer',
+        login: randomUUID(), rolesJson: [role], isActive: true } });
+      await prisma.emailConnector.create({ data: { id: connectorId, tenantId, provider: 'SMTP_IMAP', ownership: 'ORGANIZATION',
+        providerMailboxId: randomUUID(), canonicalEmail: 'fixture@example.test', lifecycle: 'ACTIVE' } });
+      await prisma.emailConnectorGrant.create({ data: { tenantId, connectorId, userId: actor.id, canRead: true } });
+      access = new (jest.requireActual('../email/email-connector-access.service').EmailConnectorAccessService)(prisma);
+    });
+    beforeEach(async () => {
+      process.env.INBOX_EXTRACTION_AUTOMATION = 'true';
+      await prisma.tenant.update({ where: { id: tenantId }, data: { aiEnabled: true } });
+      await prisma.emailExtractionAutomationPolicy.deleteMany({ where: { tenantId } });
+      await prisma.emailExtractionAutomationPolicy.create({ data: policyData });
+      auth = new AuthService(prisma, {} as never, {} as never, context, {} as never, {} as never);
+      await auth.reloadFromDb();
+      queue = new InboxExtractionQueueService(prisma, context, access, auth, new AuditService(prisma, context, new RequestContextService()));
+    });
+    afterAll(() => {
+      if (flag === undefined) delete process.env.INBOX_EXTRACTION_AUTOMATION;
+      else process.env.INBOX_EXTRACTION_AUTOMATION = flag;
+    });
+    function automationHarness() {
+      const h = harness();
+      h.access.mockImplementation(access.requireThreadCapability.bind(access));
+      const worker = new InboxExtractionWorkerService(prisma, context, { isSingleCompany: true, selectedTenantId: tenantId } as never,
+        auth, access, h.service);
+      return { h, worker };
+    }
+    function admit(f: { threadId: string; messageId: string }) {
+      return prisma.$transaction(tx => admitExtraction(tx, tenantId, f, 'automatic'));
+    }
+    function bulk(f: { threadId: string; messageId: string }) {
+      const messages = [{ threadId: f.threadId, messageId: f.messageId }];
+      return context.run(tenantId, () => queue.enqueueBulk(actor, { messages }));
+    }
+    function receipt(f: { threadId: string; messageId: string }) {
+      return context.run(tenantId, () => queue.receipt(actor, f.threadId, f.messageId));
+    }
+
+    it('configures through an audited compare-and-set, preserving reservations across pause/resume', async () => {
+      const admin = { ...actor, permissions: [...actor.permissions, 'settings.manage' as const] };
+      await prisma.emailExtractionAutomationPolicy.delete({ where: { tenantId } });
+      const values = { actorId: actor.id, connectorId, dailyTokenLimit: 10_000, automatic: false, bulk: true, expectedEnabledSince: null };
+      await expect(context.run(tenantId, () => queue.configure(actor, values))).rejects.toBeInstanceOf(ForbiddenException);
+      process.env.INBOX_EXTRACTION_AUTOMATION = 'false';
+      await expect(context.run(tenantId, () => queue.configure(admin, values))).rejects.toBeInstanceOf(ForbiddenException);
+      process.env.INBOX_EXTRACTION_AUTOMATION = 'true';
+      const first = await context.run(tenantId, () => queue.configure(admin, values));
+      await expect(context.run(tenantId, () => queue.configure(admin, values))).rejects.toBeInstanceOf(ConflictException);
+      const f = await fixture({ connectorId });
+      await bulk(f);
+      await prisma.emailExtractionAutomationPolicy.update({ where: { tenantId }, data: { reservedTokens: 3500 } });
+      await context.run(tenantId, () => queue.pause(admin));
+      const { policy } = await context.run(tenantId, () => queue.policy(admin));
+      expect(policy).toMatchObject({ automatic: false, bulk: false, reservedTokens: 3500 });
+      expect(await receipt(f)).toMatchObject({ status: 'cancelled' });
+      expect(policy!.enabledSince.getTime()).toBeGreaterThan(first.enabledSince.getTime());
+      await context.run(tenantId, () => queue.configure(admin, { ...values, expectedEnabledSince: policy!.enabledSince.toISOString() }));
+      expect(await bulk(f)).toMatchObject({ messages: [{ status: 'cancelled' }] });
+      expect(await prisma.authAuditEvent.count({ where: { tenantId, entityType: 'email_extraction_automation' } })).toBeGreaterThanOrEqual(3);
+    });
+
+    it('rolls back the whole batch on an inaccessible reference and checks the ten-message bound', async () => {
+      const local = await fixture({ connectorId });
+      const foreign = await fixture({ foreign: true, connectorId });
+      const refs = [local, foreign].map(({ threadId, messageId }) => ({ threadId, messageId }));
+      await expect(context.run(tenantId, () => queue.enqueueBulk(actor, { messages: refs }))).rejects.toBeInstanceOf(NotFoundException);
+      await expect(context.run(tenantId, () => queue.enqueueBulk(actor, { messages: Array.from({ length: 11 }, () => refs[0]) }))).rejects.toThrow('1 to 10');
+      expect(await prisma.emailExtractionAutomationTask.count({ where: { tenantId } })).toBe(0);
+    });
+
+    it('records queue saturation and permits explicit bulk recovery before any paid dispatch', async () => {
+      const f = await fixture({ connectorId });
+      const messages = Array.from({ length: 50 }, () => ({ id: randomUUID(), threadId: f.threadId, direction: 'incoming', bodyText: BODY, receivedAt: new Date() }));
+      await prisma.salesIntakeMessage.createMany({ data: messages });
+      await prisma.emailExtractionAutomationTask.createMany({ data: messages.map(message => ({ tenantId, messageId: message.id,
+        threadId: f.threadId, actorId: actor.id, connectorId, mode: 'automatic', bodyHash: '1'.repeat(64), sourceVersion: 'fixture' })) });
+      expect(await admit(f)).toBe('queue_full');
+      expect(await receipt(f)).toMatchObject({ status: 'queue_full', reservedTokens: 0 });
+      await prisma.emailExtractionAutomationTask.updateMany({ where: { tenantId, messageId: messages[0]!.id }, data: { status: 'cancelled' } });
+      expect(await admit(f)).toBe('queue_full');
+      expect(await bulk(f)).toMatchObject({ messages: [{ status: 'queued' }] });
+    });
+
+    it('admits only on first successful ordinary seal, resumes admission after a pre-seal failure and never scans sealed history', async () => {
+      const ingest = new InboxEmailAttachmentService(prisma, context, {} as never, {} as never, {} as never);
+      const f = await fixture({ connectorId, unsealed: true });
+      const options = { threadId: f.threadId, messageId: f.messageId, provider: 'imap' as const, connectorId,
+        providerMessageId: randomUUID(), ownerUserId: actor.id, attachments: [], ordinaryArrival: true };
+      await context.run(tenantId, () => ingest.ingest(options));
+      await context.run(tenantId, () => ingest.ingest(options));
+      expect(await receipt(f)).toMatchObject({ status: 'queued' });
+      const off = await fixture({ connectorId, unsealed: true });
+      const other = { ...options, threadId: off.threadId, messageId: off.messageId };
+      process.env.INBOX_EXTRACTION_AUTOMATION = 'false';
+      await context.run(tenantId, () => ingest.ingest(other));
+      process.env.INBOX_EXTRACTION_AUTOMATION = 'true';
+      await context.run(tenantId, () => ingest.ingest(other));
+      await expect(receipt(off)).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('leaves an existing manual attempt authoritative, even when it later completes', async () => {
+      const f = await fixture({ connectorId });
+      const { h, worker } = automationHarness();
+      const pending = pendingProvider(h);
+      const manual = h.service.extractMessage(f.threadId, f.messageId, actor);
+      await pending.started;
+      await bulk(f);
+      await worker.runOne();
+      expect(await receipt(f)).toMatchObject({ status: 'existing_job', reservedTokens: 0 });
+      pending.resolve(completion());
+      await manual;
+      expect((await snapshot(f.messageId)).status).toBe('completed');
+      expect(h.provider).toHaveBeenCalledTimes(1);
+    });
+
+    it('honors both off switches, explicitly selected IDs, and the automatic new-arrival cutoff', async () => {
+      const f = await fixture({ connectorId, receivedAt: new Date(0) });
+      expect(await admit(f)).toBe('ineligible');
+      process.env.INBOX_EXTRACTION_AUTOMATION = 'false';
+      expect(await bulk(f)).toMatchObject({ messages: [{ status: 'disabled' }] });
+      process.env.INBOX_EXTRACTION_AUTOMATION = 'true';
+      await prisma.emailExtractionAutomationPolicy.delete({ where: { tenantId } });
+      expect(await bulk(f)).toMatchObject({ messages: [{ status: 'disabled' }] });
+      expect(await prisma.emailExtractionAutomationTask.count({ where: { tenantId } })).toBe(0);
+      await prisma.emailExtractionAutomationPolicy.create({ data: policyData });
+      expect(await bulk(f)).toMatchObject({ messages: [{ status: 'queued' }] });
+      expect(await bulk(await fixture({ connectorId, direction: 'outgoing' }))).toMatchObject({ messages: [{ status: 'ineligible' }] });
+      await expect(bulk(await fixture({ connectorId, foreign: true }))).rejects.toBeInstanceOf(NotFoundException);
+      await expect(context.run(foreignTenantId, () => queue.enqueueBulk(actor, { messages: [{ threadId: f.threadId, messageId: f.messageId }] }))).rejects.toBeInstanceOf(ForbiddenException);
+    });
+
+    it('coalesces arrival, bulk, manual overlap and restart; charges one dispatch and only publishes advisory evidence', async () => {
+      const f = await fixture({ connectorId });
+      const { h, worker } = automationHarness();
+      const pending = pendingProvider(h);
+      await Promise.all([admit(f), bulk(f), admit(f)]);
+      expect(await prisma.emailExtractionAutomationTask.count({ where: { tenantId } })).toBe(1);
+      const run = worker.runOne();
+      await Promise.race([pending.started, run.then(async () => { throw new Error('Worker exited before dispatch: ' + JSON.stringify(await receipt(f))); })]);
+      const restart = automationHarness();
+      await restart.worker.runOne();
+      expect(restart.h.provider).not.toHaveBeenCalled();
+      expect(await h.service.extractMessage(f.threadId, f.messageId, actor)).toMatchObject({ status: 'processing' });
+      pending.resolve(completion());
+      await run;
+      const result = await receipt(f);
+      expect(result).toMatchObject({ status: 'completed' });
+      expect(result.reservedTokens).toBeGreaterThan(1800);
+      expect((await prisma.emailExtractionAutomationPolicy.findUniqueOrThrow({ where: { tenantId } })).reservedTokens).toBe(result.reservedTokens);
+      await bulk(f);
+      await restart.worker.runOne();
+      expect(h.provider).toHaveBeenCalledTimes(1);
+      expect(restart.h.provider).not.toHaveBeenCalled();
+      expect((await snapshot(f.messageId)).items).toHaveLength(1);
+      expect(await prisma.emailExtractionAction.count({ where: { tenantId } })).toBe(0);
+    });
+
+    it('denies over-budget calls and uses the UTC day to reset old reservations', async () => {
+      const { h, worker } = automationHarness();
+      const f = await fixture({ connectorId });
+      await bulk(f);
+      await prisma.emailExtractionAutomationPolicy.update({ where: { tenantId }, data: { dailyTokenLimit: 1 } });
+      await worker.runOne();
+      expect(await receipt(f)).toMatchObject({ status: 'budget_denied', reservedTokens: 0 });
+      expect(h.provider).not.toHaveBeenCalled();
+      const next = await fixture({ connectorId });
+      await bulk(next);
+      await prisma.emailExtractionAutomationPolicy.update({ where: { tenantId }, data: {
+        dailyTokenLimit: 30_000, budgetDay: new Date('2001-01-01'), reservedTokens: 30_000 } });
+      await worker.runOne();
+      expect(await receipt(next)).toMatchObject({ status: 'completed' });
+      expect(h.provider).toHaveBeenCalledTimes(1);
+    });
+
+    it('honors actor and consent revocation before dispatch', async () => {
+      const { h, worker } = automationHarness();
+      for (const target of ['grant', 'consent', 'role'] as const) {
+        const f = await fixture({ connectorId });
+        await bulk(f);
+        if (target === 'grant') await prisma.emailConnectorGrant.updateMany({ where: { tenantId, connectorId }, data: { isActive: false } });
+        if (target === 'consent') await prisma.tenant.update({ where: { id: tenantId }, data: { aiEnabled: false } });
+        if (target === 'role') await prisma.authUser.update({ where: { id: actor.id }, data: { rolesJson: [] } });
+        await worker.runOne();
+        await prisma.emailConnectorGrant.updateMany({ where: { tenantId, connectorId }, data: { isActive: true } });
+        await prisma.tenant.update({ where: { id: tenantId }, data: { aiEnabled: true } });
+        await prisma.authUser.update({ where: { id: actor.id }, data: { rolesJson: [role] } });
+        expect(await receipt(f)).toMatchObject({ status: 'denied', reservedTokens: 0 });
+      }
+      expect(h.provider).not.toHaveBeenCalled();
+    });
+
+    it.each(['expired', 'pause'] as const)('fences delayed completion after %s and preserves uncertain spend', async loss => {
+      const f = await fixture({ connectorId });
+      const { h, worker } = automationHarness();
+      const pending = pendingProvider(h);
+      await bulk(f);
+      const run = worker.runOne();
+      await Promise.race([pending.started, run.then(async () => { throw new Error('Worker exited before dispatch: ' + JSON.stringify(await receipt(f))); })]);
+      if (loss === 'expired') {
+        await prisma.$executeRaw`UPDATE email_extraction_automation_tasks SET "leaseUntil" = clock_timestamp()
+          WHERE "tenantId" = ${tenantId} AND "messageId" = ${f.messageId}::uuid`;
+        await automationHarness().worker.runOne();
+      } else {
+        await context.run(tenantId, () => queue.pause({ ...actor, permissions: ['settings.manage'] }));
+      }
+      pending.resolve(completion());
+      await run;
+      expect(await receipt(f)).toMatchObject({ status: loss === 'expired' ? 'interrupted' : 'cancelled' });
+      expect((await receipt(f)).reservedTokens).toBeGreaterThan(0);
+      expect((await snapshot(f.messageId)).items).toHaveLength(0);
+      expect(h.provider).toHaveBeenCalledTimes(1);
+    });
+  });
 
   async function expectLost(result: Promise<unknown>) {
     const error: unknown = await result;

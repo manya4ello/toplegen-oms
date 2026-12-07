@@ -95,7 +95,7 @@ export default async function InventoryMovementDetailPage({
                 <p className="font-mono text-xs uppercase tracking-[0.22em] text-slate-500">Reference</p>
                 <div className="mt-4 grid gap-2 text-sm text-slate-700">
                   {workspace.movement.sourceMovementId
-                    ? <Link className="text-accent underline" href={'/app/inventory-movements/' + encodeURIComponent(workspace.movement.sourceMovementId)}>
+                    ? <Link className="text-accent underline" prefetch={false} href={'/app/inventory-movements/' + encodeURIComponent(workspace.movement.sourceMovementId)}>
                       {copy.original} · <bdi>{workspace.movement.referenceLabel}</bdi>
                     </Link>
                     : <p>{workspace.movement.referenceLabel}</p>}

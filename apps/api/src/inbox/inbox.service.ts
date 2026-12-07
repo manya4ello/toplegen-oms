@@ -1219,6 +1219,8 @@ export class InboxService implements OnModuleInit {
           providerMessageId: identity.providerMessageId,
           rfcMessageId: data.rfcMessageId ?? null,
           ownerUserId: ownerUserId ?? `connector:${identity.connectorId}`,
+          ordinaryArrival: capture?.capture.disposition !== 'history_deferred' &&
+            this.machineMessagePolicy?.classify(data).kind === 'ordinary',
           attachments: data.attachments ?? [],
           loadAttachment: data.attachmentLoader,
         });

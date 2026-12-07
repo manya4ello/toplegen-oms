@@ -132,6 +132,9 @@ pg('customer agreement, legacy issue and proof in PostgreSQL', () => {
     await db.shipmentQualityRelease.deleteMany({ where: { tenantId } });
     await db.salesDeliveryCommitment.deleteMany({ where: { tenantId } });
     await db.logInventoryMovement.deleteMany({ where: { tenantId } });
+    await db.logShipmentLine.deleteMany({ where: { tenantId } });
+    await db.logInventoryAllocation.deleteMany({ where: { tenantId } });
+    await db.logShipmentOperation.deleteMany({ where: { tenantId } });
     await db.logShipment.deleteMany({ where: { tenantId } });
     await db.salesOrder.deleteMany({ where: { tenantId } });
     await db.catalogProduct.update({ where: { id: productId }, data: { tracksBatch: false } });
@@ -247,6 +250,56 @@ pg('customer agreement, legacy issue and proof in PostgreSQL', () => {
       },
     });
   }
+
+  it('distinguishes supplier inbound transport from a legacy customer shipment linked only by order number', async () => {
+    const { factsHash } = await quality.order(orderId, actor);
+    await quality.commit(orderId, { ...proposal, expectedFactsHash: factsHash, operationId: randomUUID() }, actor);
+    await seedPhysicalShipment();
+    const report = () => quality.performance('2024-02-01', '2024-02-29', actor);
+    await db.logShipment.update({ where: { id: shipmentId }, data: {
+      direction: 'incoming', sourceSalesOrderId: orderId,
+    } });
+    await db.salesOrder.update({ where: { id: orderId }, data: { linkedShipmentsJson: [{ id: shipmentId }] } });
+    expect(await report()).toMatchObject({ n: 1, f: 1, u: 0 });
+    await db.salesOrder.update({ where: { id: orderId }, data: { linkedShipmentsJson: [{ id: randomUUID() }] } });
+    expect(await report()).toMatchObject({ n: 1, f: 0, u: 1 });
+    await db.salesOrder.update({ where: { id: orderId }, data: { linkedShipmentsJson: [] } });
+    await db.logShipment.update({ where: { id: shipmentId }, data: {
+      direction: 'legacy', sourceSalesOrderId: null, linkedSalesOrderJson: { orderNo: 'SO-1' },
+    } });
+    expect(await report()).toMatchObject({ n: 1, f: 0, u: 1 });
+    await db.logShipment.update({ where: { id: shipmentId }, data: { linkedSalesOrderJson: { orderNo: 'SO-2' } } });
+    expect(await report()).toMatchObject({ n: 1, f: 1, u: 0 });
+    await db.salesOrder.update({ where: { id: orderId }, data: { linesJson: [null] } });
+    expect(await report()).toMatchObject({ n: 1, f: 0, u: 1 });
+  });
+
+  it('keeps an outbound shipment in the report when only its document or allocation links the order', async () => {
+    const { factsHash } = await quality.order(orderId, actor);
+    await quality.commit(orderId, { ...proposal, expectedFactsHash: factsHash, operationId: randomUUID() }, actor);
+    await seedPhysicalShipment();
+    const report = () => quality.performance('2024-02-01', '2024-02-29', actor);
+    await db.logShipment.update({ where: { id: shipmentId }, data: { direction: 'outgoing' } });
+    expect(await report()).toMatchObject({ f: 0, u: 1 });
+
+    await db.logShipment.update({ where: { id: shipmentId }, data: { linkedSalesOrderJson: {} } });
+    expect(await report()).toMatchObject({ f: 1, u: 0 });
+    const operation = await db.logShipmentOperation.create({ data: {
+      tenantId, kind: 'allocate', actorUserId: actor.id, operationKeyHash: randomUUID(),
+      requestHash: randomUUID(), responseJson: {},
+    } });
+    const allocation = await db.logInventoryAllocation.create({ data: {
+      tenantId, operationId: operation.id, salesOrderId: orderId, sourceSalesOrderLineId: lineId,
+      productId, productName: line.productName, quantity: 1, uom: line.uom, note: '', createdByUserId: actor.id,
+    } });
+    // Stock reserved for the order still has to be assigned to a customer shipment.
+    expect(await report()).toMatchObject({ f: 1, u: 0 });
+    await db.logShipmentLine.create({ data: {
+      tenantId, shipmentId, inventoryAllocationId: allocation.id, sourceSalesOrderLineId: lineId,
+      productId, description: line.productName, quantity: 1, uom: line.uom, sourceEvidenceJson: {},
+    } });
+    expect(await report()).toMatchObject({ f: 0, u: 1 });
+  });
 
   it('reads a committed hold before issuing, invalidates previous inspection and preserves packaging, POD and issue on retry', async () => {
     const { factsHash } = await quality.order(orderId, actor);

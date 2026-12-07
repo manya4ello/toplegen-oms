@@ -31,7 +31,7 @@ export function QuarantineDisposition({ movement, disposition, actorScope, local
           const decision = quarantineMovementDecisions[row.movementType];
           return <li key={row.id} className="space-y-1 py-2 text-sm">
             <div className="flex flex-wrap gap-x-2">
-              <Link className="text-accent underline" href={'/app/inventory-movements/' + encodeURIComponent(row.id)}><bdi>{row.movementNo}</bdi></Link>
+              <Link className="text-accent underline" prefetch={false} href={'/app/inventory-movements/' + encodeURIComponent(row.id)}><bdi>{row.movementNo}</bdi></Link>
               <strong>{decision ? copy[decision] : row.movementType} · <bdi>{row.quantity} {movement.uom}</bdi></strong>
             </div>
             <p className="break-words text-text-2">{row.reason}</p>

@@ -52,6 +52,20 @@ const STATUSES = new Set(TASK_STATUSES);
 const WAITING_PARTY_TYPES = new Set(TASK_WAITING_PARTY_TYPES);
 
 type DbClient = Prisma.TransactionClient | PrismaService | PrismaClient;
+
+type FalsePositiveCaptureTask = {
+  taskId: string;
+  captureId: string;
+  durableSourceId?: string | null;
+  requireOpen?: boolean;
+};
+
+type CaptureTaskProtection = {
+  status: 'already_terminal' | 'protected';
+  taskId: string;
+  reasonCode: string;
+  canceledHandoffIds: string[];
+};
 type DurableAuditEvent = Awaited<
   ReturnType<AuditService['recordEventDurably']>
 >;
@@ -1641,29 +1655,12 @@ export class TasksService {
     }, randomUUID(), db)];
   }
 
-  async cancelFalsePositiveCaptureTask(
-    input: {
-      taskId: string;
-      captureId: string;
-      durableSourceId?: string | null;
-    },
-    actor: AuthUser,
-    client?: DbClient,
-  ): Promise<{
-    status: 'canceled' | 'already_terminal' | 'protected';
-    taskId: string;
-    reasonCode: string;
-    canceledHandoffIds: string[];
-  }> {
-    if (!client) {
-      return this.prismaService.$transaction((tx) =>
-        this.cancelFalsePositiveCaptureTask(input, actor, tx),
-      );
-    }
-    const db = client;
-    await db.$executeRaw(
-      Prisma.sql`SELECT pg_advisory_xact_lock(hashtext(${`task:${this.tenantId}:${input.taskId}`}))`,
-    );
+  async inspectFalsePositiveCaptureTask(
+    input: FalsePositiveCaptureTask,
+    db: DbClient,
+  ): Promise<
+    CaptureTaskProtection | { status: 'eligible'; taskStatus: string; pendingHandoffIds: string[] }
+  > {
     const task = await db.task.findFirst({
       where: { id: input.taskId, tenantId: this.tenantId },
     });
@@ -1688,6 +1685,14 @@ export class TasksService {
         status: 'protected',
         taskId: task.id,
         reasonCode: 'task_already_completed',
+        canceledHandoffIds: [],
+      };
+    }
+    if (input.requireOpen && task.status !== 'open') {
+      return {
+        status: 'protected',
+        taskId: task.id,
+        reasonCode: 'task_not_open',
         canceledHandoffIds: [],
       };
     }
@@ -1757,12 +1762,42 @@ export class TasksService {
         canceledHandoffIds: [],
       };
     }
-    const canceledHandoffIds = handoffs.map((handoff) => handoff.id);
+    return {
+      status: 'eligible',
+      taskStatus: task.status,
+      pendingHandoffIds: handoffs.map((handoff) => handoff.id),
+    };
+  }
+
+  async cancelFalsePositiveCaptureTask(
+    input: FalsePositiveCaptureTask,
+    actor: AuthUser,
+    client?: DbClient,
+  ): Promise<CaptureTaskProtection | {
+    status: 'canceled';
+    taskId: string;
+    reasonCode: string;
+    canceledHandoffIds: string[];
+  }> {
+    if (!client) {
+      return this.prismaService.$transaction((tx) =>
+        this.cancelFalsePositiveCaptureTask(input, actor, tx),
+      );
+    }
+    const db = client;
+    await db.$executeRaw(
+      Prisma.sql`SELECT pg_advisory_xact_lock(hashtext(${`task:${this.tenantId}:${input.taskId}`}))`,
+    );
+    const inspection = await this.inspectFalsePositiveCaptureTask(input, db);
+    if (inspection.status !== 'eligible') return inspection;
+
+    const { taskId } = input;
+    const { taskStatus, pendingHandoffIds } = inspection;
     const updated = await db.task.updateMany({
       where: {
-        id: task.id,
+        id: taskId,
         tenantId: this.tenantId,
-        status: task.status,
+        status: taskStatus,
         controlVersion: { gte: 1 },
       },
       data: {
@@ -1780,19 +1815,19 @@ export class TasksService {
       );
     }
     await db.taskEvent.create({
-      data: this.eventData(task.id, 'status_changed', actor, {
-        previousStatus: task.status,
+      data: this.eventData(taskId, 'status_changed', actor, {
+        previousStatus: taskStatus,
         status: 'canceled',
         reasonCode: 'false_positive_inbox_capture',
         captureId: input.captureId,
       }),
     });
-    await this.handoffsService.cancelPendingForEntity('task', task.id, db);
+    await this.handoffsService.cancelPendingForEntity('task', taskId, db);
     return {
       status: 'canceled',
-      taskId: task.id,
+      taskId,
       reasonCode: 'false_positive_inbox_capture',
-      canceledHandoffIds,
+      canceledHandoffIds: pendingHandoffIds,
     };
   }
 }

@@ -83,8 +83,15 @@ export class InboxController {
   matchSummary(@Query('from') from?: string,@Query('to') to?: string){return this.workMatches.summary(from,to);}
 
   @Get('work-match/preview')
-  @RequirePermissions('tasks.oversee','inbox.read')
-  matchPreview(@Query('from') from?:string,@Query('to') to?:string,@Query('after') after?:string){return this.workMatches.preview(from,to,after);}
+  @RequirePermissions('tasks.oversee', 'inbox.read')
+  matchPreview(
+    @CurrentUser() actor: AuthUser,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+    @Query('after') after?: string,
+  ) {
+    return this.workMatches.preview(actor, from, to, after);
+  }
 
   @Post(':id/work-match/undo')
   @RequirePermissions('inbox.read','inbox.write')

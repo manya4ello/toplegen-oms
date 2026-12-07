@@ -29,7 +29,8 @@ import { RemoteLegacyWordParser } from '../../common/legacy-word-worker.client';
 import { INBOX_LEGACY_WORD_METHOD, InboxLegacyWordSourceService, type InboxLegacyWordNativeResult } from './inbox-legacy-word-source.service';
 
 export const INBOX_SOURCE_SCHEMA_VERSION = 2;
-export const INBOX_SOURCE_POLICY_VERSION = 'email-native-v5-ocr-word-evidence-v1';
+import { INBOX_SOURCE_POLICY_VERSION } from './inbox-extraction-source-version';
+export { INBOX_SOURCE_POLICY_VERSION };
 const MAX_FILES = 10;
 const MAX_FILE_BYTES = 25 * 1024 * 1024;
 const MAX_PACKAGE_BYTES = 50 * 1024 * 1024;

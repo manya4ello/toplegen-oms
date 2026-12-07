@@ -46,6 +46,10 @@ import { ProductMatcherService } from './extraction/product-matcher.service';
 import { CompanyMatcherService } from './extraction/company-matcher.service';
 import { InboxCandidateRerankProvider } from './extraction/inbox-candidate-rerank.provider';
 
+import { InboxExtractionAutomationController } from './inbox-extraction-automation.controller';
+import { InboxExtractionQueueService } from './extraction/inbox-extraction-queue.service';
+import { InboxExtractionWorkerService } from './extraction/inbox-extraction-worker.service';
+
 @Module({
   imports: [
     AiModule,
@@ -70,6 +74,7 @@ import { InboxCandidateRerankProvider } from './extraction/inbox-candidate-reran
     SupplierOfferRevisionController,
     InboxCleanupController,
     InboxExtractionController,
+    InboxExtractionAutomationController,
   ],
   providers: [
     EmailDraftService,
@@ -79,6 +84,8 @@ import { InboxCandidateRerankProvider } from './extraction/inbox-candidate-reran
     },
     InboxService,
     InboxClassifierService,
+    InboxExtractionQueueService,
+    InboxExtractionWorkerService,
     InboxWorkMatchService,
     InboxDraftService,
     InboxEntityLinkService,

@@ -296,6 +296,80 @@ describePostgres('BUG-230 receipt reversal PostgreSQL HTTP and concurrency contr
     expect(await base.logInventoryMovement.count({ where: { tenantId, sourceMovementId: sourceId } })).toBe(1);
   });
 
+  it('blocks release when a legacy quarantine debit could belong to this lot', async () => {
+    const f = await fixture([{ quantity: '4', tracksBatch: true }]);
+    const receipt = await prepareReceipt(f, ['2', '2'], [{ serial: '', batch: 'INSPECTION-LOT' },
+      { serial: '', batch: 'OTHER-EXCEL-LOT' }], ['Damaged', 'Damaged']);
+    const applied = await request(app.getHttpServer()).post(`/purchase-orders/${f.purchaseOrderId}/receipt-imports/${receipt.preview.importId}/confirm`)
+      .set('Authorization', token()).set('Idempotency-Key', randomUUID()).send(receipt.body).expect(201);
+    const [sourceId, otherExcelId] = (applied.body as PurchaseOrderReceiptImportResult).movementIds as [string, string];
+    const source = await base.logInventoryMovement.findUniqueOrThrow({ where: { id: sourceId } });
+    const debit = await base.logInventoryMovement.create({ data: {
+      tenantId, movementNo: 'SYN-' + randomUUID(), movementType: 'purchase_order_receipt_import_reversal',
+      productId: source.productId, productName: source.productName, uom: source.uom, quantity: 1,
+      batchNumber: 'DIFFERENT-LOT', fromBucket: 'quarantine', toBucket: 'receipt_reversed',
+      referenceLabel: 'Synthetic historical reversal', note: 'Legacy compensation', actor: actor.displayName, inventoryEffect: 'Quarantine decreased',
+      productBalanceJson: {}, timelineJson: [], effectiveAt: new Date(),
+    } });
+    const workspace = () => inTenant(() => inventory.getMovementWorkspace(sourceId));
+    expect((await workspace()).quarantineDisposition?.remainingQuantity).toBe(2);
+    await base.logInventoryMovement.update({ where: { id: debit.id }, data: { batchNumber: null } });
+    expect((await workspace()).quarantineDisposition?.remainingQuantity).toBe(0);
+    const release = { operationId: randomUUID(), decision: 'release' as const, quantity: 1, reason: 'Inspection complete' };
+    await expect(inTenant(() => inventory.disposeQuarantine(sourceId, release, inspector)))
+      .rejects.toMatchObject({ response: { code: 'QUARANTINE_QUANTITY_UNAVAILABLE' } });
+    expect(await base.logInventoryMovement.count({ where: { tenantId, sourceMovementId: sourceId } })).toBe(0);
+    await base.logInventoryMovement.update({ where: { id: debit.id },
+      data: { linkedPurchaseOrderJson: { originalMovementId: randomUUID() } } });
+    expect((await workspace()).quarantineDisposition?.remainingQuantity).toBe(0);
+    const other = await inTenant(() => inventory.createClaimMovement({
+      claimId: randomUUID(), claimNo: 'SYN-OTHER', claimItemId: randomUUID(), productId: source.productId,
+      productName: source.productName, quantity: 1, uomCode: source.uom, batchNumber: 'OTHER-LOT',
+      eventType: 'return_from_customer', actorName: actor.displayName,
+    }));
+    await base.logInventoryMovement.update({ where: { id: debit.id },
+      data: { linkedPurchaseOrderJson: { originalMovementId: other.id } } });
+    expect((await workspace()).quarantineDisposition?.remainingQuantity).toBe(0);
+    expect((await inTenant(() => inventory.getMovementWorkspace(other.id))).quarantineDisposition?.remainingQuantity).toBe(0);
+
+    const link = { id: f.purchaseOrderId, importId: receipt.preview.importId };
+    await base.logInventoryMovement.update({ where: { id: debit.id },
+      data: { linkedPurchaseOrderJson: { ...link, id: randomUUID(), originalMovementId: otherExcelId } } });
+    expect((await workspace()).quarantineDisposition?.remainingQuantity).toBe(0);
+    await base.logInventoryMovement.update({ where: { id: debit.id },
+      data: { linkedPurchaseOrderJson: { ...link, originalMovementId: otherExcelId.toUpperCase() } } });
+    expect((await workspace()).quarantineDisposition?.remainingQuantity).toBe(2);
+    await base.logInventoryMovement.update({ where: { id: debit.id }, data: { quantity: 3 } });
+    expect((await workspace()).quarantineDisposition?.remainingQuantity).toBe(0);
+    await expect(inTenant(() => inventory.disposeQuarantine(sourceId, release, inspector)))
+      .rejects.toMatchObject({ response: { code: 'QUARANTINE_QUANTITY_UNAVAILABLE' } });
+    await base.logInventoryMovement.update({ where: { id: debit.id }, data: { quantity: 1 } });
+    const repeat = await base.logInventoryMovement.create({ data: {
+      ...debit, id: randomUUID(), movementNo: 'SYN-' + randomUUID(), batchNumber: null, quantity: 2,
+      linkedPurchaseOrderJson: { ...link, originalMovementId: otherExcelId },
+      linkedShipmentJson: Prisma.JsonNull, linkedSalesOrderJson: Prisma.JsonNull,
+      productBalanceJson: {}, timelineJson: [],
+    } });
+    expect((await workspace()).quarantineDisposition?.remainingQuantity).toBe(0);
+    // The linked disposition names the other lot's batch, so it is outside the first lot's balance query.
+    await base.logInventoryMovement.update({ where: { id: repeat.id }, data: {
+      movementType: 'quarantine_write_off', sourceMovementId: otherExcelId, batchNumber: 'OTHER-EXCEL-LOT',
+      toBucket: 'written_off', linkedPurchaseOrderJson: Prisma.JsonNull,
+    } });
+    expect((await workspace()).quarantineDisposition?.remainingQuantity).toBe(0);
+    await base.logInventoryMovement.delete({ where: { id: repeat.id } });
+
+    // A legacy Excel reversal can still identify its own receipt without a batch if the import matches.
+    await base.logInventoryMovement.update({ where: { id: debit.id },
+      data: { linkedPurchaseOrderJson: { ...link, importId: randomUUID(), originalMovementId: sourceId } } });
+    expect((await workspace()).quarantineDisposition?.remainingQuantity).toBe(0);
+    await base.logInventoryMovement.update({ where: { id: debit.id },
+      data: { linkedPurchaseOrderJson: { ...link, originalMovementId: sourceId } } });
+    expect((await workspace()).quarantineDisposition?.remainingQuantity).toBe(1);
+    await inTenant(() => inventory.disposeQuarantine(sourceId, release, inspector));
+    expect((await workspace()).quarantineDisposition?.remainingQuantity).toBe(0);
+  });
+
   it('serializes Excel reversal and inspection, and an audit failure rolls inspection back', async () => {
     const { f, sourceId, importId } = await damagedReceipt();
     const decision = { operationId: randomUUID(), decision: 'write_off' as const, quantity: 1, reason: 'Damaged sample' };

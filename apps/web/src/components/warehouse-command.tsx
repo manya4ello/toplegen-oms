@@ -128,7 +128,7 @@ export function WarehouseCommandStatus({ command, locale, canReadStock }: {
     {command.message && <div role="status" className="flex flex-wrap items-center gap-2 text-sm text-text-2">
       {command.message}
       {command.links.map(link => canReadStock
-        ? <Link key={link.id} className="text-accent underline" href={'/app/inventory-movements/' + encodeURIComponent(link.id)}><bdi>{link.movementNo}</bdi></Link>
+        ? <Link key={link.id} className="text-accent underline" prefetch={false} href={'/app/inventory-movements/' + encodeURIComponent(link.id)}><bdi>{link.movementNo}</bdi></Link>
         : <bdi key={link.id}>{link.movementNo}</bdi>)}
     </div>}
     {command.requiresReconciliation && <div className="flex flex-wrap items-center gap-2">

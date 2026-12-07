@@ -46,23 +46,104 @@ export function isQuarantineReceipt(row: {movementType: string; toBucket: string
 
 type Source = Pick<LogInventoryMovement, 'id' | 'productId' | 'quantity' | 'serialNumber' | 'batchNumber'>;
 
+type PurchaseOrderEvidence = Pick<LogInventoryMovement, 'linkedPurchaseOrderJson' | 'purchaseOrderId' | 'purchaseOrderLineId'>;
+
+function purchaseOrderLink(row: PurchaseOrderEvidence): Prisma.JsonObject | null {
+  const link = row.linkedPurchaseOrderJson;
+  return link && typeof link === 'object' && !Array.isArray(link) ? link : null;
+}
+
+function matchesRecordedReference(debit: Prisma.JsonValue | undefined, receipt: Prisma.JsonValue | undefined) {
+  return debit == null || (typeof debit === 'string' && typeof receipt === 'string' && debit.toLowerCase() === receipt.toLowerCase());
+}
+
+function matchesReceiptEvidence(debit: PurchaseOrderEvidence, receipt: PurchaseOrderEvidence) {
+  const debitLink = purchaseOrderLink(debit);
+  const receiptLink = purchaseOrderLink(receipt);
+  const receiptOrderId = receipt.purchaseOrderId ?? receiptLink?.id;
+  return matchesRecordedReference(receiptLink?.id, receiptOrderId) &&
+    matchesRecordedReference(debit.purchaseOrderId, receiptOrderId) &&
+    matchesRecordedReference(debitLink?.id, receiptOrderId) &&
+    matchesRecordedReference(debit.purchaseOrderLineId, receipt.purchaseOrderLineId) &&
+    matchesRecordedReference(debitLink?.importId, receiptLink?.importId) &&
+    matchesRecordedReference(debitLink?.attachmentId, receiptLink?.attachmentId);
+}
+
+const quarantineMovementFields = {
+  movementType: true, quantity: true, fromBucket: true, toBucket: true,
+  serialNumber: true, batchNumber: true, sourceMovementId: true,
+  linkedPurchaseOrderJson: true, purchaseOrderId: true, purchaseOrderLineId: true,
+} satisfies Prisma.LogInventoryMovementSelect;
+
+const excelReversal = 'purchase_order_receipt_import_reversal';
+
 /** The physically held identity and the originating document both bound release. */
 export async function remainingQuarantine(tx: Prisma.TransactionClient, tenantId: string, source: Source) {
   const rows = await tx.logInventoryMovement.findMany({
-    where: { tenantId, productId: source.productId, serialNumber: source.serialNumber, batchNumber: source.batchNumber },
-    select: { movementType: true, quantity: true, fromBucket: true, toBucket: true, sourceMovementId: true, linkedPurchaseOrderJson: true },
+    where: { tenantId, productId: source.productId, AND: [
+      { OR: [{ serialNumber: source.serialNumber }, { serialNumber: null }] },
+      { OR: [{ batchNumber: source.batchNumber }, { batchNumber: null }] },
+    ] },
+    select: quarantineMovementFields,
   });
   let held = new Prisma.Decimal(0);
   let remaining = source.quantity;
+  const excelReceiptIds = new Set<string>();
   for (const row of rows) {
     const delta = inventoryBalanceEffect(row.movementType as InventoryMovementType, row).quarantine;
-    held = held.add(row.quantity.mul(delta));
+    const sameIdentity = row.serialNumber === source.serialNumber && row.batchNumber === source.batchNumber;
+    // Only exactly identified stock can contribute to this lot's physical balance.
+    if (sameIdentity) held = held.add(row.quantity.mul(delta));
     if (delta !== -1) continue;
-    // Excel reversals written before sourceMovementId existed carry the
-    // original immutable receipt ID in the purchase-order evidence.
-    const sourceId = row.sourceMovementId ?? (row.linkedPurchaseOrderJson as { originalMovementId?: string } | null)?.originalMovementId;
-    if (!sourceId) return new Prisma.Decimal(0);
-    if (sourceId === source.id) remaining = remaining.sub(row.quantity);
+    if (row.movementType === excelReversal) {
+      const originalId = purchaseOrderLink(row)?.originalMovementId;
+      const sourceId = row.sourceMovementId ?? originalId;
+      if (typeof sourceId !== 'string' || !uuid.test(sourceId) || !matchesRecordedReference(originalId, sourceId)) {
+        return new Prisma.Decimal(0);
+      }
+      excelReceiptIds.add(sourceId.toLowerCase());
+      continue;
+    }
+    // An unbound debit with a missing batch or serial could have consumed this receipt.
+    if (!row.sourceMovementId) return new Prisma.Decimal(0);
+    if (row.sourceMovementId === source.id) remaining = remaining.sub(row.quantity);
+  }
+  if (excelReceiptIds.size) {
+    // Excel reversals can only debit a matching Excel receipt. An invalid or
+    // dangling pointer leaves the stock provenance unresolved for this lot.
+    const ids = [...excelReceiptIds];
+    const [receipts, linkedDebits] = await Promise.all([
+      tx.logInventoryMovement.findMany({
+        where: { tenantId, productId: source.productId, movementType: 'purchase_order_receipt_import',
+          toBucket: 'quarantine', id: { in: ids } },
+        select: { id: true, quantity: true, serialNumber: true, batchNumber: true,
+          linkedPurchaseOrderJson: true, purchaseOrderId: true, purchaseOrderLineId: true },
+      }),
+      // The other lot may also have debits carrying its own batch or serial.
+      tx.logInventoryMovement.findMany({ where: { tenantId, productId: source.productId, OR: [
+        { sourceMovementId: { in: ids } }, { movementType: excelReversal, fromBucket: 'quarantine' },
+      ] }, select: quarantineMovementFields }),
+    ]);
+    if (receipts.length !== ids.length) return new Prisma.Decimal(0);
+    const byId = new Map(receipts.map(row => [row.id, row]));
+    const debited = new Map<string, Prisma.Decimal>();
+    for (const debit of linkedDebits) {
+      if (inventoryBalanceEffect(debit.movementType as InventoryMovementType, debit).quarantine !== -1) continue;
+      const isExcel = debit.movementType === excelReversal;
+      const originalId = isExcel ? purchaseOrderLink(debit)?.originalMovementId : null;
+      const legacyId = typeof originalId === 'string' ? originalId.toLowerCase() : '';
+      const sourceId = debit.sourceMovementId ?? legacyId;
+      if (!excelReceiptIds.has(sourceId) && !excelReceiptIds.has(legacyId)) continue;
+      const receipt = byId.get(sourceId);
+      if (!receipt ||
+        (isExcel && (!matchesRecordedReference(originalId, sourceId) || !matchesReceiptEvidence(debit, receipt))) ||
+        (debit.serialNumber !== null && debit.serialNumber !== receipt.serialNumber) ||
+        (debit.batchNumber !== null && debit.batchNumber !== receipt.batchNumber)) return new Prisma.Decimal(0);
+      const total = (debited.get(sourceId) ?? new Prisma.Decimal(0)).add(debit.quantity);
+      if (!debit.quantity.gt(0) || total.gt(receipt.quantity)) return new Prisma.Decimal(0);
+      debited.set(sourceId, total);
+      if (isExcel && sourceId === source.id) remaining = remaining.sub(debit.quantity);
+    }
   }
   return Prisma.Decimal.max(0, Prisma.Decimal.min(held, remaining));
 }

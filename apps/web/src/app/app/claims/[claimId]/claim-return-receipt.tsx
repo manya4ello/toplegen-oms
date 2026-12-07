@@ -22,7 +22,7 @@ export function ClaimReturnEvidence({ receipt, items, locale, canReadStock }: {
         {line.serialNumber && <span>{copy.serial} <bdi>{line.serialNumber}</bdi></span>}
         {line.outcome === 'posted' && line.movementId && line.movementNo
           ? canReadStock
-            ? <Link className="text-accent underline" href={'/app/inventory-movements/' + encodeURIComponent(line.movementId)}><bdi>{line.movementNo}</bdi></Link>
+            ? <Link className="text-accent underline" prefetch={false} href={'/app/inventory-movements/' + encodeURIComponent(line.movementId)}><bdi>{line.movementNo}</bdi></Link>
             : <bdi>{line.movementNo}</bdi>
           : <span>{line.reason ? copy[line.reason] : copy.notPosted}</span>}
       </li>)}

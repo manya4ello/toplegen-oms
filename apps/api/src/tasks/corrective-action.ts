@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
-import type { AuthUser } from '../auth/auth.types';
+import { isHumanPrincipal, type AuthUser } from '../auth/auth.types';
 
 export type QualitySourceKind = 'claim' | 'inventory_movement' | 'support_ticket' | 'audit' | 'software_defect';
 export type QualityOutcome = 'effective' | 'ineffective' | 'insufficient';
@@ -67,7 +67,7 @@ export async function startQuality(input: QualityStart, tenantId: string, actor:
 }
 
 export function canReviewQuality(actor: AuthUser, assigneeId: string | null, kind: QualitySourceKind) {
-  if (actor.principalType === 'service' || !actor.permissions.includes('tasks.write')) return false;
+  if (!isHumanPrincipal(actor.principalType) || !actor.permissions.includes('tasks.write')) return false;
   if (actor.id !== assigneeId && !actor.permissions.includes('tasks.oversee')) return false;
   return kind === 'claim' ? actor.permissions.includes('claim.read')
     : kind === 'inventory_movement' ? actor.permissions.includes('inventory.read')
