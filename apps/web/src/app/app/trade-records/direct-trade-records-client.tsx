@@ -1,5 +1,7 @@
 "use client";
 
+import { DirectTradeSourceMailFields, emptySourceMail, sourceMailCopy, sourceMailError, sourceMailRequest, validSourceMail } from "./direct-trade-source-mail-fields";
+
 import Link from "next/link";
 import Decimal from "decimal.js";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -358,6 +360,8 @@ const COPY = {
     customer: "Покупатель",
     saleRef: "Номер заказа / инвойса продажи",
     saleDate: "Дата продажи",
+    optionalSaleDate: "Оставьте поле пустым, если в документе нет даты продажи.",
+    saleCurrencyRequired: "Укажите валюту продажи для введённой суммы.",
     saleTotal: "Сумма продажи",
     evidence: "Подтверждающие документы",
     purchaseFiles: "Инвойс / заказ поставщику",
@@ -449,6 +453,8 @@ const COPY = {
     customer: "Customer",
     saleRef: "Sales order / invoice number",
     saleDate: "Sale date",
+    optionalSaleDate: "Leave blank if the document has no sale date.",
+    saleCurrencyRequired: "Enter a sale currency for the entered amount.",
     saleTotal: "Sale amount",
     evidence: "Source documents",
     purchaseFiles: "Supplier invoice / purchase order",
@@ -538,6 +544,8 @@ const COPY = {
     customer: "לקוח",
     saleRef: "מספר הזמנת לקוח / חשבונית",
     saleDate: "תאריך מכירה",
+    optionalSaleDate: "אם אין במסמך תאריך מכירה, השאירו את השדה ריק.",
+    saleCurrencyRequired: "יש להזין מטבע מכירה עבור הסכום שהוזן.",
     saleTotal: "סכום מכירה",
     evidence: "מסמכי מקור",
     purchaseFiles: "חשבונית ספק / הזמנת רכש",
@@ -608,6 +616,8 @@ export function getDirectTradeCreateError(
       ? (body as Record<string, unknown>)
       : null;
   const copy = COPY[locale];
+  const sourceError = sourceMailError(data?.code, locale);
+  if (sourceError) return { message: sourceError };
   if (
     status === 409 &&
     (data?.code === "DIRECT_TRADE_SUPPLIER_AMBIGUOUS" ||
@@ -701,12 +711,13 @@ export function DirectTradeRecordsClient({
   const [totalAmount, setTotalAmount] = useState("");
   const [saleReference, setSaleReference] = useState("");
   const [saleDate, setSaleDate] = useState("");
-  const [saleCurrencyCode, setSaleCurrencyCode] = useState("EUR");
+  const [saleCurrencyCode, setSaleCurrencyCode] = useState("");
   const [saleTotalAmount, setSaleTotalAmount] = useState("");
   const [carrierName, setCarrierName] = useState("");
   const [trackingRef, setTrackingRef] = useState("");
   const [incoterm, setIncoterm] = useState("");
   const [notes, setNotes] = useState("");
+  const [sourceMail, setSourceMail] = useState(emptySourceMail);
   const [lines, setLines] = useState<DraftLine[]>([EMPTY_LINE()]);
   const [purchaseFiles, setPurchaseFiles] = useState<File[]>([]);
   const [saleFiles, setSaleFiles] = useState<File[]>([]);
@@ -975,6 +986,19 @@ export function DirectTradeRecordsClient({
       submittingRef.current = false;
       return;
     }
+    const saleAmount = optionalNumber(saleTotalAmount);
+    const saleCurrency = saleCurrencyCode.trim().toUpperCase();
+    if (saleAmount !== undefined && !/^[A-Z]{3}$/.test(saleCurrency)) {
+      setError({ message: c.saleCurrencyRequired });
+      submittingRef.current = false;
+      return;
+    }
+    const source = sourceMailRequest(sourceMail);
+    if (source && !validSourceMail(source)) {
+      setError({ message: sourceMailCopy[locale].invalid });
+      submittingRef.current = false;
+      return;
+    }
     setSaving(true);
     let createdRecord: DirectTradeRecordItem | null = null;
     let dispatched = false;
@@ -1007,12 +1031,13 @@ export function DirectTradeRecordsClient({
         purchaseTotalAmount: optionalNumber(totalAmount),
         saleReference: saleReference || undefined,
         saleDate: saleDate || undefined,
-        saleCurrencyCode: customerName.trim() ? saleCurrencyCode : undefined,
-        saleTotalAmount: optionalNumber(saleTotalAmount),
+        saleCurrencyCode: saleCurrency || undefined,
+        saleTotalAmount: saleAmount,
         carrierName: carrierName || undefined,
         trackingRef: trackingRef || undefined,
         incoterm: incoterm || undefined,
         notes: notes || undefined,
+        sourceMail: source,
         lines: cleanLines.map(
           ({ key: _key, purchaseUnitPriceText, ...line }) => ({
             ...line,
@@ -1038,6 +1063,7 @@ export function DirectTradeRecordsClient({
         trackingRef,
         incoterm,
         notes,
+        sourceMail,
         lines: cleanLines.map(
           ({ key: _key, ...line }) => line,
         ),
@@ -1529,15 +1555,19 @@ export function DirectTradeRecordsClient({
                       onChange={(e) => setSaleReference(e.target.value)}
                     />
                   </label>
-                  <label>
-                    <span className={labelClass}>{c.saleDate}</span>
-                    <input
-                      type="date"
-                      className={inputClass}
-                      value={saleDate}
-                      onChange={(e) => setSaleDate(e.target.value)}
-                    />
-                  </label>
+                  <div>
+                    <label>
+                      <span className={labelClass}>{c.saleDate}</span>
+                      <input
+                        type="date"
+                        className={inputClass}
+                        value={saleDate}
+                        onChange={(e) => setSaleDate(e.target.value)}
+                        aria-describedby="direct-trade-sale-date-help"
+                      />
+                    </label>
+                    <p id="direct-trade-sale-date-help" className="mt-1 text-xs text-text-2">{c.optionalSaleDate}</p>
+                  </div>
                   <label>
                     <span className={labelClass}>{c.saleTotal}</span>
                     <input
@@ -1555,6 +1585,7 @@ export function DirectTradeRecordsClient({
                       className={inputClass}
                       maxLength={3}
                       value={saleCurrencyCode}
+                      required={saleTotalAmount.trim() !== ""}
                       onChange={(e) =>
                         setSaleCurrencyCode(e.target.value.toUpperCase())
                       }
@@ -1597,6 +1628,7 @@ export function DirectTradeRecordsClient({
                     onChange={(e) => setNotes(e.target.value)}
                   />
                 </label>
+                <DirectTradeSourceMailFields value={sourceMail} onChange={setSourceMail} />
               </div>
             </FormSection>
             {error && (

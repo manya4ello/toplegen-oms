@@ -23,7 +23,7 @@ const rows = Array.from(
 );
 it('ties the top ten and others to the same supporting documents', () => {
   const dashboard = tradeDashboard(rows);
-  expect(dashboard.others).toEqual({ count: 2, amount: '3' });
+  expect(dashboard.others).toEqual({ count: 2, amount: '3', undatedSaleDocuments: 0 });
   expect(sliceFacts(rows, { rank: 'others' }).map((r) => r.documentId)).toEqual(
     ['0', '1'],
   );
@@ -56,4 +56,14 @@ it('compares calendar months across years and leaves incomplete changes unknown'
       '2023-02-01',
     )[0]?.delta,
   ).toBeNull();
+});
+
+
+it('counts a multiline undated trade once in its group and never calls its creation date the latest source date', () => {
+  const trade = { ...rows[0]!, source: 'TRD', date: '2024-03-01', dateSource: 'record_created_at' } as const;
+  const summary = tradeDashboard([...rows, trade, trade]);
+  expect(summary.months).toEqual(expect.arrayContaining([
+    expect.objectContaining({ key: '2024-03', documents: 1, undatedSaleDocuments: 1 }),
+  ]));
+  expect(summary.latest).toBe('2024-02-29');
 });

@@ -224,6 +224,7 @@ describe("reviewed RFQ draft notes", () => {
 
 describe("tool surface per connection mode", () => {
   const TENANT_TOOLS = [
+    "add_direct_trade_source_mail",
     "preview_customer_po_import", "get_customer_po_import", "apply_customer_po_import",
     "attach_customer_po_buyer_evidence", "resolve_customer_po_buyer",
     "trade_analytics",
@@ -252,7 +253,7 @@ describe("tool surface per connection mode", () => {
     // orders, procurement, logistics, finance
     "list_sales_orders", "get_sales_order", "update_sales_order_notes", "get_sales_order_demand_eligible_suppliers", "create_sales_order_demand_inquiries",
     "list_purchase_orders", "get_purchase_order", "list_direct_trade_records", "get_direct_trade_record", "create_direct_trade_record",
-    "void_direct_trade_record", "restore_direct_trade_record", "list_shipments", "get_shipment", "get_balances", "get_management_dashboard",
+    "correct_direct_trade_buyer_name", "void_direct_trade_record", "restore_direct_trade_record", "list_shipments", "get_shipment", "get_balances", "get_management_dashboard",
   ];
   const PORTAL_TOOLS = [
     "portal_get_me", "portal_list_orders", "portal_get_order", "portal_list_shipments", "portal_get_shipment", "portal_list_documents",
@@ -419,6 +420,16 @@ describe("what a tool sends to the API", () => {
         idempotencyKey: "direct-trade-import-invoice-300726", lines: [{ description: "Cutting tools", quantity: 1, uom: "lot" }] },
       expected: { method: "POST", path: "/api/v1/direct-trade-records", body: { mode: "direct_active", supplierCompanyName: "KOVA", purchaseCurrencyCode: "EUR", carrierName: "UPS",
         trackingRef: "1ZW934660465379438", lines: [{ description: "Cutting tools", quantity: 1, uom: "lot" }] }, options: { idempotencyKey: "direct-trade-import-invoice-300726" } } },
+    { tool: "correct_direct_trade_buyer_name", input: { id: UUID_3, confirmed: true, expectedUpdatedAt: "2026-12-08T06:00:00.000Z", customerCompanyName: "  Buyer Two  ", reason: "  Verified buyer name  ", idempotencyKey: "buyer-op" },
+      expected: { method: "PATCH", path: `/api/v1/direct-trade-records/${UUID_3}/buyer-name`, body: { expectedUpdatedAt: "2026-12-08T06:00:00.000Z", customerCompanyName: "Buyer Two", reason: "Verified buyer name" }, options: { idempotencyKey: "buyer-op" } } },
+    { tool: "create_direct_trade_record", input: { mode: "historical_completed", supplierCompanyName: "Synthetic supplier", purchaseCurrencyCode: "EUR",
+        saleTotalAmount: 0, saleCurrencyCode: "ILS", idempotencyKey: "undated-sale", lines: [{ description: "Valve", quantity: 1, uom: "pcs" }] },
+      expected: { method: "POST", path: "/api/v1/direct-trade-records", body: { mode: "historical_completed", supplierCompanyName: "Synthetic supplier",
+        purchaseCurrencyCode: "EUR", saleTotalAmount: 0, saleCurrencyCode: "ILS", lines: [{ description: "Valve", quantity: 1, uom: "pcs" }] }, options: { idempotencyKey: "undated-sale" } } },
+    { tool: 'add_direct_trade_source_mail', input: { id: UUID_3, expectedUpdatedAt: '2026-12-08T00:00:00.000Z', idempotencyKey: 'source-mail-one',
+        sourceMail: { kind: 'provider', provider: 'gmail', mailbox: 'operator@example.test', externalId: '18ba9dd789aa120d' } },
+      expected: { method: 'PATCH', path: `/api/v1/direct-trade-records/${UUID_3}/source-mail`, body: { expectedUpdatedAt: '2026-12-08T00:00:00.000Z',
+        sourceMail: { kind: 'provider', provider: 'gmail', mailbox: 'operator@example.test', externalId: '18ba9dd789aa120d' } }, options: { idempotencyKey: 'source-mail-one' } } },
     { tool: "void_direct_trade_record", input: { id: UUID_3, reason: "  Duplicate of TRD-2026-0146  " },
       expected: { method: "PATCH", path: `/api/v1/direct-trade-records/${UUID_3}/void`, body: { reason: "Duplicate of TRD-2026-0146" }, options: { idempotencyKey: "direct-trade-void-generated-key" } } },
     { tool: "restore_direct_trade_record", input: { id: UUID_3, reason: "Voided the original instead of the twin" },
@@ -797,5 +808,25 @@ describe("a write whose acknowledgement may be lost", () => {
 
     assert.equal(result.isError, true);
     assert.equal(calls.length, 1);
+  });
+});
+
+describe('direct-trade source-mail input parity', () => {
+  it('accepts qualified Gmail ampersand/plus, Graph and IMAP IDs and rejects malformed values before HTTP', async () => {
+    await withSdk(async (caller, calls) => {
+      const command = { id: UUID_3, expectedUpdatedAt: '2026-12-08T00:00:00.000Z', idempotencyKey: 'source-wire-validation' };
+      const gmail = { kind: 'provider', provider: 'gmail', mailbox: 'orders&returns+log@example.test', externalId: '18ba9dd789aa120d' };
+      const microsoft = { ...gmail, provider: 'microsoft', externalId: 'AAMkAGI2T__i2_90mAzZYkRklFZujQ1c+Vh5M0-I7jMfsZl4NDL0eA==' };
+      const imap = { ...gmail, provider: 'imap', externalId: 'INBOX:4294967295:76' };
+      for (const sourceMail of [
+        { ...gmail, mailbox: 'orders..log@example.test' }, { ...gmail, externalId: '18abc' },
+        { ...microsoft, externalId: 'not an identifier' }, { ...imap, externalId: 'INBOX:4294967296:76' }, { kind: 'inbox' },
+      ]) assert.equal((await caller.callTool({ name: 'add_direct_trade_source_mail', arguments: { ...command, sourceMail } })).isError, true);
+      assert.equal(calls.length, 0);
+      for (const sourceMail of [gmail, microsoft, imap]) {
+        assert.notEqual((await caller.callTool({ name: 'add_direct_trade_source_mail', arguments: { ...command, sourceMail } })).isError, true);
+      }
+      assert.equal(calls.length, 3);
+    });
   });
 });

@@ -19,6 +19,7 @@ type Group = {
 };
 type Result = {
   groups: Group[];
+  undatedSaleDocuments: number;
   lowCustomers: Group[];
   months: Group[];
   low: {
@@ -103,6 +104,9 @@ export default async function Margin({
         </>
       }
     >
+      {data && data.undatedSaleDocuments > 0 && <p className="text-sm text-text-2">
+        {t('Продажи без даты в покрытии отчёта', 'Sales without a sale date in report coverage', 'מכירות ללא תאריך בכיסוי הדוח')} · {data.undatedSaleDocuments}
+      </p>}
       {data && (
         <>
           {(by === 'product' || by === 'brand') && (

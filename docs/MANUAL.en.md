@@ -454,6 +454,8 @@ Use this route when a purchase already happened outside Toplegen or historical b
 5. Upload the supplier invoice/order and the customer order or other sales evidence separately. The files remain available in the trade record.
 6. Do not click **Add trade** to correct an existing record. A user with `purchase_order.write` opens the incorrect record, chooses **Void record**, and enters a specific reason such as the authoritative record number. A read-only user does not see this action. The record leaves the working list, but its facts, documents, reason, actor, and void time remain available through **Show voided records**.
 
+To correct a free-text buyer on a **Current** trade awaiting follow-up, open **Correct details**, change **Buyer name**, enter the reason and save. The name stays separate from CRM. Open **Buyer name history** to see the previous and corrected names, author, time and reason. A linked CRM buyer is protected. For a recorded **Historical** trade, use **Correct financial facts** with purchase write and cost read permissions, then acknowledge the evidence-only change.
+
 Creating an inventory movement, payable/receivable, operational shipment, or normalized PO from a current direct purchase requires a separate explicit action in that workflow. The trade record itself has none of those side effects.
 
 The form blocks a second click synchronously, and a retry with the same operation key returns the already-created record. After a lost response, retry the same operation instead of creating a new record with a new key.

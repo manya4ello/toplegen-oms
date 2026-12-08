@@ -13,7 +13,10 @@ export const tradeDimensions = [
 ] as const;
 export type Dimension = (typeof tradeDimensions)[number];
 
-export function groupOf(row: TradeFact, dimension: Dimension): [string, string] {
+export function groupOf(
+  row: TradeFact,
+  dimension: Dimension,
+): [string, string] {
   if (dimension === 'company')
     return [row.companyId ?? row.company, row.company];
   if (dimension === 'product')
@@ -53,6 +56,14 @@ export function sliceFacts(facts: TradeFact[], query: AnalyticsQuery) {
     return true;
   });
 }
+export function countUndatedSales(facts: TradeFact[]) {
+  return new Set(
+    facts
+      .filter((row) => row.dateSource === 'record_created_at')
+      .map((row) => row.documentId),
+  ).size;
+}
+
 export function groupedFacts(facts: TradeFact[], by: Dimension) {
   const groups = new Map<
     string,
@@ -62,6 +73,7 @@ export function groupedFacts(facts: TradeFact[], by: Dimension) {
       known: number;
       unpriced: number;
       documents: Set<string>;
+      undatedSales: Set<string>;
       qty: Map<string, Prisma.Decimal>;
       native: Map<string, Prisma.Decimal>;
     }
@@ -74,10 +86,13 @@ export function groupedFacts(facts: TradeFact[], by: Dimension) {
       known: 0,
       unpriced: 0,
       documents: new Set<string>(),
+      undatedSales: new Set<string>(),
       qty: new Map<string, Prisma.Decimal>(),
       native: new Map<string, Prisma.Decimal>(),
     };
     g.documents.add(row.source + ':' + row.documentId);
+    if (row.dateSource === 'record_created_at')
+      g.undatedSales.add(row.documentId);
     if (row.baseAmount === null) g.unpriced++;
     else {
       g.amount = g.amount.add(row.baseAmount);
@@ -108,6 +123,7 @@ export function groupedFacts(facts: TradeFact[], by: Dimension) {
       label: g.label,
       amount: g.known ? g.amount.toFixed() : null,
       documents: g.documents.size,
+      undatedSaleDocuments: g.undatedSales.size,
       average:
         g.unpriced === 0 ? g.amount.div(g.documents.size).toFixed(2) : null,
       share:

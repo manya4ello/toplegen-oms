@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client';
 import type { TradeFact } from './trade-analytics.service';
-import { groupedFacts } from './analytics-slice';
+import { countUndatedSales, groupedFacts } from './analytics-slice';
 const day = 86400000;
 export function concentration(rows: TradeFact[]) {
   const ranked = groupedFacts(rows, 'company');
@@ -44,7 +44,9 @@ export function customerAnalytics(
   };
   const lapsed: Company[] = [],
     fresh: Company[] = [];
-  for (const history of groups.values()) {
+  for (const turnover of groups.values()) {
+    const history = turnover.filter((row) => !row.dateSource);
+    if (!history.length) continue;
     history.sort(
       (a, b) =>
         a.date.localeCompare(b.date) || a.number.localeCompare(b.number),
@@ -58,7 +60,7 @@ export function customerAnalytics(
           day /
           (days.length - 1)
         : null;
-    const prior = history.filter(
+    const prior = turnover.filter(
       (r) => Number(r.date.slice(0, 4)) === Number(to.slice(0, 4)) - 1,
     );
     const item = {
@@ -94,6 +96,7 @@ export function customerAnalytics(
     lapsed: lapsed.sort((a, b) => a.last.localeCompare(b.last)),
     fresh: fresh.sort((a, b) => b.first.localeCompare(a.first)),
     concentration: concentration(current),
+    undatedSaleDocuments: countUndatedSales(current),
     months: [...monthly]
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([month, facts]) => ({ month, ...concentration(facts) })),

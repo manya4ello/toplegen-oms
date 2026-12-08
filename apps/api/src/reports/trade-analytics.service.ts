@@ -20,9 +20,12 @@ import {
 } from './trade-facts';
 
 import { marginAnalytics, type MarginSource } from './margin-analytics';
-import type { Dimension } from './analytics-slice';
+import { countUndatedSales, type Dimension } from './analytics-slice';
 import { customerAnalytics } from './customer-analytics';
-import { purchaseOwnerWhere, outstandingPurchaseStatuses } from '../procurement/open-purchase-orders';
+import {
+  purchaseOwnerWhere,
+  outstandingPurchaseStatuses,
+} from '../procurement/open-purchase-orders';
 import { remainingPurchaseLines } from './purchase-analytics';
 
 export type AnalyticsQuery = Record<string, string | undefined>;
@@ -70,6 +73,7 @@ export interface TradeFact {
   number: string;
   href: string;
   date: string;
+  dateSource?: 'record_created_at';
   companyId: string | null;
   company: string;
   manager: string | null;
@@ -139,7 +143,16 @@ export class TradeAnalyticsService {
     const reconciled = reconcileTradeDocuments(documents);
     const dateLess = reconciled.documents.filter(
       (d) => !d.date && (!query.companyId || d.companyId === query.companyId),
-    ).length;
+    );
+    const unassignedSaleCurrencyDocuments =
+      invoices || side !== 'sales'
+        ? 0
+        : dateLess.filter(
+            (d) =>
+              d.source === 'TRD' &&
+              d.total !== null &&
+              !/^[A-Z]{3}$/.test(d.currency),
+          ).length;
     const selected = reconciled.documents.filter(
       (d) =>
         d.date >= from &&
@@ -228,6 +241,7 @@ export class TradeAnalyticsService {
           number: doc.number,
           href: hrefFor(doc),
           date: doc.date,
+          ...(doc.dateSource ? { dateSource: doc.dateSource } : {}),
           companyId: doc.companyId,
           company: doc.company,
           manager: doc.manager,
@@ -296,7 +310,9 @@ export class TradeAnalyticsService {
       basis,
       baseCurrency: 'ILS',
       invoiceEnabled: invoiceEnabled && side === 'sales',
-      missingDateDocuments: invoices ? 0 : dateLess,
+      missingDateDocuments: invoices ? 0 : dateLess.length,
+      unassignedSaleCurrencyDocuments,
+      undatedSaleDocuments: countUndatedSales(rows),
       missingRateLines: rows.filter((r) => r.rate === null).length,
       unknownAmountLines: rows.filter((r) => r.amount === null).length,
       rows,
@@ -395,7 +411,10 @@ export class TradeAnalyticsService {
         margin,
       });
     }
-    return marginAnalytics(rows, sources, by as Dimension, threshold);
+    return {
+      ...marginAnalytics(rows, sources, by as Dimension, threshold),
+      undatedSaleDocuments: countUndatedSales(rows),
+    };
   }
 
   async customers(actor: AuthUser, query: AnalyticsQuery) {
@@ -410,6 +429,7 @@ export class TradeAnalyticsService {
         lapsed: data.lapsed.length,
         fresh: data.fresh.length,
         top10: data.concentration.top10,
+        undatedSaleDocuments: data.undatedSaleDocuments,
       };
     const companies = await this.db.crmCompany.findMany({
       where: {
@@ -466,7 +486,6 @@ export class TradeAnalyticsService {
       }),
     };
   }
-
 
   async outstandingPurchases(actor: AuthUser, companyId?: string) {
     requireTradeRead(actor, 'purchases');
@@ -543,6 +562,7 @@ export class TradeAnalyticsService {
         trackingStage: true,
         linesJson: true,
         createdByName: true,
+        createdAt: true,
         customerCompanyId: true,
         customerCompanyName: true,
         supplierCompanyId: true,
@@ -569,22 +589,35 @@ export class TradeAnalyticsService {
           ? !!(t.saleDate || t.saleTotalAmount || t.saleReference)
           : !!(t.purchaseDate || t.purchaseTotalAmount || t.purchaseReference);
       })
-      .map((t) => ({
-        side,
-        source: 'TRD',
-        id: t.id,
-        number: t.recordNo,
-        date: iso(sales ? t.saleDate : t.purchaseDate),
-        companyId: sales ? t.customerCompanyId : t.supplierCompanyId,
-        company: (sales ? t.customerCompanyName : t.supplierCompanyName) ?? '',
-        manager: t.createdByName,
-        currency: (sales ? t.saleCurrencyCode : t.purchaseCurrencyCode) ?? '',
-        reference: sales ? t.saleReference : t.purchaseReference,
-        total:
-          (sales ? t.saleTotalAmount : t.purchaseTotalAmount)?.toFixed() ??
-          null,
-        lines: tradeLines(t.linesJson, side, 'TRD'),
-      }));
+      .map((t) => {
+        const undatedSale =
+          sales &&
+          !t.saleDate &&
+          t.saleTotalAmount !== null &&
+          /^[A-Z]{3}$/.test(t.saleCurrencyCode ?? '');
+        return {
+          side,
+          source: 'TRD',
+          id: t.id,
+          number: t.recordNo,
+          date: iso(
+            sales
+              ? (t.saleDate ?? (undatedSale ? t.createdAt : null))
+              : t.purchaseDate,
+          ),
+          ...(undatedSale ? { dateSource: 'record_created_at' as const } : {}),
+          companyId: sales ? t.customerCompanyId : t.supplierCompanyId,
+          company:
+            (sales ? t.customerCompanyName : t.supplierCompanyName) ?? '',
+          manager: t.createdByName,
+          currency: (sales ? t.saleCurrencyCode : t.purchaseCurrencyCode) ?? '',
+          reference: sales ? t.saleReference : t.purchaseReference,
+          total:
+            (sales ? t.saleTotalAmount : t.purchaseTotalAmount)?.toFixed() ??
+            null,
+          lines: tradeLines(t.linesJson, side, 'TRD'),
+        };
+      });
     if (sales) {
       const orders = await this.db.salesOrder.findMany({
         where: {

@@ -291,7 +291,21 @@ export interface DirectTradeRecordLine {
   saleUnitPrice?: number;
 }
 
+export type DirectTradeSourceMail =
+  | { kind: 'inbox'; threadId?: string; messageId?: string }
+  | { kind: 'provider'; provider: 'gmail' | 'microsoft' | 'imap'; mailbox: string; externalId: string };
+export type DirectTradeSourceMailView = DirectTradeSourceMail & { threadId?: string; messageId?: string; inboxHref?: string };
+
 export interface DirectTradeRecordItem {
+  buyerNameHistory?: {
+    id: string;
+    createdAt: string;
+    actorLogin: string | null;
+    actorUserId: string | null;
+    reason: string;
+    before: string | null;
+    after: string;
+  }[];
   id: string;
   recordNo: string;
   mode: "historical_completed" | "direct_active";
@@ -317,6 +331,7 @@ export interface DirectTradeRecordItem {
   trackingStage?: "quoted" | "client_confirmed" | "supplier_ordered" | "shipped" | "delivered" | "closed" | null;
   lines: DirectTradeRecordLine[];
   notes: string | null;
+  sourceMail?: DirectTradeSourceMailView | null;
   sourceThreadId: string | null;
   sourceMessageId: string | null;
   sourceActivityId: string | null;

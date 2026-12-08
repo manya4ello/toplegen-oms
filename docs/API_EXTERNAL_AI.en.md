@@ -2,6 +2,8 @@
 
 Trade analytics is available through GET /api/v1/analytics/trade/{sales|purchases} and the trade_analytics MCP tool. Pass from/to (inclusive calendar dates), by (company, month, product, brand, category, manager, country or currency), companyId, basis (commitment or invoices) and optionally view=facts, group, limit and offset. Decimal amounts are strings. Null amounts and missing rates are explicit. Service accounts can request sales with sales_order.read. Purchases require a human principal with purchase_order.read and pricing.cost.read. Restricted managers see their own documents.
 
+To record a Direct Trade sale with a known amount and currency, supply `saleTotalAmount` and `saleCurrencyCode` to `POST /api/v1/direct-trade-records` or the `create_direct_trade_record` tool and omit `saleDate` if the original has no date. A sale total, including zero, requires an explicit currency. The stored date stays null. On the commitment basis, sales analytics uses the record's UTC creation day for this sale and marks its fact rows `dateSource: "record_created_at"`. The `undatedSaleDocuments` count covers unique trades matching the current period and filters before pagination. Each group has its own count. `unassignedSaleCurrencyDocuments` counts visible undated legacy trades excluded due to a missing or invalid currency across all dates in the selected company scope. This diagnostic is independent of period and fact grouping. Customer cadence and follow-up use source dates. A confirmed date supplied later moves the sale to that period. Invoice analytics uses issued invoice dates.
+
 This guide is for users and administrators connecting an external AI agent, script, or integration platform to Toplegen.
 
 ## Summary

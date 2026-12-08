@@ -13,6 +13,7 @@ type Group = {
   label: string;
   amount: string | null;
   documents: number;
+  undatedSaleDocuments: number;
   average: string | null;
   share: string | null;
   unpriced: number;
@@ -25,6 +26,8 @@ type Summary = Trends &
   PurchaseDetailData & {
     groups: Group[];
     missingDateDocuments: number;
+    unassignedSaleCurrencyDocuments: number;
+    undatedSaleDocuments: number;
     missingRateLines: number;
     unknownAmountLines: number;
     possibleDuplicateDocuments: number;
@@ -35,6 +38,7 @@ type Detail = {
   number: string;
   href: string;
   date: string;
+  dateSource?: 'record_created_at';
   company: string;
   product: string | null;
   amount: string | null;
@@ -130,14 +134,14 @@ export default async function TradeReport({
     value === null
       ? '—'
       : Number(value).toLocaleString(locale, { maximumFractionDigits: 2 });
-  let summary: Summary, detail: { rows: Detail[]; total: number } | undefined;
+  let summary: Summary, detail: { rows: Detail[]; total: number; undatedSaleDocuments: number } | undefined;
   const page = Number(p.offset ?? 0);
   const focus = p.group !== undefined;
   try {
     [summary, detail] = await Promise.all([
       get<Summary>({ ...q, view: 'dashboard' }),
       focus
-        ? get<{ rows: Detail[]; total: number }>({
+        ? get<{ rows: Detail[]; total: number; undatedSaleDocuments: number }>({
             ...q,
             view: 'facts',
             group: p.group,
@@ -175,6 +179,7 @@ export default async function TradeReport({
   const comparison = tr('Предыдущий период', 'Previous period', 'תקופה קודמת');
   const dimLabel = dimensionNames[locale][dims.indexOf(by)];
   const totalTitle = tr('Сумма, ₪', 'Amount, ₪', 'סכום, ₪');
+  const undatedSaleDocuments = detail?.undatedSaleDocuments ?? summary.undatedSaleDocuments;
   return (
     <main
       dir={locale === 'he' ? 'rtl' : undefined}
@@ -294,6 +299,7 @@ export default async function TradeReport({
       {(summary.missingRateLines > 0 ||
         summary.unknownAmountLines > 0 ||
         summary.missingDateDocuments > 0 ||
+        summary.unassignedSaleCurrencyDocuments > 0 ||
         summary.possibleDuplicateDocuments > 0) && (
         <div
           role="status"
@@ -312,7 +318,22 @@ export default async function TradeReport({
           )}
           : {summary.possibleDuplicateDocuments} (
           {fmt(summary.possibleDuplicateBaseAmount)} ₪)
+          {summary.unassignedSaleCurrencyDocuments > 0 && (
+            <p className="mt-2" data-testid="unassigned-sale-currency-documents">
+              {tr(
+                'Продажи без даты исключены из периодов из-за отсутствующей или неверной валюты. Количество по всем датам в доступной выборке компаний',
+                'Undated sales excluded from reporting periods because of missing or invalid currency. Count across all dates in the visible company scope',
+                'מכירות ללא תאריך הוחרגו מתקופות הדיווח בגלל מטבע חסר או לא תקין. הספירה כוללת את כל התאריכים בתחום החברות הזמינות',
+              )} · {summary.unassignedSaleCurrencyDocuments}
+            </p>
+          )}
         </div>
+      )}
+      {undatedSaleDocuments > 0 && (
+        <p role="status" data-testid="undated-sale-documents" className="text-sm text-text-2">
+          {tr('Продажи без даты', 'Sales without a sale date', 'מכירות ללא תאריך')} · {undatedSaleDocuments}.{' '}
+          {tr('Включены по дате создания сделки (UTC).', 'Included by trade creation date (UTC).', 'נכללו לפי תאריך יצירת העסקה (UTC).')}
+        </p>
       )}
       {
         <TradeTrends
@@ -331,6 +352,7 @@ export default async function TradeReport({
                 dimLabel,
                 totalTitle,
                 tr('Документы', 'Documents', 'מסמכים'),
+                ...(report === 'sales' && summary.undatedSaleDocuments > 0 ? [tr('Без даты продажи', 'No sale date', 'ללא תאריך מכירה')] : []),
                 tr('Средний чек, ₪', 'Average, ₪', 'ממוצע, ₪'),
                 tr('Доля, %', 'Share, %', 'נתח, %'),
                 (p.compare === 'year'
@@ -379,6 +401,7 @@ export default async function TradeReport({
                 </td>
                 <td className={cell}>{fmt(g.amount)}</td>
                 <td className={cell}>{g.documents}</td>
+                {report === 'sales' && summary.undatedSaleDocuments > 0 && <td className={cell}>{g.undatedSaleDocuments}</td>}
                 <td className={cell}>{fmt(g.average)}</td>
                 <td className={cell}>{fmt(g.share)}</td>
                 <td className={cell}>{fmt(g.previous)}</td>
@@ -426,7 +449,9 @@ export default async function TradeReport({
                 <tbody key={i}>
                   <tr>
                     {[
-                      r.date,
+                      r.dateSource === 'record_created_at' ? (
+                        <span key="date">{r.date}<span className="block text-xs text-text-2">{tr('Создание сделки (UTC)', 'Trade created (UTC)', 'יצירת העסקה (UTC)')}</span></span>
+                      ) : r.date,
                       <Link key="link" className="text-accent" href={r.href}>
                         {r.number}
                       </Link>,

@@ -775,6 +775,7 @@ model SalesIntakeMessage {
   @@unique([threadId, connectorId, externalUpdateId], map: "sales_intake_messages_provider_update_key")
   @@index([threadId, receivedAt])
   @@index([threadId, persistedAt])
+  @@index([connectorId, externalMessageId], map: "sales_intake_messages_connector_external_id_idx")
   @@index([threadId, state, receivedAt(sort: Desc)], map: "sales_intake_messages_state_idx")
   @@map("sales_intake_messages")
 }
@@ -2802,6 +2803,7 @@ model ProcDirectTradeRecord {
   notes                  String?
   sourceThreadId         String?  @db.Uuid
   sourceMessageId        String?  @db.Uuid
+  sourceMailJson         Json?
   sourceActivityId       String?  @db.Uuid
   createdByUserId        String   @db.Uuid
   createdByName          String

@@ -6,6 +6,7 @@ import {
 import {
   Prisma,
   EmailConnectorOwnership,
+  EmailConnectorProvider,
   type EmailConnector,
   type EmailConnectorGrant,
 } from '@prisma/client';
@@ -58,6 +59,28 @@ export class EmailConnectorAccessService {
     if (!connector) throw new NotFoundException('Email connector not found');
     this.assertConnectorCapability(actor, connector, capability, true);
     return connector;
+  }
+
+  async findReadableEvidenceMailboxes(
+    actor: AuthUser, provider: EmailConnectorProvider, mailbox: string, id?: string,
+    tx?: Prisma.TransactionClient,
+  ): Promise<{ id: string; aliases: string[] }[]> {
+    if (actor.principalType === 'service' || !actor.permissions.includes('inbox.read')) return [];
+    const candidates = await (tx ?? this.prisma).emailConnector.findMany({
+      where: { tenantId: actor.tenantId, provider, canonicalEmail: mailbox, ...(id && { id }) },
+      include: { grants: true, aliases: { select: { aliasValue: true } } },
+    });
+    const readable = [];
+    for (const connector of candidates) {
+      try {
+        this.assertConnectorCapability(actor, connector, 'read', false);
+      } catch (error) {
+        if (error instanceof ForbiddenException || error instanceof NotFoundException) continue;
+        throw error;
+      }
+      readable.push({ id: connector.id, aliases: connector.aliases.map(alias => alias.aliasValue) });
+    }
+    return readable;
   }
 
   async requireAliasCapability(
@@ -115,10 +138,11 @@ export class EmailConnectorAccessService {
   async filterReadableThreadIds(
     actor: AuthUser,
     threadIds: readonly string[],
+    tx?: Prisma.TransactionClient,
   ): Promise<Set<string>> {
     this.requireInboxBasePermissions(actor, 'read');
     if (threadIds.length === 0) return new Set();
-    const descriptors = await this.loadThreadDescriptors(actor, threadIds);
+    const descriptors = await this.loadThreadDescriptors(actor, threadIds, tx);
     const connectorRefs = Array.from(
       new Set(
         Array.from(descriptors.values())
@@ -129,6 +153,7 @@ export class EmailConnectorAccessService {
     const connectors = await this.loadConnectorsByReference(
       actor.tenantId,
       connectorRefs,
+      tx,
     );
     const allowed = new Set<string>();
     for (const descriptor of descriptors.values()) {
@@ -172,6 +197,41 @@ export class EmailConnectorAccessService {
       where: { id: messageId, threadId: message.threadId, thread: { tenantId: actor.tenantId } },
       select: { id: true },
     }))) throw new NotFoundException('Inbox message authority changed');
+  }
+
+  async requireEvidenceMessageRead(actor: AuthUser, threadId: string, messageId: string, tx?: Prisma.TransactionClient): Promise<void> {
+    await this.requireThreadCapability(actor, threadId, 'read', tx);
+    const readable = await this.filterReadableEvidenceMessages(actor, new Map([[messageId, threadId]]), tx);
+    if (!readable.has(messageId)) throw new NotFoundException('Inbox message not found');
+  }
+
+  /** Check message-specific connector access after the containing threads were authorized. */
+  async filterReadableEvidenceMessages(actor: AuthUser, messages: ReadonlyMap<string, string>, tx?: Prisma.TransactionClient): Promise<Set<string>> {
+    if (!messages.size) return new Set();
+    this.requireInboxBasePermissions(actor, 'read');
+    const rows = await (tx ?? this.prisma).salesIntakeMessage.findMany({
+      where: { id: { in: [...messages.keys()] }, thread: { tenantId: actor.tenantId } },
+      select: { id: true, threadId: true, channel: true, connectorId: true, thread: { select: { ownerUserId: true } } },
+    });
+    const refs = [...new Set(rows.flatMap(row => row.channel === 'email' && row.connectorId ? [row.connectorId] : []))];
+    const connectors = await this.loadConnectorsByReference(actor.tenantId, refs, tx);
+    const readable = new Set<string>();
+    for (const row of rows) {
+      if (messages.get(row.id) !== row.threadId) continue;
+      if (row.channel === 'email' && row.connectorId) {
+        const connector = connectors.get(row.connectorId);
+        if (!connector && row.thread.ownerUserId !== actor.id) continue;
+        if (connector) {
+          try { this.assertConnectorCapability(actor, connector, 'read', false); }
+          catch (error) {
+            if (error instanceof NotFoundException || error instanceof ForbiddenException) continue;
+            throw error;
+          }
+        }
+      }
+      readable.add(row.id);
+    }
+    return readable;
   }
 
   /** A supplied write transaction pins the whole resolution set before reading it.

@@ -101,6 +101,24 @@ describe('historical direct-trade entry', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
+  it('requires and sends the sale currency for a zero amount, without buyer or sale date', async () => {
+    const posts = await open(() => jsonResponse({ id: 'new-record', recordNo: 'TRD-UNSPECIFIED-DATE' }, 201));
+    await user.type(field('Supplier'), 'Synthetic seller');
+    await user.type(description(), 'Synthetic valve');
+    await user.type(field('Sale amount'), '0');
+    const saleCurrency = screen.getAllByLabelText('Currency').at(-1)!;
+    expect((saleCurrency as HTMLInputElement).value).toBe('');
+    await save();
+    expect(posts).toHaveLength(0);
+
+    await user.type(saleCurrency, 'ILS');
+    await save();
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(posts[0]).toMatchObject({ saleTotalAmount: 0, saleCurrencyCode: 'ILS' });
+    expect(posts[0]).not.toHaveProperty('customerCompanyName');
+    expect(posts[0]).not.toHaveProperty('saleDate');
+  });
+
   it('does not create anything when the supplier or the item is missing', async () => {
     const posts = await open();
     await save();

@@ -1,3 +1,4 @@
+import type { UpdateDirectTradeSourceMail } from './direct-trade-source-mail';
 import {
   BadRequestException,
   Body,
@@ -122,8 +123,8 @@ export class ProcurementController {
   @HideDirectTradeCost()
   @Get('direct-trade-records/:id')
   @RequirePermissions('purchase_order.read')
-  getDirectTradeRecord(@Param('id') id: string) {
-    return this.directTradeRecordService.get(id);
+  getDirectTradeRecord(@Param('id') id: string, @CurrentUser() actor: AuthUser) {
+    return this.directTradeRecordService.get(id, actor);
   }
 
   @HideDirectTradeCost()
@@ -180,6 +181,16 @@ export class ProcurementController {
   @RequirePermissions('purchase_order.write', 'pricing.cost.read')
   getDirectTradeFinancialCorrection(@Param('id') id: string, @CurrentUser() actor: AuthUser, @Headers('idempotency-key') key?: string) {
     return this.directTradeRecordService.getFinancialCorrection(id, actor, key);
+  }
+
+  @HideDirectTradeCost()
+  @Patch('direct-trade-records/:id/source-mail')
+  @RequirePermissions('purchase_order.write')
+  addDirectTradeSourceMail(
+    @Param('id') id: string, @Body() body: UpdateDirectTradeSourceMail,
+    @CurrentUser() actor: AuthUser, @Headers('idempotency-key') idempotencyKey?: string,
+  ) {
+    return this.directTradeRecordService.addSourceMail(id, body, actor, idempotencyKey);
   }
 
   @HideDirectTradeCost()

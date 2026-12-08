@@ -7,6 +7,8 @@ import { HandoffsModule } from '../handoffs/handoffs.module';
 import { SalesOrdersModule } from '../sales-orders/sales-orders.module';
 import { UsersModule } from '../users/users.module';
 import { TasksModule } from '../tasks/tasks.module';
+import { EmailConnectorAccessModule } from '../email/email-connector-access.module';
+import { DirectTradeSourceMailService } from './direct-trade-source-mail';
 import { OutboundEmailModule } from '../email/outbound-email.module';
 import { AiModule } from '../ai/ai.module';
 import { AttachmentsModule } from '../attachments/attachments.module';
@@ -53,6 +55,7 @@ import { SupplierQualificationController } from './supplier-qualification.contro
     HandoffsModule,
     forwardRef(() => InventoryModule),
     OutboundEmailModule,
+    EmailConnectorAccessModule,
     SalesOrdersModule,
     TasksModule,
     UsersModule,
@@ -66,6 +69,7 @@ import { SupplierQualificationController } from './supplier-qualification.contro
     ProcurementSourcingService,
     PurchaseOrderCommitmentService,
     DirectTradeRecordService,
+    DirectTradeSourceMailService,
     PurchaseOrderReceiptImportService,
     PurchaseOrderReceiptReversalService,
     SupplierInquiryDeliveryService,

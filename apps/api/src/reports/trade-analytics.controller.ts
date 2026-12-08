@@ -15,7 +15,12 @@ import type { AuthUser } from '../auth/auth.types';
 import { RequirePermissions } from '../auth/permissions.decorator';
 import { PermissionsGuard } from '../auth/permissions.guard';
 import { AllowServicePrincipal } from '../auth/service-principal.decorator';
-import { groupedFacts, sliceFacts, type Dimension } from './analytics-slice';
+import {
+  countUndatedSales,
+  groupedFacts,
+  sliceFacts,
+  type Dimension,
+} from './analytics-slice';
 import {
   TradeAnalyticsService,
   type AnalyticsQuery,
@@ -103,6 +108,7 @@ export class TradeAnalyticsController {
     const possible = filtered.filter((row) => row.possibleDuplicate);
     const knownPossible = possible.filter((row) => row.baseAmount !== null);
     const coverage = {
+      undatedSaleDocuments: countUndatedSales(filtered),
       missingRateLines: filtered.filter((row) => row.rate === null).length,
       unknownAmountLines: filtered.filter((row) => row.amount === null).length,
       possibleDuplicateDocuments: new Set(possible.map((row) => row.documentId))
@@ -139,7 +145,12 @@ export class TradeAnalyticsController {
     if (query.view === 'profile') {
       if (!query.companyId) throw new BadRequestException('Company required');
       const { months, latest } = tradeDashboard(filtered);
-      return { months, latest, products: groupedFacts(filtered, 'product') };
+      return {
+        months,
+        latest,
+        undatedSaleDocuments: coverage.undatedSaleDocuments,
+        products: groupedFacts(filtered, 'product'),
+      };
     }
     if (query.view === 'dashboard') {
       const previousPeriod = comparisonPeriod(
@@ -241,6 +252,8 @@ export class TradeAnalyticsController {
     if (side === 'purchases') {
       groups.getRow(1).getCell(9).value = 'Native amounts';
       groups.getRow(1).getCell(10).value = 'Quantities';
+    } else {
+      groups.getRow(1).getCell(9).value = 'Undated sales (documents)';
     }
     for (const g of compareGroups(
       groupedFacts(rows, by),
@@ -267,7 +280,7 @@ export class TradeAnalyticsController {
                 .map(([u, n]) => n + ' ' + u)
                 .join(', '),
             ]
-          : []),
+          : [g.undatedSaleDocuments]),
       ]);
     {
       const charts = tradeDashboard(rows);
@@ -277,20 +290,47 @@ export class TradeAnalyticsController {
           ? priorFacts
           : await this.analytics.facts(actor, side, { ...query, ...annual });
       const monthly = book.addWorksheet('Months');
-      monthly.addRow(['Period', 'Month', 'ILS']);
+      monthly.addRow([
+        'Period',
+        'Month',
+        'ILS',
+        ...(side === 'sales' ? ['Undated sales (documents)'] : []),
+      ]);
       for (const g of charts.months)
-        monthly.addRow(['Current', g.key, excelNumber(g.amount)]);
+        monthly.addRow([
+          'Current',
+          g.key,
+          excelNumber(g.amount),
+          ...(side === 'sales' ? [g.undatedSaleDocuments] : []),
+        ]);
       for (const g of groupedFacts(
         sliceFacts(annualFacts.rows, query),
         'month',
       ))
-        monthly.addRow(['Last year', g.key, excelNumber(g.amount)]);
+        monthly.addRow([
+          'Last year',
+          g.key,
+          excelNumber(g.amount),
+          ...(side === 'sales' ? [g.undatedSaleDocuments] : []),
+        ]);
       const leaders = book.addWorksheet('Top 10');
-      leaders.addRow(['Company', 'ILS']);
+      leaders.addRow([
+        'Company',
+        'ILS',
+        ...(side === 'sales' ? ['Undated sales (documents)'] : []),
+      ]);
       for (const g of charts.top)
-        leaders.addRow([g.label, excelNumber(g.amount)]);
+        leaders.addRow([
+          g.label,
+          excelNumber(g.amount),
+          ...(side === 'sales' ? [g.undatedSaleDocuments] : []),
+        ]);
       if (charts.others)
-        leaders.addRow(['Others', excelNumber(charts.others.amount)]);
+        leaders.addRow([
+          'Others',
+          excelNumber(charts.others.amount),
+          ...(side === 'sales' ? [charts.others.undatedSaleDocuments] : []),
+        ]);
     }
     if (side === 'purchases') {
       const open = book.addWorksheet('Outstanding now');
@@ -338,6 +378,7 @@ export class TradeAnalyticsController {
       'ILS',
       'FX date',
       'Possible duplicate',
+      ...(side === 'sales' ? ['Date source'] : []),
     ]);
     for (const row of rows)
       sheet.addRow([
@@ -354,7 +395,21 @@ export class TradeAnalyticsController {
         excelNumber(row.baseAmount),
         row.rateDate,
         row.possibleDuplicate,
+        ...(side === 'sales'
+          ? [
+              row.dateSource
+                ? 'Record created (UTC) – sale date not specified'
+                : 'Source date',
+            ]
+          : []),
       ]);
+    if (report.unassignedSaleCurrencyDocuments > 0) {
+      const coverage = book.addWorksheet('Coverage');
+      coverage.addRow([
+        'Undated sales excluded for missing or invalid currency across all dates in the visible company scope',
+        report.unassignedSaleCurrencyDocuments,
+      ]);
+    }
     res
       .type('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
       .attachment('trade-' + side + '.xlsx')

@@ -7,6 +7,33 @@ import { ToplegenApiError, ToplegenClient } from "./client.js";
 import type { ToplegenAuthMode } from "./config.js";
 import { fail, ok } from "./tool-result.js";
 
+const SOURCE_UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const SOURCE_MAILBOX = /^([a-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[a-z0-9!#$%&'*+/=?^_`{|}~-]+)*)@[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i;
+const SOURCE_IMAP = /^(?:imap:([a-fA-F0-9-]{36}):)?(INBOX:([1-9]\d{0,9}):([1-9]\d{0,9}))$/;
+const inboxSourceId = z.string().trim().regex(SOURCE_UUID);
+const directTradeSourceMail = z.union([
+  z.strictObject({ kind: z.literal('inbox'), threadId: inboxSourceId, messageId: inboxSourceId.optional() }),
+  z.strictObject({ kind: z.literal('inbox'), messageId: inboxSourceId }),
+  z.strictObject({
+    kind: z.literal('provider'), provider: z.enum(['gmail', 'microsoft', 'imap']),
+    mailbox: z.string().trim().max(254).refine(mailbox => {
+      const address = SOURCE_MAILBOX.exec(mailbox);
+      return Boolean(address && address[1]!.length <= 64);
+    }, 'Enter the full mailbox email address.').transform(mailbox => mailbox.toLowerCase()),
+    externalId: z.string().trim().min(1).max(512).describe('Gmail 16 hex characters, Microsoft Graph message ID, or IMAP INBOX:UIDVALIDITY:UID (full connector-qualified ID also accepted).'),
+  }),
+]).superRefine((source, context) => {
+  if (source.kind === 'inbox') return;
+  let valid: boolean;
+  if (source.provider === 'gmail') valid = /^[a-f0-9]{16}$/i.test(source.externalId);
+  else if (source.provider === 'microsoft') valid = /^[A-Za-z0-9+/_-]{16,510}={0,2}$/.test(source.externalId);
+  else {
+    const parts = SOURCE_IMAP.exec(source.externalId);
+    valid = Boolean(parts && (!parts[1] || SOURCE_UUID.test(parts[1])) && Number(parts[3]) <= 4294967295 && Number(parts[4]) <= 4294967295);
+  }
+  if (!valid) context.addIssue({ code: 'custom', path: ['externalId'], message: 'Enter the qualified message ID for the selected provider.' });
+});
+
 const qualityText = z.string().trim().min(1).max(4000);
 const qualityStart = z.object({
   action: z.literal("start"),
@@ -38,7 +65,7 @@ export function registerToplegenTools(
 function registerTenantTools(server: McpServer, client: ToplegenClient): void {
   server.registerTool("trade_analytics", {
     title: "Analyse sales or purchases",
-    description: "Read grouped trade or its supporting document lines, using historical ILS rates. Buying data requires a permitted human token. Unknown amounts or rates remain explicit.",
+    description: "Read grouped trade or its supporting document lines, using historical ILS rates. Buying data requires a permitted human token. Unknown amounts or rates remain explicit. Sales without a source date are counted by the record's UTC creation day on the commitment basis and marked as undated.",
     inputSchema: z.strictObject({
       side: z.enum(["sales", "purchases"]), from: z.string().date().optional(), to: z.string().date().optional(),
       basis: z.enum(["commitment", "invoices"]).optional(), by: z.enum(["company","month","product","brand","category","manager","country","currency"]).optional(),
@@ -891,6 +918,24 @@ function registerTenantTools(server: McpServer, client: ToplegenClient): void {
   );
 
   server.registerTool(
+    "correct_direct_trade_buyer_name",
+    {
+      title: "Correct a Current trade buyer name",
+      description: "After user confirmation, correct the free-text name on a Current trade awaiting follow-up with no linked CRM buyer. Read get_direct_trade_record for updatedAt and buyerNameHistory. Requires staff purchase_order.write.",
+      inputSchema: {
+        confirmed: z.literal(true),
+        id: z.string().uuid(),
+        customerCompanyName: z.string().trim().min(1).max(300),
+        reason: z.string().trim().min(5).max(1000),
+        expectedUpdatedAt: z.string().datetime(),
+        idempotencyKey: z.string().min(1).max(160),
+      },
+    },
+    async ({ confirmed: _confirmed, id, idempotencyKey, ...input }) =>
+      call(() => client.patch(`/api/v1/direct-trade-records/${encodeURIComponent(id)}/buyer-name`, input, { idempotencyKey })),
+  );
+
+  server.registerTool(
     "void_direct_trade_record",
     {
       title: "Void an incorrect direct or historical trade",
@@ -960,7 +1005,7 @@ function registerTenantTools(server: McpServer, client: ToplegenClient): void {
     {
       title: "Record a direct or historical trade",
       description:
-        "Record source-backed facts when a purchase did not start in Toplegen. Supply one stable idempotencyKey per intended record and reuse that exact key for every retry; changing it creates a separate record. Use historical_completed for an already finished buy/sell transaction; it records evidence only and does NOT change inventory, balances, tasks, or shipments. Use direct_active for a current direct purchase; it preserves invoice, line, carrier, and tracking facts and flags the record for follow-up without inventing supplier inquiries, offers, or awards. Attach source IDs when available and never omit a known carrier or tracking number.",
+        "Record source-backed facts when a purchase did not start in Toplegen. Supply one stable idempotencyKey per intended record and reuse that exact key for every retry; changing it creates a separate record. Use historical_completed for an already finished buy/sell transaction; it records evidence only and does NOT change inventory, balances, tasks, or shipments. Use direct_active for a current direct purchase; it preserves invoice, line, carrier, and tracking facts and flags the record for follow-up without inventing supplier inquiries, offers, or awards. A sale amount, including zero, requires an explicit sale currency even if no sale date appears in the source. Leave saleDate blank in that case. Attach source IDs when available and never omit a known carrier or tracking number.",
       inputSchema: {
         mode: z.enum(["historical_completed", "direct_active"]),
         supplierCompanyId: z.string().optional(),
@@ -975,12 +1020,13 @@ function registerTenantTools(server: McpServer, client: ToplegenClient): void {
         purchaseTotalAmount: z.number().nonnegative().optional(),
         saleReference: z.string().optional(),
         saleDate: z.string().optional(),
-        saleCurrencyCode: z.string().length(3).optional(),
+        saleCurrencyCode: z.string().regex(/^[a-z]{3}$/i).optional(),
         saleTotalAmount: z.number().nonnegative().optional(),
         incoterm: z.string().optional(),
         carrierName: z.string().optional(),
         trackingRef: z.string().optional(),
         notes: z.string().optional(),
+        sourceMail: directTradeSourceMail.optional(),
         sourceThreadId: z.string().optional(),
         sourceMessageId: z.string().optional(),
         sourceActivityId: z.string().optional(),
@@ -1009,6 +1055,14 @@ function registerTenantTools(server: McpServer, client: ToplegenClient): void {
         }),
       ),
   );
+
+  server.registerTool('add_direct_trade_source_mail', {
+    title: 'Attach source email to a direct trade',
+    description: 'Read the trade first and use its exact updatedAt. Attach an Inbox thread/message UUID or a provider-specific Gmail, Microsoft Graph or IMAP message ID qualified with the mailbox address. This stores evidence and does not send mail.',
+    inputSchema: z.strictObject({ id: z.string().uuid(), expectedUpdatedAt: z.string().datetime(), sourceMail: directTradeSourceMail, idempotencyKey: z.string().trim().min(1).max(160) }),
+  }, async ({ id, idempotencyKey, ...input }) => call(() => client.patch(
+    `/api/v1/direct-trade-records/${encodeURIComponent(id)}/source-mail`, input, { idempotencyKey },
+  )));
 
   server.registerTool(
     "get_purchase_order",

@@ -5,6 +5,7 @@ import { EntityAttachments } from "@/components/entity-attachments";
 import { getSessionToken } from "@/lib/session";
 import { getServerLocale } from "@/lib/server-locale";
 import { DirectTradeCorrectionPanel } from "./direct-trade-correction-panel";
+import { DirectTradeSourceMailPanel } from "./direct-trade-source-mail-panel";
 import { DirectTradeDetailsForm } from "./direct-trade-details-form";
 import { DirectTradeFinancialForm } from "./direct-trade-financial-form";
 import { loadDirectTradeRecordPageData } from "./direct-trade-record-page-loader";
@@ -40,7 +41,9 @@ const DETAIL_COPY = {
     carrier: "Перевозчик",
     tracking: "Трекинг-номер",
     sale: "Продажа",
+    saleDateMissing: "Дата продажи не указана",
     customer: "Покупатель",
+    buyerHistory: "История имени покупателя", before: "Было", after: "Стало", reason: "Причина",
     amount: "Сумма",
     notes: "Примечание",
     source: "Исходная активность",
@@ -75,7 +78,9 @@ const DETAIL_COPY = {
     carrier: "Carrier",
     tracking: "Tracking number",
     sale: "Sale",
+    saleDateMissing: "Sale date not specified",
     customer: "Customer",
+    buyerHistory: "Buyer name history", before: "Previous name", after: "Corrected name", reason: "Reason",
     amount: "Amount",
     notes: "Notes",
     source: "Source activity",
@@ -109,7 +114,9 @@ const DETAIL_COPY = {
     carrier: "מוביל",
     tracking: "מספר מעקב",
     sale: "מכירה",
+    saleDateMissing: "תאריך המכירה לא צוין",
     customer: "לקוח",
+    buyerHistory: "היסטוריית שם הקונה", before: "שם קודם", after: "שם מתוקן", reason: "סיבה",
     amount: "סכום",
     notes: "הערות",
     source: "פעילות מקור",
@@ -299,7 +306,7 @@ export default async function DirectTradeRecordPage({
                 <Fact label="Incoterm" value={record.incoterm} />
               </dl>
             </section>
-            {record.customerCompanyName && (
+            {(record.customerCompanyName || record.saleReference || record.saleDate || record.saleTotalAmount !== null) && (
               <section className="rounded-lg border border-[var(--border-1)] bg-[var(--surface)] p-5">
                 <h2 className="text-sm font-semibold">{c.sale}</h2>
                 <dl className="mt-3 grid gap-3 text-sm">
@@ -307,7 +314,7 @@ export default async function DirectTradeRecordPage({
                   <Fact label={c.document} value={record.saleReference} mono />
                   <Fact
                     label={c.date}
-                    value={record.saleDate?.slice(0, 10) ?? null}
+                    value={record.saleDate?.slice(0, 10) ?? c.saleDateMissing}
                   />
                   <Fact
                     label={c.amount}
@@ -320,6 +327,23 @@ export default async function DirectTradeRecordPage({
                 </dl>
               </section>
             )}
+            {canVoid && !!record.buyerNameHistory?.length && (
+              <details className="rounded-lg border border-[var(--border-1)] bg-[var(--surface)] p-4 text-sm">
+                <summary className="cursor-pointer font-semibold">{c.buyerHistory}</summary>
+                <ol className="mt-3 space-y-3">
+                  {record.buyerNameHistory.map(change => (
+                    <li key={change.id} className="space-y-1 border-t border-[var(--border-1)] pt-2">
+                      <p><bdi>{change.actorLogin ?? change.actorUserId}</bdi> · <time dateTime={change.createdAt}>{new Date(change.createdAt).toLocaleString(locale)}</time></p>
+                      <dl className="space-y-1 break-words">
+                        <Fact label={c.before} value={change.before} />
+                        <Fact label={c.after} value={change.after} />
+                        <Fact label={c.reason} value={change.reason} />
+                      </dl>
+                    </li>
+                  ))}
+                </ol>
+              </details>
+            )}
             {record.notes && (
               <section className="rounded-lg border border-[var(--border-1)] bg-[var(--surface)] p-5">
                 <h2 className="text-sm font-semibold">{c.notes}</h2>
@@ -330,6 +354,7 @@ export default async function DirectTradeRecordPage({
             )}
             {canVoid && !['voided', 'cancelled'].includes(record.status) && <DirectTradeDetailsForm record={record} />}
             {canCorrectFinancials && record.mode === 'historical_completed' && record.status === 'recorded' && <DirectTradeFinancialForm key={record.updatedAt} record={record} />}
+            <DirectTradeSourceMailPanel record={record} canEdit={canVoid && !["voided", "cancelled"].includes(record.status)} />
             <DirectTradeCorrectionPanel record={record} canVoid={canVoid} />
             {record.sourceActivityId && record.supplierCompanyId && (
               <Link

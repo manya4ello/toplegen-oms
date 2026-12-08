@@ -83,6 +83,17 @@ describe('ApiContractController', () => {
     expect(source.lines[0]?.purchaseUnitPrice).toBe(10);
     expect(doc.components.schemas.DirectTradeRecord.properties.lines.items).toEqual({ $ref: '#/components/schemas/DirectTradeRecordResponseLine' });
     expect(doc.components.schemas.CreateDirectTradeRecordRequest.properties.lines.items).toEqual({ $ref: '#/components/schemas/DirectTradeRecordLine' });
+    const buyerPath = doc.paths['/api/v1/direct-trade-records/{id}/buyer-name'].patch;
+    const buyer = compile(buyerPath.requestBody.content['application/json'].schema);
+    const correction = { expectedUpdatedAt: '2026-12-08T06:00:00.000Z', reason: 'Verified spelling', customerCompanyName: 'Synthetic buyer' };
+    expect(buyer.safeParse(correction).success).toBe(true);
+    expect(buyer.safeParse({ ...correction, customerCompanyId: source.id }).success).toBe(false);
+    expect(buyer.safeParse({ ...correction, reason: '' }).success).toBe(false);
+    expect(buyerPath.parameters).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'Idempotency-Key', required: true })]));
+    expect(response.safeParse({ ...source, updatedAt: correction.expectedUpdatedAt, customerCompanyId: null, buyerNameHistory: [{
+      id: source.id, createdAt: correction.expectedUpdatedAt, actorUserId: human.id, actorLogin: human.login,
+      before: source.customerCompanyName, after: correction.customerCompanyName, reason: correction.reason,
+    }] }).success).toBe(true);
     const request = { mode: 'direct_active', purchaseCurrencyCode: 'USD', lines: [line] };
     expect(create.safeParse(request).success).toBe(true);
     for (const purchaseUnitPrice of [null, '10', -1]) {

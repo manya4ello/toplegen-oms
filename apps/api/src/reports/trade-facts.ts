@@ -16,6 +16,7 @@ export interface TradeDocument {
   id: string;
   number: string;
   date: string;
+  dateSource?: 'record_created_at';
   companyId: string | null;
   company: string;
   manager: string | null;
@@ -96,7 +97,10 @@ export function reconcileTradeLines(doc: TradeDocument): TradeLine[] {
       new Prisma.Decimal(0),
     );
     const remaining = total.minus(itemTotal);
-    if (!remaining.isZero())
+    const explicitZeroSaleWithUnpricedLines =
+      doc.source === 'TRD' && doc.side === 'sales' &&
+      total.isZero() && lines.every(line => line.amount === null);
+    if (!remaining.isZero() || explicitZeroSaleWithUnpricedLines)
       lines.push({ ...emptyLine, amount: remaining.toFixed() });
   }
   return lines;

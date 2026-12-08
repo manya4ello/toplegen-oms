@@ -2,7 +2,7 @@ import { BadRequestException } from '@nestjs/common';
 import { DIRECT_TRADE_TRACKING_STAGES } from './direct-trade-record.types';
 
 export const DIRECT_TRADE_DETAIL_LIMITS = {
-  purchaseReference: 200, purchaseDate: 10, saleReference: 200, saleDate: 10,
+  customerCompanyName: 300, purchaseReference: 200, purchaseDate: 10, saleReference: 200, saleDate: 10,
   incoterm: 100, carrierName: 150, trackingRef: 200, notes: 30000,
   expectedArrivalDate: 10, trackingStage: 40,
 } as const;
@@ -20,13 +20,27 @@ export interface UpdateDirectTradeDetailsRequest {
   details: DirectTradeDetails;
 }
 
-export function normalizeDirectTradeDetails(raw: UpdateDirectTradeDetailsRequest): Omit<UpdateDirectTradeDetailsRequest, 'details'> & { details: NormalizedDirectTradeDetails } {
-  if (raw?.details && typeof raw.details === 'object'
-    && ('customerCompanyId' in raw.details || 'customerCompanyName' in raw.details)) {
-    throw new BadRequestException({ code: 'DIRECT_TRADE_PARTY_CORRECTION_REQUIRED',
-      message: 'Use PATCH /direct-trade-records/:id/financial-correction with facts.customerCompanyId, expectedUpdatedAt, reason and evidenceOnly: true. This corrects historical evidence only and does not update balances or linked documents.',
-      supportedEndpoint: '/direct-trade-records/:id/financial-correction' });
+export interface CorrectDirectTradeBuyerNameRequest {
+  expectedUpdatedAt: string;
+  reason: string;
+  customerCompanyName: string;
+}
+
+export function buyerNameCorrectionDetails(raw: CorrectDirectTradeBuyerNameRequest): UpdateDirectTradeDetailsRequest {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw) ||
+    Object.keys(raw).some(key => !['expectedUpdatedAt', 'reason', 'customerCompanyName'].includes(key))) {
+    throw new BadRequestException('Supply only expectedUpdatedAt, reason and customerCompanyName.');
   }
+  return { expectedUpdatedAt: raw.expectedUpdatedAt, reason: raw.reason, details: { customerCompanyName: raw.customerCompanyName } };
+}
+
+export function historicalPartyCorrection(field: string) {
+  return new BadRequestException({ code: 'DIRECT_TRADE_PARTY_CORRECTION_REQUIRED', field,
+    message: `Correct historical ${field} using financial-correction with expectedUpdatedAt, reason and evidenceOnly: true.`,
+    supportedEndpoint: '/direct-trade-records/:id/financial-correction' });
+}
+
+export function normalizeDirectTradeDetails(raw: UpdateDirectTradeDetailsRequest): Omit<UpdateDirectTradeDetailsRequest, 'details'> & { details: NormalizedDirectTradeDetails } {
   const invalid = () => new BadRequestException({ code: 'INVALID_DIRECT_TRADE_DETAILS', message: 'Provide the current version, a reason (5–1000 characters), and supported detail fields.' });
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)
     || Object.keys(raw).some(key => !['expectedUpdatedAt', 'reason', 'details'].includes(key))
@@ -53,6 +67,9 @@ export function normalizeDirectTradeDetails(raw: UpdateDirectTradeDetailsRequest
     const field = key as keyof typeof DIRECT_TRADE_DETAIL_LIMITS;
     if (value !== null && typeof value !== 'string') throw invalid();
     const text = value?.trim() || null;
+    if (field === 'customerCompanyName' && !text) {
+      throw new BadRequestException({ code: 'INVALID_BUYER_NAME', message: 'customerCompanyName must be a nonempty buyer name.' });
+    }
     if (text && text.length > DIRECT_TRADE_DETAIL_LIMITS[field]) throw invalid();
     if (text && field === 'trackingStage' && !DIRECT_TRADE_TRACKING_STAGES.includes(text as typeof DIRECT_TRADE_TRACKING_STAGES[number])) throw invalid();
     if (text && (field === 'purchaseDate' || field === 'saleDate' || field === 'expectedArrivalDate')) {

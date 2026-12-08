@@ -40,7 +40,7 @@ describe('empty historical sale completion', () => {
   it('sends the completion through the existing details route with the supplied key and version', async () => {
     const fetcher = jest.fn().mockResolvedValue(new Response('{}', { status: 200 }));
     const body = { expectedUpdatedAt: record.updatedAt, reason: 'Complete omitted sale',
-      details: { saleTotalAmount: '1.00', saleCurrencyCode: 'USD', saleDate: '2024-02-03' } };
+      details: { saleTotalAmount: '1.00', saleCurrencyCode: 'USD' } };
     await sendDirectTradeDetailsCorrection(fetcher, record.id, 'same-operation', body);
     expect(fetcher).toHaveBeenCalledTimes(1);
     expect(fetcher).toHaveBeenCalledWith(`/api/proxy/direct-trade-records/${record.id}/details`, {

@@ -30,6 +30,7 @@ export async function CompanyTrade({
     months: TrendGroup[];
     products: TrendGroup[];
     latest: string | null;
+    undatedSaleDocuments: number;
   };
   try {
     data = await apiFetch(
@@ -46,7 +47,7 @@ export async function CompanyTrade({
       </section>
     );
   }
-  if (!data.latest)
+  if (!data.months.length)
     return (
       <section>
         <h2>{title}</h2>
@@ -57,10 +58,13 @@ export async function CompanyTrade({
   return (
     <section className="my-5 space-y-3">
       <h2 className="text-xl font-semibold">{title}</h2>
-      <p>
+      {data.latest && <p>
         {t('Последняя покупка', 'Last purchase', 'רכישה אחרונה')} ·{' '}
         {data.latest}
-      </p>
+      </p>}
+      {data.undatedSaleDocuments > 0 && <p className="text-sm text-text-2">
+        {t('Покупки без даты, по дате создания сделки (UTC)', 'Undated purchases by trade creation date (UTC)', 'רכישות ללא תאריך לפי יצירת העסקה (UTC)')} · {data.undatedSaleDocuments}
+      </p>}
       <ReportChart
         title={t('Сумма по месяцам, ₪', 'Monthly amount, ₪', 'סכום חודשי, ₪')}
         labels={months.map((g) => g.key)}

@@ -89,3 +89,23 @@ it.each(['ru', 'he'] as const)('localizes permission failure for %s', async loca
   jest.mocked(loadDirectTradeRecordPageData).mockResolvedValue({ record, permissions: [], permissionState: 'unavailable' });
   expect(await render()).toContain(locale === 'he' ? 'בדיקת הרשאות חוזרת' : 'Повторить проверку прав');
 });
+
+it('shows each buyer name, reason, author and time in the staff correction history', async () => {
+  const trade = { ...record, buyerNameHistory: [{ id: 'correction', createdAt: '2026-12-08T06:30:00.000Z', actorLogin: 'operator',
+    actorUserId: 'staff-id', reason: 'Verified spelling', before: 'Original buyer', after: 'Confirmed buyer' }] };
+  jest.mocked(loadDirectTradeRecordPageData).mockResolvedValue({ record: trade, permissions: ['purchase_order.read', 'purchase_order.write'], permissionState: 'loaded' });
+  const html = await render();
+  for (const visible of ['Buyer name history', 'Original buyer', 'Confirmed buyer', 'Verified spelling', 'operator', '2026-12-08T06:30:00.000Z']) expect(html).toContain(visible);
+  jest.mocked(loadDirectTradeRecordPageData).mockResolvedValue({ record: trade, permissions: ['purchase_order.read'], permissionState: 'loaded' });
+  expect(await render()).not.toContain('Verified spelling');
+});
+
+it('shows a zero-value sale with no buyer or date without using the purchase date', async () => {
+  jest.mocked(loadDirectTradeRecordPageData).mockResolvedValue({
+    record: { ...record, purchaseDate: '2026-02-01T00:00:00Z', saleCurrencyCode: 'ILS', saleTotalAmount: '0' },
+    permissions: [], permissionState: 'loaded',
+  });
+  const html = await render();
+  expect(html).toContain('Sale date not specified');
+  expect(html).toContain('0 ILS');
+});

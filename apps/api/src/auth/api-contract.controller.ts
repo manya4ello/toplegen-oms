@@ -837,6 +837,49 @@ export class ApiContractController {
             },
           },
         },
+        '/api/v1/direct-trade-records/{id}/buyer-name': {
+          patch: {
+            operationId: 'correctDirectTradeBuyerName',
+            summary:
+              'Correct the free-text buyer on an unlinked Current trade awaiting follow-up. Requires staff purchase_order.write.',
+            parameters: [
+              pathParam('id', 'Direct trade record id', 'uuid'),
+              idempotencyHeader(true),
+            ],
+            requestBody: {
+              required: true,
+              content: jsonContent(ref('CorrectDirectTradeBuyerNameRequest')),
+            },
+            responses: {
+              '200': jsonResponse(
+                'Corrected trade or the original idempotent result',
+                ref('DirectTradeRecord'),
+              ),
+              '400': { $ref: '#/components/responses/BadRequest' },
+              '401': { $ref: '#/components/responses/Unauthorized' },
+              '403': { $ref: '#/components/responses/Forbidden' },
+              '404': { $ref: '#/components/responses/NotFound' },
+              '409': { $ref: '#/components/responses/Conflict' },
+            },
+          },
+        },
+        '/api/v1/direct-trade-records/{id}/source-mail': {
+          patch: {
+            operationId: 'addDirectTradeSourceMail',
+            'x-required-permissions': ['purchase_order.write'],
+            summary: 'Attach one source email to an existing trade',
+            parameters: [pathParam('id', 'Direct trade record id', 'uuid'), idempotencyHeader(true)],
+            requestBody: { required: true, content: jsonContent(ref('UpdateDirectTradeSourceMail')) },
+            responses: {
+              '200': jsonResponse('Trade with the currently visible source email', ref('DirectTradeRecord')),
+              '400': { $ref: '#/components/responses/BadRequest' },
+              '401': { $ref: '#/components/responses/Unauthorized' },
+              '403': { $ref: '#/components/responses/Forbidden' },
+              '404': { $ref: '#/components/responses/NotFound' },
+              '409': { $ref: '#/components/responses/Conflict' },
+            },
+          },
+        },
         '/api/v1/direct-trade-records/{id}/void': {
           patch: {
             operationId: 'voidDirectTradeRecord',
@@ -1834,6 +1877,31 @@ function schemas() {
       },
       required: ['description', 'quantity', 'uom'],
     },
+    DirectTradeSourceMail: {
+      oneOf: [
+        { type: 'object', additionalProperties: false, required: ['kind'],
+          anyOf: [{ required: ['threadId'] }, { required: ['messageId'] }], properties: {
+            kind: { const: 'inbox' }, threadId: { type: 'string', format: 'uuid' }, messageId: { type: 'string', format: 'uuid' },
+          } },
+        { type: 'object', additionalProperties: false, required: ['kind', 'provider', 'mailbox', 'externalId'], properties: {
+          kind: { const: 'provider' }, provider: { enum: ['gmail', 'microsoft', 'imap'] },
+          mailbox: { type: 'string', maxLength: 254, description: 'Full mailbox email address with a dot-atom local part, such as orders+shipping@example.test.' },
+          externalId: { type: 'string', maxLength: 512, description: 'Gmail 16 hex characters, Microsoft Graph message ID, or IMAP INBOX:UIDVALIDITY:UID (the full connector-qualified IMAP ID is also accepted).' },
+        } },
+      ],
+    },
+    UpdateDirectTradeSourceMail: {
+      type: 'object', additionalProperties: false, required: ['sourceMail', 'expectedUpdatedAt'],
+      properties: { sourceMail: ref('DirectTradeSourceMail'), expectedUpdatedAt: { type: 'string', format: 'date-time' } },
+    },
+    DirectTradeSourceMailView: {
+      type: ['object', 'null'], description: 'Source email available to the current staff reader. Inbox links require current mailbox access.',
+      properties: {
+        kind: { enum: ['inbox', 'provider'] }, provider: { enum: ['gmail', 'microsoft', 'imap'] },
+        mailbox: { type: 'string', maxLength: 254 }, externalId: { type: 'string' },
+        threadId: { type: 'string', format: 'uuid' }, messageId: { type: 'string', format: 'uuid' }, inboxHref: { type: 'string' },
+      },
+    },
     CreateDirectTradeRecordRequest: {
       type: 'object',
       additionalProperties: false,
@@ -1864,7 +1932,8 @@ function schemas() {
         carrierName: { type: 'string' },
         trackingRef: { type: 'string' },
         notes: { type: 'string' },
-        sourceThreadId: { type: 'string', format: 'uuid' },
+        sourceMail: ref('DirectTradeSourceMail'),
+        sourceThreadId: { type: 'string', format: 'uuid', description: 'Legacy Toplegen Inbox thread UUID. Use either legacy UUID fields or sourceMail.' },
         sourceMessageId: { type: 'string', format: 'uuid' },
         sourceActivityId: { type: 'string', format: 'uuid' },
         lines: {
@@ -1875,6 +1944,16 @@ function schemas() {
         },
       },
       required: ['mode', 'purchaseCurrencyCode', 'lines'],
+    },
+    CorrectDirectTradeBuyerNameRequest: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        expectedUpdatedAt: { type: 'string', format: 'date-time' },
+        customerCompanyName: { type: 'string', minLength: 1, maxLength: 300 },
+        reason: { type: 'string', minLength: 5, maxLength: 1000 },
+      },
+      required: ['customerCompanyName', 'reason', 'expectedUpdatedAt'],
     },
     VoidDirectTradeRecordRequest: {
       type: 'object',
@@ -1917,12 +1996,23 @@ function schemas() {
         },
         supplierCompanyName: { type: 'string' },
         customerCompanyName: { type: ['string', 'null'] },
+        updatedAt: { type: 'string', format: 'date-time' },
+        customerCompanyId: { type: ['string', 'null'], format: 'uuid' },
+        buyerNameHistory: {
+          type: 'array', description: 'Buyer-name changes on detail reads for staff with purchase_order.read and purchase_order.write.',
+          items: { type: 'object', additionalProperties: false, properties: {
+            id: { type: 'string', format: 'uuid' }, createdAt: { type: 'string', format: 'date-time' },
+            actorLogin: { type: ['string', 'null'] }, actorUserId: { type: ['string', 'null'], format: 'uuid' },
+            before: { type: ['string', 'null'] }, after: { type: 'string' }, reason: { type: 'string' },
+          }, required: ['id', 'createdAt', 'actorLogin', 'actorUserId', 'before', 'after', 'reason'] },
+        },
         carrierName: { type: ['string', 'null'] },
         trackingRef: { type: ['string', 'null'] },
         voidedAt: { type: ['string', 'null'], format: 'date-time' },
         voidedByUserId: { type: ['string', 'null'], format: 'uuid' },
         voidedByName: { type: ['string', 'null'] },
         voidReason: { type: ['string', 'null'] },
+        sourceMail: ref('DirectTradeSourceMailView'),
         lines: { type: 'array', items: ref('DirectTradeRecordResponseLine') },
       },
       required: [

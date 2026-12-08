@@ -22,3 +22,7 @@ After an unknown response, call the read-only get tool using the operation ID. `
 Use `preview_customer_po_import` with the name and optional tax identifier from the original PO. Omit `customerCompanyId` to review an unmatched draft. Supply the reviewed descriptors and original bytes to `apply_customer_po_import`. `get_customer_po_import` reads the review and its receipt after a lost response.
 
 To resolve the buyer on the saved order, use `resolve_customer_po_buyer` with `mode: "bind"` and an active customer ID, or `mode: "create"` to create a customer from the reviewed name and tax ID. A PO without a tax ID requires a separate document through `attach_customer_po_buyer_evidence`, the exact ID transcribed from it, and a reason. Read the order with `get_sales_order` to verify its linked company. These tenant employee operations use the same permissions and idempotency keys as the public API.
+
+### Direct trade source email
+
+`create_direct_trade_record` accepts optional `sourceMail`. Use `kind: "inbox"` with a Toplegen thread or message UUID, or `kind: "provider"` with `provider`, the full `mailbox` address, and the provider's `externalId`. `add_direct_trade_source_mail` attaches the first source to a saved trade and requires its exact `updatedAt` as `expectedUpdatedAt` plus an idempotency key. Inbox links depend on current mailbox access. These tools do not send mail.

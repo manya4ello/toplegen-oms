@@ -1,7 +1,7 @@
 import type { AuthUser } from '../auth/auth.types';
 import { Prisma } from '@prisma/client';
 import { DirectTradeRecordService } from './direct-trade-record.service';
-import { normalizeDirectTradeDetails } from './direct-trade-details';
+import { buyerNameCorrectionDetails, normalizeDirectTradeDetails } from './direct-trade-details';
 
 const id = 'aaaaaaaa-1111-4111-8111-111111111111';
 const actor = { id: 'actor', tenantId: 'tenant', login: 'operator', displayName: 'Operator' } as AuthUser;
@@ -51,12 +51,15 @@ describe('audited direct trade detail corrections', () => {
     expect(() => normalizeDirectTradeDetails({ ...command, details: { trackingStage: 'paid' } })).toThrow();
     expect(() => normalizeDirectTradeDetails({ ...command, details: { expectedArrivalDate: '2026-02-30' } })).toThrow();
   });
-  it('directs a customer relink to the existing financial correction contract', () => {
-    expect(() => normalizeDirectTradeDetails({ ...command, details: { customerCompanyId: id } } as never))
-      .toThrow(expect.objectContaining({ response: expect.objectContaining({
-        code: 'DIRECT_TRADE_PARTY_CORRECTION_REQUIRED',
-        supportedEndpoint: '/direct-trade-records/:id/financial-correction',
-      }) }));
+  it('accepts only an explicit nonblank buyer name and bounds the public command to that field', () => {
+    const body = { expectedUpdatedAt: version, reason: command.reason, customerCompanyName: '  Corrected buyer  ' };
+    expect(normalizeDirectTradeDetails(buyerNameCorrectionDetails(body)).details).toEqual({ customerCompanyName: 'Corrected buyer' });
+    for (const name of [null, '', '  ', 'x'.repeat(301), 12]) {
+      expect(() => normalizeDirectTradeDetails({ ...command, details: { customerCompanyName: name } } as never)).toThrow();
+    }
+    for (const extra of [{ customerCompanyId: id }, { saleTotalAmount: 100 }, { notes: 'not part of this command' }]) {
+      expect(() => buyerNameCorrectionDetails({ ...body, ...extra })).toThrow();
+    }
   });
   it('changes date without changing number, amounts, parties or lines, with before/after audit', async () => {
     const h = harness(); const original = structuredClone(h.getRow());
@@ -106,11 +109,17 @@ describe('audited direct trade detail corrections', () => {
     const empty = harness();
     await expect(empty.service.updateDetails(id, request, actor, 'no-facts')).rejects.toMatchObject({ response: { code: 'DIRECT_TRADE_SALE_FACTS_REQUIRED' } });
     empty.getRow().saleDate = new Date('2024-02-03'); empty.getRow().saleCurrencyCode = 'USD';
-    await expect(empty.service.updateDetails(id, { ...request, details: { ...request.details, saleDate: null } }, actor, 'cleared-date')).rejects.toMatchObject({ response: { code: 'DIRECT_TRADE_SALE_FACTS_REQUIRED' } });
     await expect(empty.service.updateDetails(id, { ...request, details: { ...request.details, saleCurrencyCode: 'EUR' } }, actor, 'changed-currency')).rejects.toMatchObject({ response: { code: 'DIRECT_TRADE_SALE_CURRENCY_LOCKED' } });
     expect(active.tx.procDirectTradeRecord.updateMany).not.toHaveBeenCalled();
     expect(filled.tx.procDirectTradeRecord.updateMany).not.toHaveBeenCalled();
     expect(empty.tx.procDirectTradeRecord.updateMany).not.toHaveBeenCalled();
+  });
+  it('completes a historical sale with no date when there is a currency', async () => {
+    const fixture = harness();
+    await expect(fixture.service.updateDetails(id, {
+      expectedUpdatedAt: version, reason: 'Complete undated sale from source',
+      details: { saleTotalAmount: '0.00', saleCurrencyCode: 'USD' },
+    }, actor, 'undated-sale')).resolves.toMatchObject({ saleDate: null, saleTotalAmount: '0', saleCurrencyCode: 'USD' });
   });
   it('rejects foreign actor, stale versions and voided evidence', async () => {
     const h = harness();

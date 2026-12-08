@@ -21,6 +21,7 @@ type Customer = {
 };
 type Result = {
   fresh: Customer[];
+  undatedSaleDocuments: number;
   lapsed: Customer[];
   concentration: { top5: string | null; top10: string | null };
   months: { month: string; top5: string | null; top10: string | null }[];
@@ -128,6 +129,9 @@ export default async function Customers({
           />
         )}
       </section>
+      {data.undatedSaleDocuments > 0 && <p className="text-sm text-text-2">
+        {t('Продажи без даты учтены в обороте за период', 'Undated sales included in period turnover', 'מכירות ללא תאריך נכללו במחזור התקופה')} · {data.undatedSaleDocuments}
+      </p>}
       {(['lapsed', 'fresh'] as const).map((k) => (
         <section id={k} key={k} className="space-y-2">
           <h2 className="text-xl font-semibold">

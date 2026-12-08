@@ -45,6 +45,10 @@ export function tradeDashboard(rows: TradeFact[]) {
     others: tail.length
       ? {
           count: tail.length,
+          undatedSaleDocuments: tail.reduce(
+            (count, row) => count + row.undatedSaleDocuments,
+            0,
+          ),
           amount: known.length
             ? known
                 .reduce((sum, n) => sum.add(n), new Prisma.Decimal(0))
@@ -54,7 +58,8 @@ export function tradeDashboard(rows: TradeFact[]) {
       : null,
     latest:
       rows.reduce<TradeFact | null>(
-        (last, row) => (!last || row.date > last.date ? row : last),
+        (last, row) =>
+          !row.dateSource && (!last || row.date > last.date) ? row : last,
         null,
       )?.date ?? null,
   };

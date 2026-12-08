@@ -1,3 +1,4 @@
+import type { UpdateDirectTradeSourceMail } from '../procurement/direct-trade-source-mail';
 import type { ParticipantsInput } from '../common/transaction-participants';
 import {
   BadRequestException,
@@ -24,6 +25,7 @@ import { paginateArray, parsePaginationParams } from '../common/pagination';
 import { parseBooleanQueryParam } from '../common/query-params';
 import { LogisticsService } from '../logistics/logistics.service';
 import { ProcurementService } from '../procurement/procurement.service';
+import { buyerNameCorrectionDetails, type CorrectDirectTradeBuyerNameRequest } from '../procurement/direct-trade-details';
 import { HideDirectTradeCost } from '../procurement/direct-trade-cost-visibility';
 import { PurchaseOrderCommitmentService } from '../procurement/purchase-order-commitment.service';
 import {
@@ -150,7 +152,7 @@ export class OperationalApiController {
   @AllowServicePrincipal()
   @RequirePermissions('purchase_order.read')
   async getDirectTradeRecord(@Param('id') id: string, @CurrentUser() actor?: AuthUser) {
-    const result = await this.directTradeRecordService.get(id);
+    const result = await this.directTradeRecordService.get(id, actor);
     return actor?.principalType === 'service' ? serviceDirectTradeView(result) : result;
   }
 
@@ -163,6 +165,26 @@ export class OperationalApiController {
     @Headers('idempotency-key') idempotencyKey?: string,
   ) {
     return this.directTradeRecordService.create(body, actor, idempotencyKey);
+  }
+
+  @HideDirectTradeCost()
+  @Patch('direct-trade-records/:id/buyer-name')
+  @RequirePermissions('purchase_order.write')
+  correctDirectTradeBuyerName(
+    @Param('id') id: string, @Body() body: CorrectDirectTradeBuyerNameRequest,
+    @CurrentUser() actor: AuthUser, @Headers('idempotency-key') key?: string,
+  ) {
+    return this.directTradeRecordService.updateDetails(id, buyerNameCorrectionDetails(body), actor, key);
+  }
+
+  @HideDirectTradeCost()
+  @Patch('direct-trade-records/:id/source-mail')
+  @RequirePermissions('purchase_order.write')
+  addDirectTradeSourceMail(
+    @Param('id') id: string, @Body() body: UpdateDirectTradeSourceMail,
+    @CurrentUser() actor: AuthUser, @Headers('idempotency-key') idempotencyKey?: string,
+  ) {
+    return this.directTradeRecordService.addSourceMail(id, body, actor, idempotencyKey);
   }
 
   @HideDirectTradeCost()

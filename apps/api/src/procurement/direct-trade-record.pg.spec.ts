@@ -1,8 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
+import type { Response } from 'express';
+import { Workbook } from 'exceljs';
 import type { AuthUser } from '../auth/auth.types';
-import { IdempotencyService } from '../common/idempotency.service';
+import { IdempotencyService, stableStringify } from '../common/idempotency.service';
 import { PrismaService } from '../database/prisma.service';
+import { CurrenciesService } from '../currencies/currencies.service';
+import { TradeAnalyticsController } from '../reports/trade-analytics.controller';
+import { TradeAnalyticsService } from '../reports/trade-analytics.service';
 import { AuditService } from '../users/audit.service';
 import { DirectTradeRecordService } from './direct-trade-record.service';
 import type { FinancialCorrection } from './direct-trade-financial-correction';
@@ -119,6 +124,247 @@ describePostgres('direct trade correction PostgreSQL contract', () => {
       },
     ],
   };
+
+  it('corrects the free-text buyer created on a Current trade and retains the full audit after readback', async () => {
+    const original = await service.create({ ...request, mode: 'direct_active', customerCompanyName: 'Buyer pending verification' }, actor, randomUUID());
+    const key = randomUUID();
+    // Deliberately matches an existing CRM display name: free text must stay unlinked.
+    const command = { expectedUpdatedAt: original.updatedAt, reason: 'Buyer confirmed the spelling',
+      details: { customerCompanyName: '  Direct Trade PG Supplier  ' } };
+    const counts = async () => Promise.all([prisma.finBalanceEntry.count({ where: { tenantId } }),
+      prisma.logInventoryMovement.count({ where: { tenantId } }), prisma.salesOrder.count({ where: { tenantId } }),
+      prisma.procPurchaseOrder.count({ where: { tenantId } }), prisma.crmCompany.count({ where: { tenantId } })]);
+    const beforeCounts = await counts();
+    const updated = await service.updateDetails(original.id, command, actor, key);
+    expect(await service.updateDetails(original.id, command, actor, key)).toEqual(updated);
+    const { sourceMail: initialSource, ...originalFacts } = original;
+    const { sourceMail: correctionSource, ...updatedFacts } = updated;
+    expect(initialSource).toBeNull();
+    expect(correctionSource ?? null).toBeNull();
+    expect(updatedFacts).toEqual({ ...originalFacts, updatedAt: updated.updatedAt, customerCompanyName: 'Direct Trade PG Supplier' });
+    expect(updated.updatedAt).not.toBe(original.updatedAt);
+    await expect(service.updateDetails(original.id, command, actor, randomUUID())).rejects.toMatchObject({ response: { code: 'DIRECT_TRADE_CHANGED' } });
+    await expect(service.updateDetails(original.id, { ...command, reason: 'Another correction' }, actor, key)).rejects.toThrow();
+    const history = [{ id: expect.any(String), createdAt: expect.stringMatching(/^\d{4}-/),
+      actorLogin: actor.login, actorUserId: actor.id, before: original.customerCompanyName, after: updated.customerCompanyName, reason: command.reason }];
+    expect(await service.get(original.id, actor)).toEqual({ ...updated, sourceMail: null, buyerNameHistory: history });
+    expect(await service.get(original.id, { ...actor, permissions: ['purchase_order.read'] })).not.toHaveProperty('buyerNameHistory');
+    expect(await service.get(original.id, { ...actor, principalType: 'service' })).not.toHaveProperty('buyerNameHistory');
+    expect((await service.listPage(updated.customerCompanyName!)).items.map(row => row.id)).toContain(original.id);
+    expect(await counts()).toEqual(beforeCounts);
+  });
+
+  it('keeps the buyer version and history for equivalent names and audits only other changed details', async () => {
+    const original = await service.create({ ...request, mode: 'direct_active', customerCompanyName: 'Source buyer' }, actor, randomUUID());
+    const command = { expectedUpdatedAt: original.updatedAt, reason: 'Reviewed the source' };
+    const events = { tenantId, entityId: original.id, action: 'procurement.direct_trade_details_updated' };
+    for (const customerCompanyName of ['Source buyer', '  Source buyer  ']) {
+      await expect(service.updateDetails(original.id, { ...command, details: { customerCompanyName } }, actor, randomUUID()))
+        .rejects.toMatchObject({ status: 400, response: { code: 'DIRECT_TRADE_BUYER_NAME_UNCHANGED' } });
+      expect(await service.get(original.id, actor)).toEqual({ ...original, buyerNameHistory: [] });
+      expect(await prisma.authAuditEvent.count({ where: events })).toBe(0);
+    }
+    // Existing evidence may contain padding. Editing another fact preserves that exact spelling.
+    await prisma.procDirectTradeRecord.update({ where: { id: original.id }, data: { customerCompanyName: ' Source buyer ' } });
+    const legacy = await service.get(original.id);
+    const mixed = { ...command, expectedUpdatedAt: legacy.updatedAt, details: { customerCompanyName: 'Source buyer', notes: 'Carrier confirmed pickup' } };
+    const key = randomUUID();
+    const updated = await service.updateDetails(original.id, mixed, actor, key);
+    expect(await service.updateDetails(original.id, mixed, actor, key)).toEqual(updated);
+    expect(await service.get(original.id, actor)).toEqual({ ...legacy, updatedAt: updated.updatedAt, notes: mixed.details.notes, buyerNameHistory: [] });
+    expect(updated.updatedAt).not.toBe(legacy.updatedAt);
+    expect(await prisma.authAuditEvent.findMany({ where: events, select: { detailJson: true } })).toEqual([
+      { detailJson: expect.objectContaining({ changes: [{ field: 'notes', before: legacy.notes, after: mixed.details.notes }] }) },
+    ]);
+  });
+
+  it('preserves linked identities, role, tenant, status and financial correction boundaries', async () => {
+    const active = await service.create({ ...request, mode: 'direct_active', customerCompanyName: 'Source buyer' }, actor, randomUUID());
+    const input = { expectedUpdatedAt: active.updatedAt, reason: 'Verify source buyer', details: { customerCompanyName: 'Corrected buyer' } };
+    for (const denied of [{ ...actor, permissions: [] }, { ...actor, principalType: 'service' as const },
+      { ...actor, principalType: 'ai' as const }, { ...actor, portalRole: 'customer' }, { ...actor, tenantId: randomUUID() }]) {
+      await expect(service.updateDetails(active.id, input, denied, randomUUID())).rejects.toMatchObject({ status: 403 });
+    }
+    await expect(service.updateDetails(active.id, { ...input, reason: ' ' }, actor, randomUUID())).rejects.toMatchObject({ status: 400 });
+    const relink = { ...input, details: { customerCompanyId: supplierCompanyId } };
+    await expect(service.updateDetails(active.id, relink as never, actor, randomUUID())).rejects.toMatchObject({ response: { code: 'DIRECT_TRADE_CUSTOMER_ID_LOCKED', field: 'customerCompanyId' } });
+    await expect(service.correctFinancialFacts(active.id, { expectedUpdatedAt: active.updatedAt, reason: input.reason, evidenceOnly: true,
+      facts: { customerCompanyName: 'Other' } }, actor, randomUUID())).rejects.toThrow('historical');
+    const linked = await service.create({ ...request, mode: 'direct_active', customerCompanyId: supplierCompanyId, purchaseReference: 'PG-LINKED' }, actor, randomUUID());
+    await expect(service.updateDetails(linked.id, { ...input, expectedUpdatedAt: linked.updatedAt }, actor, randomUUID())).rejects.toMatchObject({ response: { code: 'DIRECT_TRADE_BUYER_NAME_LOCKED' } });
+    expect(await service.get(linked.id)).toEqual(linked);
+    const voided = await service.void(active.id, { reason: 'Duplicate source removed' }, actor, randomUUID());
+    const cancelled = await service.create({ ...request, mode: 'direct_active', customerCompanyName: 'Cancelled buyer', purchaseReference: 'PG-CANCELLED' }, actor, randomUUID());
+    await prisma.procDirectTradeRecord.update({ where: { id: cancelled.id }, data: { status: 'cancelled' } });
+    for (const current of [voided, await service.get(cancelled.id)]) {
+      await expect(service.updateDetails(current.id, { ...input, expectedUpdatedAt: current.updatedAt }, actor, randomUUID())).rejects.toMatchObject({ response: { code: 'DIRECT_TRADE_READ_ONLY' } });
+    }
+    expect((await service.get(active.id, actor)).buyerNameHistory).toEqual([]);
+    const historical = await service.create({ ...request, purchaseReference: 'PG-ARCHIVE', customerCompanyName: 'Original buyer' }, actor, randomUUID());
+    for (const details of [relink, input]) {
+      await expect(service.updateDetails(historical.id, { ...details, expectedUpdatedAt: historical.updatedAt } as never, actor, randomUUID()))
+        .rejects.toMatchObject({ response: { code: 'DIRECT_TRADE_PARTY_CORRECTION_REQUIRED', supportedEndpoint: '/direct-trade-records/:id/financial-correction' } });
+    }
+    const receipt = await service.correctFinancialFacts(historical.id, { expectedUpdatedAt: historical.updatedAt, reason: input.reason,
+      evidenceOnly: true, facts: { customerCompanyName: 'Verified historical buyer' } }, { ...actor, permissions: [...actor.permissions, 'pricing.cost.read'] }, randomUUID());
+    expect(receipt.before.customerCompanyName).toBe('Original buyer');
+    expect(receipt.after.customerCompanyName).toBe('Verified historical buyer');
+  });
+
+  it.each([0, 120])('rejects a new sale amount of %s without currency and permits a corrected retry', async (saleTotalAmount) => {
+    const input = { ...request, saleTotalAmount };
+    const key = randomUUID();
+    await expect(service.create(input, actor, key)).rejects.toMatchObject({
+      status: 400, response: { code: 'DIRECT_TRADE_SALE_FACTS_REQUIRED' },
+    });
+    await expect(service.create({ ...input, saleCurrencyCode: '12X' }, actor, key))
+      .rejects.toThrow('saleCurrencyCode must be a 3-letter currency');
+    expect(await prisma.procDirectTradeRecord.count({ where: { tenantId } })).toBe(0);
+    expect(await prisma.authAuditEvent.count({ where: { tenantId } })).toBe(0);
+    await expect(service.create({ ...input, saleCurrencyCode: 'ils' }, actor, key)).resolves.toMatchObject({
+      saleDate: null, saleTotalAmount: String(saleTotalAmount), saleCurrencyCode: 'ILS',
+    });
+    await expect(service.create({ ...request, purchaseReference: 'Synthetic partial sale', saleCurrencyCode: 'GBP' }, actor, randomUUID()))
+      .resolves.toMatchObject({ saleTotalAmount: null, saleCurrencyCode: 'GBP' });
+  });
+
+  it('recovers an exact accepted legacy operation and reports its unassigned sale separately', async () => {
+    const legacyInput = { ...request, saleTotalAmount: 42 };
+    const key = randomUUID();
+    const hash = (source: string) => createHash('sha256').update(source, 'utf8').digest('hex');
+    // Reproduce the pre-guard normalization, including undefined fields in the durable hash.
+    const legacyNormalized = {
+      ...legacyInput, purchaseDate: new Date(legacyInput.purchaseDate).toISOString(),
+      supplierCompanyName: undefined, customerCompanyId: undefined, customerCompanyName: undefined,
+      purchaseGoodsAmount: undefined, purchaseAdditionalCost: undefined,
+      saleReference: undefined, saleDate: undefined, saleCurrencyCode: undefined,
+      incoterm: undefined, carrierName: undefined, trackingRef: undefined,
+      sourceThreadId: undefined, sourceMessageId: undefined, sourceActivityId: undefined,
+      lines: legacyInput.lines.map(line => ({
+        ...line, productId: undefined, supplierSku: undefined, customerSku: undefined,
+        purchaseUnitPrice: undefined, saleUnitPrice: undefined,
+      })),
+    };
+    const legacy = await prisma.procDirectTradeRecord.create({ data: {
+      tenantId, mode: legacyInput.mode, recordNo: 'TRD-LEGACY-UNDATED',
+      supplierCompanyId, supplierCompanyName: 'Synthetic supplier',
+      purchaseReference: legacyInput.purchaseReference, purchaseDate: new Date(legacyInput.purchaseDate),
+      purchaseCurrencyCode: legacyInput.purchaseCurrencyCode, purchaseTotalAmount: 1250,
+      saleTotalAmount: 42, createdByUserId: actor.id, createdByName: actor.displayName,
+      linesJson: legacyInput.lines, createdAt: new Date('2026-09-01T00:00:00Z'),
+      operationKeyHash: hash(key), requestHash: hash(stableStringify(legacyNormalized)),
+    } });
+    await expect(service.findCreateOutcome(legacyInput, actor, key)).resolves.toMatchObject({
+      id: legacy.id, saleDate: null, saleTotalAmount: '42', saleCurrencyCode: null,
+    });
+    await expect(service.create(legacyInput, actor, key)).resolves.toMatchObject({ id: legacy.id });
+    await expect(service.create({ ...legacyInput, saleTotalAmount: 43 }, actor, key)).rejects.toMatchObject({ status: 409 });
+    expect(await prisma.procDirectTradeRecord.count({ where: { tenantId } })).toBe(1);
+
+    const audit = new AuditService(prisma, tenantContext as never, { get: () => null } as never);
+    const analytics = new TradeAnalyticsService(prisma, tenantContext as never, new CurrenciesService(prisma, audit, tenantContext as never));
+    const api = new TradeAnalyticsController(analytics, undefined as never, undefined as never, undefined as never);
+    const reportActor: AuthUser = { ...actor, permissions: [...actor.permissions, 'sales_order.read'] };
+    const period = { from: '2026-10-01', to: '2026-10-31' };
+    expect(await api.sales(period, reportActor)).toMatchObject({
+      undatedSaleDocuments: 0, unassignedSaleCurrencyDocuments: 1, missingDateDocuments: 1, groups: [],
+    });
+    expect(await api.sales({ ...period, companyId: randomUUID() }, reportActor))
+      .toMatchObject({ unassignedSaleCurrencyDocuments: 0 });
+    expect(await api.sales(period, { ...reportActor, id: randomUUID(), roles: ['sales_manager'] }))
+      .toMatchObject({ unassignedSaleCurrencyDocuments: 0 });
+    const res = { type: jest.fn().mockReturnThis(), attachment: jest.fn().mockReturnThis(), send: jest.fn() };
+    await api.salesExcel(period, reportActor, res as unknown as Response);
+    const workbook = new Workbook();
+    await workbook.xlsx.load(res.send.mock.calls[0]![0]);
+    expect(workbook.worksheets.map(sheet => sheet.name)).toEqual(['Summary', 'Months', 'Top 10', 'Facts', 'Coverage']);
+    expect(workbook.getWorksheet('Coverage')!.getCell('B1').value).toBe(1);
+  });
+
+  it('records undated sales in commitment reports, then rebuckets an explicitly dated sale', async () => {
+    const customerCompanyId = randomUUID();
+    await prisma.crmCompany.create({ data: {
+      id: customerCompanyId, tenantId, displayName: 'Synthetic report customer',
+      legalName: 'Synthetic report customer', roles: { create: { roleType: 'customer' } },
+    } });
+    const reportActor: AuthUser = { ...actor, permissions: [...actor.permissions, 'sales_order.read', 'pricing.cost.read'] };
+    const original = await service.create({
+      ...request, customerCompanyId, saleTotalAmount: 125, saleCurrencyCode: 'ILS',
+      saleReference: 'SYNTHETIC SALE',
+      lines: [
+        { description: 'Valve', quantity: 1, uom: 'pcs', saleUnitPrice: 50 },
+        { description: 'Stem', quantity: 1, uom: 'pcs', saleUnitPrice: 75 },
+      ],
+    }, actor, randomUUID());
+    const partial = await service.create({
+      ...request, purchaseReference: 'SYNTHETIC PARTIAL', customerCompanyId,
+    }, actor, randomUUID());
+    const completed = await service.updateDetails(partial.id, {
+      expectedUpdatedAt: partial.updatedAt, reason: 'Record zero value from the sale evidence',
+      details: { saleTotalAmount: '0.00', saleCurrencyCode: 'ILS' },
+    }, actor, randomUUID());
+    expect(original).toMatchObject({ saleDate: null, saleTotalAmount: '125', saleCurrencyCode: 'ILS' });
+    expect(completed).toMatchObject({ saleDate: null, saleTotalAmount: '0', saleCurrencyCode: 'ILS' });
+    const corrected = await service.correctFinancialFacts(original.id, {
+      expectedUpdatedAt: original.updatedAt, reason: 'Correct sale amount against the original evidence',
+      evidenceOnly: true, facts: { saleTotalAmount: '126.00' },
+    }, reportActor, randomUUID());
+    expect(corrected.after).toMatchObject({ saleDate: null, saleTotalAmount: '126', saleCurrencyCode: 'ILS' });
+    expect(corrected.sideEffects).toBe('none');
+
+    const createdAt = new Date('2026-09-01T00:00:00.000Z');
+    await prisma.procDirectTradeRecord.updateMany({ where: { tenantId, id: { in: [original.id, partial.id] } }, data: { createdAt } });
+    const audit = new AuditService(prisma, tenantContext as never, { get: () => null } as never);
+    const currencies = new CurrenciesService(prisma, audit, tenantContext as never);
+    const analytics = new TradeAnalyticsService(prisma, tenantContext as never, currencies);
+    const api = new TradeAnalyticsController(analytics, undefined as never, undefined as never, undefined as never);
+    const query = { from: '2026-09-01', to: '2026-09-01', companyId: customerCompanyId };
+    const companyGroup = { documents: 2, undatedSaleDocuments: 2, amount: '126' };
+    expect(await api.sales(query, reportActor)).toMatchObject({ undatedSaleDocuments: 2, groups: [companyGroup] });
+    expect(await api.sales({ ...query, view: 'dashboard' }, reportActor)).toMatchObject({
+      undatedSaleDocuments: 2, months: [{ key: '2026-09', ...companyGroup }], latest: null,
+    });
+    expect(await api.sales({ ...query, view: 'profile' }, reportActor)).toMatchObject({
+      undatedSaleDocuments: 2, latest: null, months: [{ key: '2026-09', ...companyGroup }],
+    });
+    expect(await api.sales({ ...query, view: 'facts', limit: '1' }, reportActor)).toMatchObject({
+      undatedSaleDocuments: 2, total: 5,
+      rows: [expect.objectContaining({ date: '2026-09-01', dateSource: 'record_created_at' })],
+    });
+    expect(await api.sales({ ...query, view: 'facts', by: 'product', group: 'Valve' }, reportActor))
+      .toMatchObject({ undatedSaleDocuments: 1, total: 1, rows: [{ baseAmount: '50' }] });
+    expect(await api.sales({ ...query, from: '2026-08-27', to: '2026-08-31' }, reportActor))
+      .toMatchObject({ undatedSaleDocuments: 0, groups: [] });
+    expect(await api.sales({ ...query, companyId: randomUUID() }, reportActor))
+      .toMatchObject({ undatedSaleDocuments: 0, groups: [] });
+    expect(await api.sales(query, { ...reportActor, id: randomUUID(), roles: ['sales_manager'] }))
+      .toMatchObject({ undatedSaleDocuments: 0, groups: [] });
+
+    const res = { type: jest.fn().mockReturnThis(), attachment: jest.fn().mockReturnThis(), send: jest.fn() };
+    await api.salesExcel(query, reportActor, res as unknown as Response);
+    const workbook = new Workbook();
+    await workbook.xlsx.load(res.send.mock.calls[0]![0]);
+    expect(workbook.getWorksheet('Summary')!.getCell('I2').value).toBe(2);
+    expect(workbook.getWorksheet('Facts')!.getCell('N2').value).toContain('Record created (UTC)');
+
+    await prisma.integrationConfig.create({ data: { tenantId, provider: 'icount', credentialsJson: '{}' } });
+    try {
+      expect(await api.sales({ ...query, basis: 'invoices' }, reportActor)).toMatchObject({ undatedSaleDocuments: 0, groups: [] });
+    } finally {
+      await prisma.integrationConfig.deleteMany({ where: { tenantId, provider: 'icount' } });
+    }
+    const current = await service.get(original.id);
+    const dated = await service.updateDetails(original.id, {
+      expectedUpdatedAt: current.updatedAt, reason: 'Record the confirmed sale date',
+      details: { saleDate: '2026-08-31' },
+    }, actor, randomUUID());
+    expect(dated.saleDate).toBe('2026-08-31T00:00:00.000Z');
+    expect(await api.sales(query, reportActor)).toMatchObject({
+      undatedSaleDocuments: 1, groups: [{ documents: 1, amount: '0', undatedSaleDocuments: 1 }],
+    });
+    expect(await api.sales({ ...query, from: '2026-08-31', to: '2026-08-31' }, reportActor))
+      .toMatchObject({ undatedSaleDocuments: 0, groups: [{ documents: 1, amount: '126' }] });
+  });
 
   it('persists nullable tracking with replay and excludes completed work from overdue arrivals', async () => {
     const original = await service.create(request, actor, randomUUID());

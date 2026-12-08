@@ -1,3 +1,4 @@
+import type { DirectTradeSourceMail, DirectTradeSourceMailView } from './direct-trade-source-mail';
 export type DirectTradeRecordMode = 'historical_completed' | 'direct_active';
 export const DIRECT_TRADE_TRACKING_STAGES = ['quoted', 'client_confirmed', 'supplier_ordered', 'shipped', 'delivered', 'closed'] as const;
 export type DirectTradeTrackingStage = typeof DIRECT_TRADE_TRACKING_STAGES[number];
@@ -48,12 +49,22 @@ export interface CreateDirectTradeRecordRequest {
   trackingRef?: string;
   lines: DirectTradeRecordLineInput[];
   notes?: string;
+  sourceMail?: DirectTradeSourceMail;
   sourceThreadId?: string;
   sourceMessageId?: string;
   sourceActivityId?: string;
 }
 
 export interface DirectTradeRecordItem {
+  buyerNameHistory?: {
+    id: string;
+    createdAt: string;
+    actorLogin: string | null;
+    actorUserId: string | null;
+    reason: string;
+    before: string | null;
+    after: string;
+  }[];
   id: string;
   recordNo: string;
   mode: DirectTradeRecordMode;
@@ -79,6 +90,7 @@ export interface DirectTradeRecordItem {
   trackingStage?: DirectTradeTrackingStage | null;
   lines: DirectTradeRecordLineInput[];
   notes: string | null;
+  sourceMail?: DirectTradeSourceMailView | null;
   sourceThreadId: string | null;
   sourceMessageId: string | null;
   sourceActivityId: string | null;

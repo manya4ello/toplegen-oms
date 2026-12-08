@@ -299,6 +299,7 @@ describe('Service account route boundary (e2e)', () => {
       ['POST', `/quotations/from-rfq/${ID}`],
       ['PATCH', `/quotations/${ID}/rows`],
       ['POST', '/api/v1/direct-trade-records'],
+      ['PATCH', `/api/v1/direct-trade-records/${ID}/buyer-name`],
       ['PATCH', `/api/v1/direct-trade-records/${ID}/void`],
       ['PATCH', `/api/v1/direct-trade-records/${ID}/restore`],
       ['PATCH', `/api/v1/tasks/${ID}`],
@@ -306,6 +307,26 @@ describe('Service account route boundary (e2e)', () => {
       const response = await call(method, path);
       expect([path, response.status, response.body.code]).toEqual([path, 403, FORBIDDEN_CODE]);
     }
+  });
+
+  it('permits only staff writers to correct a buyer and withholds purchase cost in the public response', async () => {
+    const path = `/api/v1/direct-trade-records/${ID}/buyer-name`;
+    const body = { expectedUpdatedAt: AT, reason: 'Verified source spelling', customerCompanyName: 'Corrected buyer' };
+    const trades = app.get(DirectTradeRecordService, { strict: false });
+    const update = jest.spyOn(trades, 'updateDetails').mockResolvedValue({ ...directTrade, customerCompanyId: null, customerCompanyName: body.customerCompanyName });
+    try {
+      authenticatedUser = { ...user, roles: [], principalType: 'human', permissions: ['purchase_order.read'] };
+      expect((await call('PATCH', path).set('Idempotency-Key', 'buyer-test').send(body)).status).toBe(403);
+      authenticatedUser = { ...authenticatedUser, permissions: ['purchase_order.read', 'purchase_order.write'] };
+      expect((await call('PATCH', path).set('Idempotency-Key', 'buyer-test').send({ ...body, saleTotalAmount: 23 })).status).toBe(400);
+      expect(update).not.toHaveBeenCalled();
+      const result = await call('PATCH', path).set('Idempotency-Key', 'buyer-test').send(body);
+      expect(result.status).toBe(200);
+      expect(result.body).toMatchObject({ customerCompanyId: null, customerCompanyName: body.customerCompanyName,
+        purchaseTotalAmount: null, lines: [{ purchaseUnitPrice: null }], saleTotalAmount: SALE });
+      expect(update).toHaveBeenCalledWith(ID, { expectedUpdatedAt: AT, reason: body.reason, details: { customerCompanyName: body.customerCompanyName } },
+        expect.objectContaining({ id: authenticatedUser.id, tenantId: authenticatedUser.tenantId }), 'buyer-test');
+    } finally { update.mockRestore(); }
   });
 
   it('reaches the handler on the open routes: the guard does not stop them', async () => {
