@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        component: [api, web]
+        component: [api]
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-qemu-action@v3
@@ -34,7 +34,7 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ghcr.io/${{ github.repository_owner }}/toplegen-oms-${{ matrix.component }}
-          tags: |
+          tags: &publication-tags |
             type=raw,value=edge,enable={{is_default_branch}}
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
@@ -52,3 +52,128 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=${{ matrix.component }}
           cache-to: type=gha,mode=max,scope=${{ matrix.component }}
+
+  build-web:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - architecture: amd64
+            runner: ubuntu-24.04
+          - architecture: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    env:
+      WEB_IMAGE: ghcr.io/${{ github.repository_owner }}/toplegen-oms-web
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.WEB_IMAGE }}
+          tags: *publication-tags
+          labels: |
+            org.opencontainers.image.licenses=AGPL-3.0-only
+      - id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: apps/web/Dockerfile
+          platforms: linux/${{ matrix.architecture }}
+          labels: ${{ steps.meta.outputs.labels }}
+          outputs: type=image,name=${{ env.WEB_IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=web-${{ matrix.architecture }}
+          cache-to: type=gha,mode=max,scope=web-${{ matrix.architecture }}
+      - name: Record the build digest
+        shell: bash
+        env:
+          ARCH: ${{ matrix.architecture }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          [[ "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+          printf '%s\n' "$DIGEST" > "$RUNNER_TEMP/web-$ARCH.digest"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-digest-${{ matrix.architecture }}
+          path: ${{ runner.temp }}/web-${{ matrix.architecture }}.digest
+          if-no-files-found: error
+          overwrite: true
+
+  publish-web:
+    needs: build-web
+    runs-on: ubuntu-24.04
+    env:
+      WEB_IMAGE: ghcr.io/${{ github.repository_owner }}/toplegen-oms-web
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: web-digest-*
+          path: ${{ runner.temp }}/web-digests
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.WEB_IMAGE }}
+          tags: *publication-tags
+      - name: Verify and publish both Web platforms
+        shell: bash
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+          SOURCE_SHA: ${{ github.sha }}
+        run: |
+          cd "$RUNNER_TEMP/web-digests"
+          refs=()
+          for arch in amd64 arm64; do
+            digest=$(cat "web-$arch.digest")
+            [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+            ref="$WEB_IMAGE@$digest"
+            docker buildx imagetools inspect --raw "$ref" > "$arch.json"
+            manifest=$(jq -er --arg arch "$arch" '
+              [.manifests[] | select(.platform.os != "unknown" or .platform.architecture != "unknown")]
+              | select(length == 1) | .[0] | select(.platform.os == "linux" and .platform.architecture == $arch)
+              | .digest | select(test("^sha256:[a-f0-9]{64}$"))
+            ' "$arch.json")
+            jq -e --arg manifest "$manifest" '
+              any(.manifests[]; .annotations["vnd.docker.reference.type"] == "attestation-manifest"
+                and .annotations["vnd.docker.reference.digest"] == $manifest)
+            ' "$arch.json" > /dev/null
+            docker buildx imagetools inspect --format '{{json .Image}}' "$WEB_IMAGE@$manifest" |
+              jq -e --arg arch "$arch" --arg revision "$SOURCE_SHA" '
+                .os == "linux" and .architecture == $arch
+                and .config.Labels["org.opencontainers.image.revision"] == $revision
+              ' > /dev/null
+            refs+=("$ref")
+          done
+
+          # Verify the index before setting any tag, including the source attestations.
+          expected=$(jq -cSs '[.[].manifests[]] | sort_by(.digest)' amd64.json arm64.json)
+          docker buildx imagetools create --dry-run "${refs[@]}" > index.json
+          actual=$(jq -cS '.manifests | sort_by(.digest)' index.json)
+          [[ "$actual" == "$expected" ]]
+
+          tag_args=()
+          while IFS= read -r tag; do
+            [[ -z "$tag" ]] || tag_args+=(--tag "$tag")
+          done <<< "$TAGS"
+          (( ${#tag_args[@]} > 0 ))
+          docker buildx imagetools create "${tag_args[@]}" "${refs[@]}"
+
+          while IFS= read -r tag; do
+            if [[ -z "$tag" ]]; then continue; fi
+            actual=$(docker buildx imagetools inspect --raw "$tag" | jq -cS '.manifests | sort_by(.digest)')
+            [[ "$actual" == "$expected" ]]
+          done <<< "$TAGS"
