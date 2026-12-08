@@ -14,6 +14,8 @@ export interface CustomerPoImportLineState {
 
 export interface CustomerPoImportFormState {
   customerCompanyId: string;
+  customerParty?: string;
+  customerTaxId?: string;
   sourceReference: string;
   sourceIssuedAt: string;
   executionAssessment: CustomerPoExecutionAssessment;
@@ -24,7 +26,8 @@ export interface CustomerPoImportFormState {
 }
 
 export interface CustomerPoImportPayload {
-  customerCompanyId: string;
+  customerCompanyId: string | null;
+  customerTaxId?: string;
   sourceReference: string;
   sourceIssuedAt: string;
   executionAssessment: Exclude<CustomerPoExecutionAssessment, ''>;
@@ -73,7 +76,7 @@ function parseNumber(value: string): number {
 export function buildCustomerPoImportPayload(
   form: CustomerPoImportFormState,
 ): CustomerPoImportPayloadResult {
-  if (!form.customerCompanyId) return { ok: false, issue: 'customer' };
+  if (!form.customerCompanyId && (!form.customerParty?.trim() || form.executionAssessment !== 'not_executed')) return { ok: false, issue: 'customer' };
   if (!form.sourceReference.trim()) {
     return { ok: false, issue: 'sourceReference' };
   }
@@ -115,7 +118,8 @@ export function buildCustomerPoImportPayload(
   return {
     ok: true,
     value: {
-      customerCompanyId: form.customerCompanyId,
+      customerCompanyId: form.customerCompanyId || null,
+      ...(form.customerTaxId?.trim() ? {customerTaxId: form.customerTaxId.trim()} : {}),
       sourceReference: form.sourceReference.trim(),
       sourceIssuedAt: form.sourceIssuedAt,
       executionAssessment: form.executionAssessment,

@@ -135,7 +135,7 @@ describePostgres('purchase-order commitment PostgreSQL contract', () => {
         tenantId,
         orderNo,
         status: 'confirmed',
-        company: { connect: { id: customerCompanyId } },
+        companyId: customerCompanyId,
         customerCompanyName: 'Disposable U16 Customer',
         responsibleUserId: actor.id,
         responsibleUserName: actor.displayName,

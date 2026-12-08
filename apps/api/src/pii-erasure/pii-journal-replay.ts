@@ -109,8 +109,8 @@ export async function applyJournalInstruction(db: Db, tenant: string, step: Eras
       if (step.table === 'attachments' && saved.entityType !== step.parentType) throw new Error('PII_REPLAY_FILE_PARENT_CHANGED');
       await assertDraftParent(db, tenant, step.parentType, step.parentId);
       if (step.table === 'attachments') {
-        const refs = await db.attachment.findUnique({ where: { id: step.id }, select: { supplierResponseEvidenceArtifacts: { take: 1, select: { id: true } }, inboundEmailManifest: { select: { id: true } }, purchaseOrderReceiptImport: { select: { id: true } }, externalIntakeSources: { take: 1, select: { attachmentId: true } } } });
-        if (refs?.supplierResponseEvidenceArtifacts.length || refs?.inboundEmailManifest || refs?.purchaseOrderReceiptImport || refs?.externalIntakeSources.length) throw new Error('PII_REPLAY_FILE_EVIDENCE_CHANGED');
+        const refs = await db.attachment.findUnique({ where: { id: step.id }, select: { supplierResponseEvidenceArtifacts: { take: 1, select: { id: true } }, inboundEmailManifest: { select: { id: true } }, purchaseOrderReceiptImport: { select: { id: true } }, poBuyerOrders: {take:1,select:{id:true}}, externalIntakeSources: { take: 1, select: { attachmentId: true } } } });
+        if (refs?.supplierResponseEvidenceArtifacts.length || refs?.inboundEmailManifest || refs?.purchaseOrderReceiptImport || refs?.poBuyerOrders?.length || refs?.externalIntakeSources.length) throw new Error('PII_REPLAY_FILE_EVIDENCE_CHANGED');
       }
     }
     if (!step.metadataOnly) {

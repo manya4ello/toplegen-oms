@@ -24,6 +24,7 @@ export interface IntakePreview {
   input: SourceObject; files: OriginalFile[]; canonicalEntities: IntakeEntity[];
   reconciliation: { unmatchedLineIds: string[]; blockingReasons: string[]; details: SourceObject };
   receipt: IntakeReceipt | null;
+  deliveryPromiseRequiresConfirmation?: boolean;
 }
 export interface IntakeActor { id: string; tenantId: string; permissions: string[] }
 export const intakeRoutes = {
@@ -47,6 +48,8 @@ export function normalizePreview(kind: IntakeKind, response: unknown): IntakePre
     status: value.ledgerStatus as IntakePreview['status'], input: object(value.input),
     files: objects(value.files).map(file => ({ fileId: textValue(file.fileId), fileName: textValue(file.fileName), mimeType: textValue(file.mimeType), fileSize: Number(file.fileSize), contentHash: textValue(file.contentHash) })), canonicalEntities: value.canonicalEntities as IntakeEntity[],
     receipt: value.receipt as IntakeReceipt | null,
+    ...(kind === 'customer_po' && typeof value.deliveryPromiseRequiresConfirmation === 'boolean'
+      ? { deliveryPromiseRequiresConfirmation: value.deliveryPromiseRequiresConfirmation } : {}),
     reconciliation: kind !== 'customer_po' ? value.reconciliation as IntakePreview['reconciliation'] : {
       unmatchedLineIds: objects(value.unmatchedLines).map(line => String(line.lineId)),
       blockingReasons: value.reason ? [String(value.reason)] : [], details: object(value.reconciliation),
@@ -67,12 +70,13 @@ export function emptyIntakeLine(id: string): IntakeLineDraft {
 export function emptyIntakeDraft(): IntakeDraft {
   return { partyId: '', sourceReference: '', executionAssessment: '', facts: {}, lines: [emptyIntakeLine('line-1')] };
 }
-export function draftFromPreview(input: SourceObject): IntakeDraft {
+export function draftFromPreview(input: SourceObject, restoreManualQuoteReferences = false): IntakeDraft {
   const facts: Record<string, string> = {};
   for (const [key, value] of Object.entries({ ...input, ...object(input.sourceFacts), ...object(input.assertions) })) {
-    if (typeof value === 'string' || typeof value === 'number') facts[key] = String(value);
+    if (key !== 'documentaryQuoteReferences' && (typeof value === 'string' || typeof value === 'number')) facts[key] = String(value);
   }
   if (Array.isArray(input.documentNumbers)) facts.documentNumbers = input.documentNumbers.map(textValue).join('\n');
+  if (restoreManualQuoteReferences && Array.isArray(input.documentaryQuoteReferences)) facts.documentaryQuoteReferences = input.documentaryQuoteReferences.map(textValue).join(', ');
   return { partyId: textValue(input.customerCompanyId ?? input.supplierCompanyId), sourceReference: textValue(input.sourceReference), executionAssessment: textValue(input.executionAssessment), facts,
     lines: objects(input.lines).map(line => ({ ...emptyIntakeLine(textValue(line.lineId)), ...Object.fromEntries(['productId', 'requestedText', 'quantity', 'uom', 'unitPrice', 'promisedDate', 'purchaseOrderId', 'sourceLineId'].map(key => [key, textValue(line[key])])) })) };
 }
@@ -83,7 +87,7 @@ function decimal(value: string): string | null {
   return source;
 }
 export function buildIntakeInput(kind: IntakeKind, draft: IntakeDraft, files: OriginalFile[]): SourceObject {
-  if (!draft.partyId || !draft.sourceReference.trim() || !draft.executionAssessment) throw new Error('required');
+  if ((!draft.partyId && kind !== 'customer_po') || !draft.sourceReference.trim() || !draft.executionAssessment) throw new Error('required');
   if (!files.length || files.length > 10) throw new Error('filesLimit');
   const facts = draft.facts;
   const sourceFacts: SourceObject = {};
@@ -92,13 +96,15 @@ export function buildIntakeInput(kind: IntakeKind, draft: IntakeDraft, files: Or
   }
   if (kind === 'customer_po') {
     const result = buildCustomerPoImportPayload({
-      customerCompanyId: draft.partyId, sourceReference: draft.sourceReference,
+      customerCompanyId: draft.partyId, customerParty: facts.customerParty, customerTaxId: facts.customerTaxId, sourceReference: draft.sourceReference,
       sourceIssuedAt: facts.sourceIssuedAt ?? '', executionAssessment: draft.executionAssessment as 'not_executed' | 'executed' | 'unknown',
       currencyCode: facts.currencyCode ?? '', paymentTerms: facts.paymentTerms ?? '', incoterm: facts.incoterm ?? '', lines: draft.lines,
     });
     if (!result.ok) throw new Error(result.issue === 'lines' ? 'invalidNumber' : 'required');
     const populated = draft.lines.filter(line => line.requestedText.trim());
     return { ...result.value, sourceReference: draft.sourceReference, currencyCode: facts.currencyCode, paymentTerms: facts.paymentTerms, incoterm: facts.incoterm,
+      ...(draft.executionAssessment === 'not_executed' && facts.promisedDate ? { promisedDate: facts.promisedDate } : {}),
+      ...(facts.documentaryQuoteReferences?.trim() ? { documentaryQuoteReferences: facts.documentaryQuoteReferences.trim().split(/[\s,;]+/) } : {}),
       lines: result.value.lines.map((line, index) => ({ ...line, lineId: populated[index]!.lineId, productId: line.productId || null, requestedText: populated[index]!.requestedText, uom: populated[index]!.uom })),
       ...(Object.keys(sourceFacts).length ? { sourceFacts } : {}), files };
   }
@@ -123,10 +129,11 @@ export function buildIntakeInput(kind: IntakeKind, draft: IntakeDraft, files: Or
   return input;
 }
 
-/** Only identifiers and original descriptors survive reload; source facts never enter storage. */
+/** Persist review identifiers, file descriptors and recovery flags. Source facts stay on the server. */
 export interface IntakeRecovery {
   previewId: string; operationKey: string; files: OriginalFile[]; applyStarted: boolean;
   rejection?: { status: number; code: string };
+  manualQuoteReferences?: true;
 }
 export function intakeStorageKey(actor: IntakeActor, kind: IntakeKind) {
   return `external-intake:v1:${actor.tenantId}:${actor.id}:${kind}`;

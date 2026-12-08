@@ -16,6 +16,7 @@ import { TasksSection } from "@/components/tasks-section";
 import { EntitySummaryCard } from "@/components/entity-summary-card";
 import { ComposeEmailButton } from "@/components/compose-email-button";
 import { EntityAttachments } from "@/components/entity-attachments";
+import { DocumentaryRelatedOrders } from "@/components/documentary-sales-order-links";
 import {
   DetailViewShell,
   DetailViewHeader,
@@ -314,6 +315,7 @@ export default async function RfqDetailPage({
   const rightRail = (
     <>
       <PropertiesPanel title={p.commercialContext} rows={properties} />
+      <DocumentaryRelatedOrders kind="rfqs" id={workspace.rfq.id} />
       <RightRailSection title={p.linkedQuotations}>
         {workspace.linkedQuotations.length > 0 ? (
           <ul className="flex flex-col gap-2">

@@ -1,5 +1,6 @@
+import { assertShipmentDocumentBuyer, shipmentBuyerFields } from '../sales-orders/shipment-buyer';
 import { participantDocumentDetails } from './participant-document-details';
-import { assertOperationalSalesOrder } from '../sales-orders/sales-order-history';
+import { assertSalesOrderCustomerResolved, assertOperationalSalesOrder } from '../sales-orders/sales-order-history';
 import {
   ConflictException,
   Injectable,
@@ -284,12 +285,21 @@ export class DocumentGenerationService implements OnModuleInit {
     await this.ensureCache();
   }
 
+  private async checkShipmentBuyer(entityType:string,entityId:string):Promise<void> {
+    if (entityType !== 'shipment' || !this.prismaService.connectionEnabled) return;
+    const tenantId=this.tenantContext.getTenantId();
+    const shipment=await this.prismaService.logShipment.findFirst({where:{tenantId,id:entityId},select:shipmentBuyerFields});
+    if (!shipment) throw new NotFoundException('Shipment not found');
+    await assertShipmentDocumentBuyer(this.prismaService,tenantId,shipment);
+  }
+
   async generateDocument(
     entityType: string,
     entityId: string,
     req: GenerateDocumentRequest,
     actor: AuthUser,
   ): Promise<GeneratedDocument> {
+    await this.checkShipmentBuyer(entityType,entityId);
     const cache = await this.ensureCache();
 
     // Capture before reading the cached render context. A selected text erasure
@@ -485,9 +495,11 @@ export class DocumentGenerationService implements OnModuleInit {
     const cache = await this.ensureCache();
     const doc = cache.generatedDocuments.find((d) => d.id === documentId);
     if (!doc) throw new NotFoundException('Generated document not found');
+    await this.checkShipmentBuyer(doc.entityType,doc.entityId);
     if (doc.entityType === 'sales_order') {
       const source = await this.salesOrdersService.getSalesOrderWorkspace(doc.entityId);
       assertOperationalSalesOrder(source.order);
+      assertSalesOrderCustomerResolved(source.order);
     }
     if (doc.entityType === 'quotation') {
       throw new ConflictException({
@@ -1058,6 +1070,7 @@ export class DocumentGenerationService implements OnModuleInit {
   ): Promise<EntityDocContext> {
     const workspace = await this.salesOrdersService.getSalesOrderWorkspace(entityId);
     assertOperationalSalesOrder(workspace.order);
+    assertSalesOrderCustomerResolved(workspace.order);
     const { order } = workspace;
 
     const counterpartyCompanyId = order.companyId ?? null;

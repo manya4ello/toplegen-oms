@@ -10,6 +10,7 @@ import {
 import { PrismaService } from '../database/prisma.service';
 import { TenantContextService } from '../common/tenant-context.service';
 import type { AuthUser } from '../auth/auth.types';
+import { effectivePromisedDate, salesOrderPromiseFields } from '../sales-orders/sales-order-promise';
 import { AI_PROVIDER, IAiProvider } from './ai-provider.interface';
 import type {
   EntityContext,
@@ -486,19 +487,20 @@ export class HelpService implements OnModuleInit {
               customerCompanyName: true,
               totalAmount: true,
               currencyCode: true,
-              promisedDate: true,
+              ...salesOrderPromiseFields,
               responsibleUserName: true,
               nextAction: true,
             },
           });
           if (!order) return null;
+          const promisedDate = effectivePromisedDate(order);
           return (
             `Current page — Sales Order ${sanitize(order.orderNo)}:\n` +
             `  Customer: ${sanitize(order.customerCompanyName)}\n` +
             `  Status: ${sanitize(order.status)}\n` +
             `  Total: ${sanitize(order.totalAmount)} ${sanitize(order.currencyCode)}\n` +
-            (order.promisedDate
-              ? `  Promised delivery: ${order.promisedDate}\n`
+            (promisedDate
+              ? `  Promised delivery: ${promisedDate}\n`
               : '') +
             `  Responsible: ${sanitize(order.responsibleUserName)}\n` +
             (order.nextAction
@@ -720,20 +722,21 @@ export class HelpService implements OnModuleInit {
             customerCompanyName: true,
             totalAmount: true,
             currencyCode: true,
-            promisedDate: true,
+            ...salesOrderPromiseFields,
             responsibleUserName: true,
             nextAction: true,
           },
         });
         for (const order of orders) {
           if (alreadyLoaded.has(order.id)) continue;
+          const promisedDate = effectivePromisedDate(order);
           parts.push(
             `Sales Order ${sanitize(order.orderNo)}:\n` +
               `  Customer: ${sanitize(order.customerCompanyName)}\n` +
               `  Status: ${sanitize(order.status)}\n` +
               `  Total: ${sanitize(order.totalAmount)} ${sanitize(order.currencyCode)}\n` +
-              (order.promisedDate
-                ? `  Promised delivery: ${order.promisedDate}\n`
+              (promisedDate
+                ? `  Promised delivery: ${promisedDate}\n`
                 : '') +
               `  Responsible: ${sanitize(order.responsibleUserName)}\n` +
               (order.nextAction

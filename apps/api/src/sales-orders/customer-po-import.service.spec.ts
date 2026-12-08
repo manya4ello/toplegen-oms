@@ -53,6 +53,7 @@ function input(
 ): CustomerPoImportInput {
   return {
     customerCompanyId: CUSTOMER_ID,
+    customerTaxId: "9900262",
     sourceReference: ' PO-2026-17 ',
     sourceIssuedAt: '2026-09-20',
     executionAssessment: 'not_executed',
@@ -135,6 +136,7 @@ function makeHarness(
         id: CUSTOMER_ID,
         tenantId: actor.tenantId,
         displayName: 'Example Customer',
+        taxId: '9900262',
         managerUserId: actor.id,
         isActive: true,
         isCustomer: true,

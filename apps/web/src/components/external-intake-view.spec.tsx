@@ -26,6 +26,20 @@ describe('external intake source and durable receipt presentation', () => {
     expect(html).not.toContain('>0<'); expect(html).not.toContain('href="/app/products/'); expect(html).not.toContain('USD');
   });
 
+  it.each(['en', 'ru', 'he'] as const)('shows the promise state in active customer PO source reviews in %s', locale => {
+    const marker = { en: 'Delivery date not confirmed', ru: 'Срок поставки не подтверждён', he: 'מועד האספקה טרם אושר' }[locale];
+    const missing = renderToStaticMarkup(<SourceFactsView locale={locale} input={{ executionAssessment: 'not_executed' }} deliveryPromiseRequiresConfirmation />);
+    expect(missing).toContain(marker);
+
+    const confirmed = renderToStaticMarkup(<SourceFactsView locale={locale} input={{ executionAssessment: 'not_executed', promisedDate: '2026-12-08' }} deliveryPromiseRequiresConfirmation={false} />);
+    expect(confirmed).toContain('2026-12-08');
+    expect(confirmed).not.toContain(marker);
+
+    const historical = renderToStaticMarkup(<SourceFactsView locale={locale} input={{ executionAssessment: 'executed', promisedDate: '2025-01-04' }} deliveryPromiseRequiresConfirmation />);
+    expect(historical).toContain('2025-01-04');
+    expect(historical).not.toContain(marker);
+  });
+
   it.each(['en', 'ru', 'he'] as const)('U7 M2 preserves dictionary-colliding literal source values in %s', locale => {
     const html = renderToStaticMarkup(<SourceFactsView locale={locale} input={{ sourceReference: 'paid', customerParty: 'active', paymentTerms: 'constructor', declaredTotal: 0, taxAmount: null, lines: [] }} />);
     const values = [...html.matchAll(/<dd[^>]*>(.*?)<\/dd>/g)].map(match => match[1]);

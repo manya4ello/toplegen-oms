@@ -1,6 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 import { DEFAULT_ROLE_CATALOG } from '../auth/auth.seed';
 import { REQUIRED_PERMISSIONS_KEY } from '../auth/permissions.decorator';
+import { CUSTOMER_PO_CONFIRMED_APPROVAL_REASON, CUSTOMER_PO_UNCONFIRMED_APPROVAL_REASON } from './customer-po-import-reasons';
 import { SalesOrdersController } from './sales-orders.controller';
 import type { CreateDirectSalesOrderInput } from './sales-orders.types';
 import {
@@ -106,6 +107,21 @@ describe('direct sales-order request hash (BUG-205)', () => {
     ).not.toBe(
       directOrderRequestHash(input({ sourceIssuedAt: '2026-09-22' })),
     );
+  });
+
+  it('keeps the original request hash for an explicit PO promise when the automatic reason improves', () => {
+    const previous = input({
+      sourceDocumentHash: 'a'.repeat(64),
+      promisedDate: '2026-12-08',
+      approvalContext: { decision: 'not_required', reason: CUSTOMER_PO_UNCONFIRMED_APPROVAL_REASON },
+    });
+    const current = {
+      ...previous,
+      approvalContext: { decision: 'not_required' as const, reason: CUSTOMER_PO_CONFIRMED_APPROVAL_REASON },
+    };
+    expect(directOrderRequestHash(current)).toBe(directOrderRequestHash(previous));
+    expect(directOrderRequestHash({ ...current, promisedDate: '2026-12-09' })).not.toBe(directOrderRequestHash(previous));
+    expect(directOrderRequestHash({ ...previous, promisedDate: undefined })).not.toBe(directOrderRequestHash(previous));
   });
 
   it('binds an imported customer PO to the exact source-file hash across users', () => {

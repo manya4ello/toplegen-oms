@@ -1,6 +1,6 @@
 import { assertLegacyPurchaseOrder, assertOperationalPurchaseOrder, type PurchaseOrderOrigin } from './purchase-order-origin';
 import { checkPurchaseOrder } from './supplier-qualification';
-import { assertOperationalSalesOrder, isHistoricalSalesOrder } from '../sales-orders/sales-order-history';
+import { assertExecutableSalesOrder, isHistoricalSalesOrder } from '../sales-orders/sales-order-history';
 import { randomUUID } from 'node:crypto';
 import {
   BadRequestException,
@@ -306,7 +306,7 @@ export class ProcurementService implements OnModuleInit {
       throw new NotFoundException('Linked sales order not found');
     }
 
-    assertOperationalSalesOrder(salesOrder);
+    assertExecutableSalesOrder(salesOrder);
     const salesOrderWorkspace = await this.salesOrdersService.getSalesOrderWorkspace(
       salesOrder.id,
     );

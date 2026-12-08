@@ -1,4 +1,4 @@
-import { assertOperationalSalesOrder } from '../sales-orders/sales-order-history';
+import { assertSalesOrderCustomerResolved, assertOperationalSalesOrder } from '../sales-orders/sales-order-history';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   BadRequestException,
@@ -486,6 +486,7 @@ export class FinanceLedgerService {
         const sourceOrder = await tx.salesOrder.findFirst({ where: { id: fiscalDocument.entityId, tenantId } });
         if (!sourceOrder) throw new NotFoundException('Source sales order not found');
         assertOperationalSalesOrder(sourceOrder);
+        assertSalesOrderCustomerResolved(sourceOrder);
         const entry = (await tx.finBalanceEntry.findFirst({
           where: {
             tenantId,
@@ -991,6 +992,7 @@ export class FinanceLedgerService {
           const order = await tx.salesOrder.findFirst({ where: { id: entry.sourceSalesOrderId, tenantId } });
           if (!order) throw new NotFoundException('Source sales order not found');
           assertOperationalSalesOrder(order);
+          assertSalesOrderCustomerResolved(order);
         }
         if (
           request.expectedRevision !== undefined &&

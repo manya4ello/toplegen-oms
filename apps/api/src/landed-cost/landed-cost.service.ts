@@ -1,5 +1,5 @@
 import { assertOperationalPurchaseOrder, assertOperationalShipment } from '../procurement/purchase-order-origin';
-import { assertOperationalSalesOrder, isHistoricalSalesOrder } from '../sales-orders/sales-order-history';
+import { assertExecutableSalesOrder, hasUnresolvedPoBuyer, isHistoricalSalesOrder } from '../sales-orders/sales-order-history';
 import {
   BadRequestException,
   ConflictException,
@@ -379,7 +379,7 @@ export class LandedCostService implements OnModuleInit {
         typeof this.prisma.finMarginSnapshot?.findFirst === 'function'
       ) {
         const source = await this.prisma.salesOrder.findFirst({ where: { id: orderId, tenantId: this.tenantContext.getTenantId() } });
-        if (!source || isHistoricalSalesOrder(source)) return empty;
+        if (!source || isHistoricalSalesOrder(source) || hasUnresolvedPoBuyer(source)) return empty;
         await this.refreshMarginSnapshot(orderId);
         const snapshot = await this.prisma.finMarginSnapshot.findFirst({
           where: {
@@ -404,7 +404,7 @@ export class LandedCostService implements OnModuleInit {
       const order = await this.prisma.salesOrder.findFirst({
         where: { id: orderId, tenantId: this.tenantContext.getTenantId() },
       });
-      if (!order || isHistoricalSalesOrder(order)) return empty;
+      if (!order || isHistoricalSalesOrder(order) || hasUnresolvedPoBuyer(order)) return empty;
 
       // BUG-153: totalAmount/costs are currency-prefixed strings ("USD 720.00")
       // — parseFloat() returned NaN→0 so revenue was 0 and margin always null.
@@ -477,7 +477,7 @@ export class LandedCostService implements OnModuleInit {
       const order = await this.prisma.salesOrder.findFirst({
         where: { orderNo, tenantId: this.tenantContext.getTenantId() },
       });
-      if (!order || isHistoricalSalesOrder(order)) return;
+      if (!order || isHistoricalSalesOrder(order) || hasUnresolvedPoBuyer(order)) return;
       if (
         this.prisma.connectionEnabled &&
         typeof this.prisma.finMarginSnapshot?.findFirst === 'function'
@@ -734,7 +734,7 @@ export class LandedCostService implements OnModuleInit {
       for (const salesOrderId of new Set(source.lines.flatMap(line => line.salesOrderId ? [line.salesOrderId] : []))) {
         const order = await tx.salesOrder.findFirst({ where: { id: salesOrderId, tenantId } });
         if (!order) throw new NotFoundException('Source sales order not found');
-        assertOperationalSalesOrder(order);
+        assertExecutableSalesOrder(order);
       }
       const distribution = this.distributeNormalized(
         amount,
@@ -1067,7 +1067,7 @@ export class LandedCostService implements OnModuleInit {
     const order = await this.prisma.salesOrder.findFirst({
       where: { id: salesOrderId, tenantId },
     });
-    if (!order || isHistoricalSalesOrder(order)) return;
+    if (!order || isHistoricalSalesOrder(order) || hasUnresolvedPoBuyer(order)) return;
     const reasons: string[] = [];
     const evidence: Record<string, unknown> = {
       salesOrderId,

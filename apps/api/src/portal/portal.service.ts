@@ -1,3 +1,4 @@
+import { effectivePromisedDate } from '../sales-orders/sales-order-promise';
 import { noIdempotencyEffect } from '../common/idempotency-retention';
 import type { PortalRevisionRef } from './portal-quotation-access';
 import { portalQuotationRevision, portalQuotationCanAct } from './portal-quotation-access';
@@ -266,7 +267,7 @@ export class PortalService {
         status: o.status,
         totalAmount: o.totalAmount,
         currencyCode: o.currencyCode,
-        promisedDate: o.promisedDate,
+        promisedDate: effectivePromisedDate(o),
         balanceSummary: o.balanceSummary,
         nextAction: o.nextAction,
       })),
@@ -364,7 +365,7 @@ export class PortalService {
       historicalFacts: order.historicalFactsJson,
       totalAmount: order.totalAmount,
       currencyCode: order.currencyCode,
-      promisedDate: order.promisedDate,
+      promisedDate: effectivePromisedDate(order),
       balanceSummary: order.balanceSummary,
       nextAction: order.nextAction,
       paymentTerms: order.paymentTerms,

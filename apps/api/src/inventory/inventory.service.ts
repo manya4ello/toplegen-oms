@@ -1,5 +1,5 @@
 import { assertLegacyPurchaseOrder, assertOperationalShipment } from '../procurement/purchase-order-origin';
-import { assertOperationalSalesOrder } from '../sales-orders/sales-order-history';
+import { assertExecutableSalesOrder } from '../sales-orders/sales-order-history';
 import { randomUUID } from 'node:crypto';
 import {
   BadRequestException,
@@ -583,7 +583,7 @@ export class InventoryService implements OnModuleInit {
   ): Promise<InventoryMovementWorkspace> {
     if (input.linkedSalesOrder) {
       const sourceOrder = await this.salesOrdersService.getSalesOrderWorkspace(input.linkedSalesOrder.id);
-      assertOperationalSalesOrder(sourceOrder.order);
+      assertExecutableSalesOrder(sourceOrder.order);
     }
     const quantity = inventoryQuantity(input.quantity);
     const effectiveAt = new Date().toISOString();

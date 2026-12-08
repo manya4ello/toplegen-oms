@@ -5,6 +5,7 @@ import { CaptureService } from '../capture/capture.service';
 import { TenantContextService } from '../common/tenant-context.service';
 import { PrismaService } from '../database/prisma.service';
 import { InventoryService } from '../inventory/inventory.service';
+import { effectivePromisedDate } from '../sales-orders/sales-order-promise';
 import { VatService } from '../vat/vat.service';
 import { WorkItemsService } from '../work-items/work-items.service';
 import { ReportsService } from './reports.service';
@@ -148,11 +149,6 @@ export class ManagementPictureService {
         };
       }
     }
-    if (query.overdue !== undefined) {
-      portfolioWhere.promisedDate = query.overdue
-        ? { lt: today }
-        : { gte: today };
-    }
     if (query.minMarginPct !== undefined || query.maxMarginPct !== undefined) {
       portfolioWhere.marginSnapshot = {
         is: {
@@ -184,7 +180,7 @@ export class ManagementPictureService {
       liquidity,
       vat,
       intakeRows,
-      portfolioRows,
+      rawPortfolioRows,
       purchaseLines,
       receivables,
       taskLinks,
@@ -396,6 +392,10 @@ export class ManagementPictureService {
     const portfolioState: ManagementDataState = connected
       ? 'available'
       : 'unavailable';
+    const portfolioRows = rawPortfolioRows.map(row => {
+      const promisedDate = effectivePromisedDate(row);
+      return { ...row, promisedDate, overdue: Boolean(promisedDate) && promisedDate < today };
+    }).filter(row => query.overdue === undefined || row.overdue === query.overdue);
     const portfolioPage = portfolioRows.slice(
       query.portfolioOffset,
       query.portfolioOffset + query.portfolioLimit,
@@ -631,7 +631,7 @@ export class ManagementPictureService {
           ],
         ),
         total: portfolioRows.length,
-        overdueCount: portfolioRows.filter((row) => row.promisedDate < today)
+        overdueCount: portfolioRows.filter((row) => row.overdue)
           .length,
         limit: query.portfolioLimit,
         offset: query.portfolioOffset,
@@ -651,7 +651,7 @@ export class ManagementPictureService {
             Math.floor((now.getTime() - row.createdAt.getTime()) / DAY_MS),
           ),
           promisedDate: row.promisedDate,
-          overdue: row.promisedDate < today,
+          overdue: row.overdue,
           amount: numericAmount(row.totalAmount).toFixed(2),
           currencyCode: row.currencyCode,
           // A row without a usable margin snapshot still has a valid

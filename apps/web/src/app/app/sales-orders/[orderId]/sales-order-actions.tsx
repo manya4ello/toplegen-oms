@@ -8,10 +8,12 @@ import { useLocale } from '@/components/providers';
 
 export function SalesOrderActions({
   orderId,
+  buyerUnresolved,
   status,
   promisedDate,
 }: {
   orderId: string;
+  buyerUnresolved?: boolean;
   status: string;
   promisedDate: string;
 }) {
@@ -92,7 +94,7 @@ export function SalesOrderActions({
           <Button
             variant="primary"
             onClick={() => setShowConfirmOrder(true)}
-            disabled={pendingAction !== null}
+            disabled={pendingAction !== null || buyerUnresolved}
           >
             {pendingAction === 'confirm' ? copy.confirming : copy.confirmOrder}
           </Button>
@@ -137,7 +139,7 @@ export function SalesOrderActions({
         </label>
         <Button
           onClick={handlePromisedDate}
-          disabled={pendingAction !== null}
+          disabled={pendingAction !== null || !dateValue}
         >
           {pendingAction === 'date' ? copy.saving : copy.updatePromisedDate}
         </Button>

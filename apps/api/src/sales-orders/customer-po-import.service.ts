@@ -3,8 +3,10 @@ import { Prisma } from '@prisma/client';
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { AttachmentsService } from '../attachments/attachments.service';
@@ -24,6 +26,7 @@ import type {
   IntakeJsonObject,
   IntakeMultipartSource,
   IntakeReconciliation,
+  IntakeReceiptEntry,
   IntakeSourceDescriptor,
 } from '../external-intake/external-intake.types';
 import {
@@ -38,6 +41,8 @@ import {
   sourceReferenceNormalizationCandidates,
 } from './sales-order-source-reference';
 import { normalizeSalesOrderSourceIssuedAt } from './sales-order-source-date';
+import { normalizePromisedDate } from './sales-order-promise';
+import { CUSTOMER_PO_CONFIRMED_APPROVAL_REASON, CUSTOMER_PO_UNCONFIRMED_APPROVAL_REASON } from './customer-po-import-reasons';
 import {
   directOrderRequestHash,
   directOrderLegacyRequestHash,
@@ -48,15 +53,18 @@ import type {
   CustomerPoImportInput,
   CustomerPoImportPreview,
 } from './customer-po-import.types';
+import { quotationNumbers, SalesOrderDocumentaryLinksService } from './sales-order-documentary-links.service';
 
 const IMPORT_SOURCE_NOTES =
   'Original customer-issued purchase order. Delivery promise requires separate confirmation.';
-const APPROVAL_REASON =
-  'Customer PO import creates a draft only; delivery promise remains unconfirmed.';
+const CONFIRMED_IMPORT_SOURCE_NOTES =
+  'Original customer-issued purchase order. Delivery promise confirmed from the reviewed source.';
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 type Db = PrismaService | Prisma.TransactionClient;
+class DocumentaryLinkReviewChanged extends Error {}
 interface NormalizedInput extends CustomerPoImportInput {
+  buyerReviewed?: true;
   normalizedReference: string;
   sourceDocumentHash: string;
   literalSource: IntakeJsonObject;
@@ -69,6 +77,7 @@ export class CustomerPoImportService {
     private readonly prismaService: PrismaService,
     private readonly attachmentsService: AttachmentsService,
     private readonly intake: ExternalIntakeService,
+    @Optional() private readonly documentaryLinks?: SalesOrderDocumentaryLinksService,
   ) {}
 
   async preview(
@@ -81,12 +90,24 @@ export class CustomerPoImportService {
       actor,
       this.prismaService,
     );
+    const documentaryCandidates = await this.documentaryLinks?.suggest(
+      actor, input.customerCompanyId || null, input.lines, input.documentaryQuoteReferences ?? [],
+    ) ?? [];
+    if (input.documentaryLink && !documentaryCandidates.some(candidate =>
+      candidate.eligible && candidate.rfqId === input.documentaryLink?.rfqId
+      && candidate.quotationId === input.documentaryLink?.quotationId)) {
+      throw new ConflictException('The documentary link is no longer available. Review the current suggestions.');
+    }
+    if (input.documentaryLink) this.documentaryLinks?.authorizeSelection(actor, input.documentaryLink.quotationId);
+    if (documentaryCandidates.length) reconciliation.details.documentaryCandidates = jsonObject(
+      { options: documentaryCandidates }, 'documentary order link candidates',
+    ).options!;
     const saved = await this.intake.createPreview('customer_po', actor, {
       input: jsonObject(input, 'customer PO'),
       reconciliation,
       files: input.files,
     });
-    return this.previewView(saved);
+    return this.previewView(saved, actor);
   }
 
   async lookup(
@@ -94,7 +115,7 @@ export class CustomerPoImportService {
     actor: AuthUser,
   ): Promise<CustomerPoImportPreview> {
     const saved = await this.intake.lookup('customer_po', actor, previewId);
-    await this.resolveCustomer(
+    if (saved.input.customerCompanyId) await this.resolveCustomer(
       String(saved.input.customerCompanyId),
       actor,
       this.prismaService,
@@ -105,14 +126,15 @@ export class CustomerPoImportService {
         where: {
           id: entity.entityId,
           tenantId: actor.tenantId,
-          companyId: String(saved.input.customerCompanyId),
+          ...(saved.input.customerCompanyId ? { companyId: String(saved.input.customerCompanyId) } : {}),
         },
-        select: { id: true },
+        select: { id: true, companyId: true },
       });
-      if (!order)
-        throw new NotFoundException('Canonical customer order not found');
+      if (!order) throw new NotFoundException('Canonical customer order not found');
+      if (order.companyId && !saved.input.customerCompanyId)
+        await this.resolveCustomer(order.companyId, actor, this.prismaService, true);
     }
-    return this.previewView(saved);
+    return this.previewView(saved, actor);
   }
 
   async apply(
@@ -149,22 +171,19 @@ export class CustomerPoImportService {
       (preview) => this.revalidate(preview, actor, this.prismaService),
     );
     if (started.status === 'applied') {
-      await this.lookup(request.previewId, actor);
-      return started.receipt;
+      const completed = await this.lookup(request.previewId, actor);
+      if (!completed.receipt) throw new ConflictException('Customer PO receipt changed; refresh the reviewed import');
+      return completed.receipt;
     }
     const { preview, lease } = started;
     const input = preview.input as unknown as NormalizedInput;
     this.attachmentsService.assertCustomerPoSourceStorageReady();
-    const customer = await this.resolveCustomer(
-      input.customerCompanyId,
-      actor,
-      this.prismaService,
-    );
+    const customer = await this.reviewedCustomer(input, actor, this.prismaService);
     await this.intake.renewLease(lease);
     const created = await this.salesOrdersService.createCustomerPoImportDraft(
       orderInput(input, customer, actor),
       actor,
-      `customer-po:${identityHash(actor.tenantId, customer.id, input.normalizedReference)}`,
+      `customer-po:${identityHash(actor.tenantId, customer.id ?? buyerKey(input), input.normalizedReference)}`,
       (tx) => this.revalidate(preview, actor, tx),
       async (tx, salesOrderId) => {
         await this.intake.checkpointCanonical(
@@ -188,6 +207,8 @@ export class CustomerPoImportService {
       externalReference: input.sourceReference,
     };
     const ready: Array<{ fileId: string; attachmentId: string }> = [];
+    const confirmed = Boolean(activePromisedDate(input));
+    const sourceNotes = confirmed ? CONFIRMED_IMPORT_SOURCE_NOTES : IMPORT_SOURCE_NOTES;
     try {
       for (const descriptor of preview.files) {
         await this.intake.renewLease(lease);
@@ -198,7 +219,7 @@ export class CustomerPoImportService {
           await this.attachmentsService.findReadyCustomerPoSourceAttachment(
             created.order.id,
             descriptor.contentHash,
-            IMPORT_SOURCE_NOTES,
+            confirmed ? [sourceNotes, IMPORT_SOURCE_NOTES] : sourceNotes,
             actor,
             preview.files.length > 1 ? descriptor : undefined,
           );
@@ -209,11 +230,11 @@ export class CustomerPoImportService {
           entityId: created.order.id,
           entityLabel: created.order.orderNo,
           category: 'other' as const,
-          notes: IMPORT_SOURCE_NOTES,
+          notes: sourceNotes,
         };
         const identity = identityHash(
           actor.tenantId,
-          customer.id,
+          customer.id ?? buyerKey(input),
           input.normalizedReference,
         );
         const fileIdentity =
@@ -238,6 +259,8 @@ export class CustomerPoImportService {
               .update(
                 JSON.stringify({
                   ...body,
+                  // Source notes are descriptive. Retain the existing upload identity.
+                  notes: IMPORT_SOURCE_NOTES,
                   contentHash: descriptor.contentHash,
                 }),
                 'utf8',
@@ -248,8 +271,7 @@ export class CustomerPoImportService {
         if (!sameFile(attachment, descriptor)) throw metadataConflict();
         ready.push({ fileId: descriptor.fileId, attachmentId: attachment.id });
       }
-      return await this.intake.completeApply(lease, actor, {
-        entries: [
+      const entries: IntakeReceiptEntry[] = [
           {
             outcome:
               created.replayed && preview.canonicalEntities.length === 0
@@ -265,9 +287,40 @@ export class CustomerPoImportService {
               'No canonical product selected; acknowledgement does not create a product',
             sourceReference: input.sourceReference,
           })),
-        ],
-        sourceFiles: ready,
-      });
+      ];
+      try {
+        const selectedLink = input.documentaryLink;
+        const receipt = await this.intake.completeApply(lease, actor, { entries, sourceFiles: ready },
+          selectedLink ? async tx => {
+            try {
+              if (!this.documentaryLinks) throw new DocumentaryLinkReviewChanged();
+              await this.documentaryLinks.record(tx, created.order.id, {
+                rfqId: selectedLink.rfqId, quotationId: selectedLink.quotationId ?? null,
+                expectedRevision: 0, reason: 'Confirmed during customer PO import',
+              }, `import:${preview.id}`, actor, async () => {
+                const fresh = await this.documentaryLinks!.suggest(
+                  actor, input.customerCompanyId || null, input.lines, input.documentaryQuoteReferences ?? [], tx,
+                );
+                if (!fresh.some(candidate => candidate.eligible && candidate.rfqId === selectedLink.rfqId
+                  && candidate.quotationId === selectedLink.quotationId)) throw new DocumentaryLinkReviewChanged();
+              });
+            } catch (error) {
+              if (error instanceof ConflictException || error instanceof ForbiddenException || error instanceof NotFoundException) {
+                throw new DocumentaryLinkReviewChanged();
+              }
+              throw error;
+            }
+          } : undefined);
+        if (selectedLink) this.documentaryLinks?.invalidateAudit();
+        return preview.reconciliation.details.documentaryCandidates
+          ? (await this.previewView({ ...preview, receipt }, actor)).receipt! : receipt;
+      } catch (error) {
+        if (!(error instanceof DocumentaryLinkReviewChanged)) throw error;
+        const receipt = await this.intake.completeApply(lease, actor, { sourceFiles: ready, entries: [
+          ...entries, { outcome: 'skipped', reason: 'documentaryLinkReviewChanged', entity: canonical },
+        ] });
+        return (await this.previewView({ ...preview, receipt }, actor)).receipt!;
+      }
     } catch (error) {
       if (error instanceof ConflictException) throw error;
       throw new ServiceUnavailableException({
@@ -332,11 +385,7 @@ export class CustomerPoImportService {
     actor: AuthUser,
     db: Db,
   ): Promise<IntakeReconciliation> {
-    const customer = await this.resolveCustomer(
-      input.customerCompanyId,
-      actor,
-      db,
-    );
+    const customer = await this.reviewedCustomer(input, actor, db);
     const productIds = [
       ...new Set(
         input.lines.flatMap((line) => (line.productId ? [line.productId] : [])),
@@ -361,7 +410,11 @@ export class CustomerPoImportService {
       where: {
         tenantId: actor.tenantId,
         origin: { in: ['direct', 'external_history'] },
-        companyId: customer.id,
+        ...(input.buyerReviewed ? { OR: [
+          { poBuyerKey: buyerKey(input) },
+          { sourceDocumentHash: input.sourceDocumentHash },
+          ...(customer.id ? [{ companyId: customer.id }] : []),
+        ] } : { companyId: customer.id }),
         sourceType: 'customer_purchase_order',
         sourceReferenceNormalized: {
           in: sourceReferenceNormalizationCandidates(input.normalizedReference),
@@ -377,6 +430,8 @@ export class CustomerPoImportService {
     const existing = candidates[0];
     let canonical: IntakeJsonObject | null = null;
     if (existing) {
+      if (existing.companyId && existing.companyId !== customer.id)
+        await this.resolveCustomer(existing.companyId, actor, db, true);
       const operations = await db.salesOrderDirectOperation.findMany({
         where: { tenantId: actor.tenantId, salesOrderId: existing.id },
         select: { requestHash: true },
@@ -489,7 +544,9 @@ export class CustomerPoImportService {
           entityType: 'sales_order',
           entityId: existing.id,
           category: 'other',
-          notes: IMPORT_SOURCE_NOTES,
+          notes: activePromisedDate(input)
+            ? { in: [CONFIRMED_IMPORT_SOURCE_NOTES, IMPORT_SOURCE_NOTES] }
+            : IMPORT_SOURCE_NOTES,
         },
         select: {
           fileName: true,
@@ -530,7 +587,7 @@ export class CustomerPoImportService {
       };
     }
     if (mismatches.length) blockingReasons.push('source_reference_conflict');
-    const related = actor.permissions.includes('purchase_order.read')
+    const related = customer.id && actor.permissions.includes('purchase_order.read')
       ? await db.procDirectTradeRecord.findMany({
           where: {
             tenantId: actor.tenantId,
@@ -574,6 +631,15 @@ export class CustomerPoImportService {
     };
   }
 
+  private async reviewedCustomer(input: NormalizedInput, actor: AuthUser, db: Db) {
+    if (!input.customerCompanyId)
+      return { id: null, displayName: input.sourceFacts!.customerParty!, managerUserId: null };
+    const company = await this.resolveCustomer(input.customerCompanyId, actor, db);
+    if (input.buyerReviewed && (!input.customerTaxId || input.customerTaxId !== company.taxId?.trim()))
+      throw new ConflictException({ code: 'CUSTOMER_PO_TAX_ID_MISMATCH', message: 'Customer binding requires the exact tax ID from the PO. Leave the customer unmatched to save a draft.' });
+    return company;
+  }
+
   private async resolveCustomer(
     id: string,
     actor: AuthUser,
@@ -588,7 +654,7 @@ export class CustomerPoImportService {
           ? {}
           : { isActive: true, roles: { some: { roleType: 'customer' } } }),
       },
-      select: { id: true, displayName: true, managerUserId: true },
+      select: { id: true, displayName: true, managerUserId: true, taxId: true },
     });
     if (
       !company ||
@@ -601,16 +667,30 @@ export class CustomerPoImportService {
     return company;
   }
 
-  private previewView(saved: ExternalIntakePreview): CustomerPoImportPreview {
+  private async previewView(saved: ExternalIntakePreview, actor: AuthUser): Promise<CustomerPoImportPreview> {
     const input = saved.input as unknown as NormalizedInput;
-    const details = saved.reconciliation.details;
+    const details = { ...saved.reconciliation.details };
+    const visibleInput = { ...saved.input };
+    if (Array.isArray(details.documentaryCandidates)) {
+      const live = await this.documentaryLinks?.suggest(
+        actor, input.customerCompanyId || null, input.lines, input.documentaryQuoteReferences ?? [],
+      ) ?? [];
+      details.documentaryCandidates = details.documentaryCandidates.filter(candidate =>
+        !!candidate && typeof candidate === 'object' && live.some(item =>
+          item.rfqId === ('rfqId' in candidate ? candidate.rfqId : undefined)
+          && item.quotationId === ('quotationId' in candidate ? candidate.quotationId : undefined),
+        ));
+      if (input.documentaryLink && !live.some(item =>
+        item.rfqId === input.documentaryLink?.rfqId && item.quotationId === input.documentaryLink?.quotationId,
+      )) delete visibleInput.documentaryLink;
+    }
     const canonical = details.canonical as IntakeJsonObject | null;
     const reason = saved.reconciliation.blockingReasons[0];
     return {
       previewId: saved.id,
       previewHash: saved.previewHash,
       expiresAt: saved.expiresAt,
-      input: saved.input,
+      input: visibleInput,
       ledgerStatus: saved.status,
       status: reason
         ? input.executionAssessment === 'unknown'
@@ -622,7 +702,7 @@ export class CustomerPoImportService {
       canApply: !reason && saved.status !== 'expired',
       ...(reason ? { reason } : {}),
       customer: {
-        id: input.customerCompanyId,
+        id: input.customerCompanyId ?? null,
         name: String((details.customer as IntakeJsonObject).name),
       },
       purchaseOrder: {
@@ -650,17 +730,24 @@ export class CustomerPoImportService {
       reconciliation: details,
       files: saved.files,
       canonicalEntities: saved.canonicalEntities,
-      receipt: saved.receipt,
-      deliveryPromiseRequiresConfirmation: true,
+      receipt: saved.receipt && Array.isArray(details.documentaryCandidates)
+        ? { ...saved.receipt, reconciliation: { ...saved.receipt.reconciliation, details } }
+        : saved.receipt,
+      deliveryPromiseRequiresConfirmation: !activePromisedDate(input),
     };
   }
 }
 
+function activePromisedDate(input: Pick<CustomerPoImportInput, 'executionAssessment' | 'promisedDate'>) {
+  return input.executionAssessment === 'not_executed' ? input.promisedDate : undefined;
+}
+
 function orderInput(
   input: NormalizedInput,
-  customer: { id: string; displayName: string },
+  customer: { id: string | null; displayName: string },
   actor: AuthUser,
 ): CreateDirectSalesOrderInput {
+  const promisedDate = activePromisedDate(input);
   return {
     ...(input.executionAssessment === 'executed' ? {
       historicalFacts: {
@@ -670,6 +757,7 @@ function orderInput(
         source: input.literalSource as unknown as Omit<CustomerPoImportInput, 'files'>,
       },
     } : {}),
+    ...(input.buyerReviewed ? { poBuyer: { name: input.sourceFacts?.customerParty?.trim() || customer.displayName, taxId: input.customerTaxId ?? null, key: buyerKey(input) } } : {}),
     customerCompanyId: customer.id,
     customerCompanyName: customer.displayName,
     responsibleUser: actor.displayName || actor.login,
@@ -680,12 +768,13 @@ function orderInput(
     sourceType: 'customer_purchase_order',
     sourceReference: input.sourceReference,
     sourceIssuedAt: input.sourceIssuedAt,
+    ...(promisedDate ? { promisedDate } : {}),
     sourceDocumentHash: input.sourceDocumentHash,
     approvalContext: {
       decision: 'not_required',
       reason: input.executionAssessment === 'executed'
         ? 'Historical source evidence; no current order confirmation or delivery promise.'
-        : APPROVAL_REASON,
+        : promisedDate ? CUSTOMER_PO_CONFIRMED_APPROVAL_REASON : CUSTOMER_PO_UNCONFIRMED_APPROVAL_REASON,
     },
     lines: input.lines.map((line) => ({
       productId: line.productId ?? null,
@@ -696,6 +785,10 @@ function orderInput(
     })),
   };
 }
+function buyerKey(input: NormalizedInput): string {
+  return intakeHash(input.customerTaxId ? ['taxId', input.customerTaxId] : ['name', input.sourceFacts!.customerParty!.trim()]);
+}
+
 function identityHash(
   tenantId: string,
   customerId: string,
@@ -751,24 +844,43 @@ function metadataConflict() {
 function normalizeInput(raw: CustomerPoImportInput): NormalizedInput {
   const literal = jsonObject(raw, 'customer PO');
   const allowed = [
-    'customerCompanyId',
+    'customerCompanyId', 'customerTaxId',
     'sourceReference',
     'sourceIssuedAt',
+    'promisedDate',
     'executionAssessment',
     'currencyCode',
     'paymentTerms',
     'incoterm',
     'sourceFacts',
+    'documentaryQuoteReferences',
+    'documentaryLink',
     'lines',
     'files',
   ];
   if (Object.keys(raw).some((key) => !allowed.includes(key)))
     throw new BadRequestException('Unsupported customer PO fields');
-  if (!UUID_PATTERN.test(raw.customerCompanyId ?? ''))
+  if (raw.customerTaxId !== undefined && (typeof raw.customerTaxId !== 'string' || !raw.customerTaxId.trim() || raw.customerTaxId.length > 100))
+    throw new BadRequestException('Customer tax ID must be bounded text');
+  if (!raw.customerCompanyId && (raw.executionAssessment !== 'not_executed' || typeof raw.sourceFacts?.customerParty !== 'string' || !raw.sourceFacts.customerParty.trim()))
+    throw new BadRequestException('An unmatched customer requires the literal buyer name and a draft order');
+  if (raw.customerCompanyId != null && !UUID_PATTERN.test(raw.customerCompanyId))
     throw new BadRequestException('customerCompanyId must be a valid UUID');
+  const refs = raw.documentaryQuoteReferences;
+  if (refs !== undefined && (!Array.isArray(refs) || refs.length > 10 || refs.some(
+    ref => typeof ref !== 'string' || quotationNumbers(ref).at(0) !== ref.trim().toUpperCase(),
+  ))) throw new BadRequestException('Provide at most ten quotation numbers from the PO');
+  const chosen = raw.documentaryLink;
+  if (chosen !== undefined && (!chosen || typeof chosen !== 'object' || Array.isArray(chosen)
+    || Object.keys(chosen).some(key => key !== 'rfqId' && key !== 'quotationId') || typeof chosen.rfqId !== 'string'
+    || !UUID_PATTERN.test(chosen.rfqId)
+    || (chosen.quotationId !== undefined && (typeof chosen.quotationId !== 'string' || !UUID_PATTERN.test(chosen.quotationId))))) {
+    throw new BadRequestException('Select a documentary RFQ with its optional quotation');
+  }
   const parsed = parseSourceReference(raw.sourceReference);
   if (!parsed.ok) throw new BadRequestException(parsed.reason);
   const issuedAt = normalizeSalesOrderSourceIssuedAt(raw.sourceIssuedAt);
+  const promisedDate = normalizePromisedDate(raw.promisedDate);
   if (!issuedAt)
     throw new BadRequestException(
       'Original customer PO issue date is required',
@@ -937,11 +1049,16 @@ function normalizeInput(raw: CustomerPoImportInput): NormalizedInput {
       ? files[0]!.contentHash
       : intakeHash(files.map((file) => file.contentHash).sort());
   delete literal.files;
+  delete literal.documentaryLink;
+  delete literal.documentaryQuoteReferences;
   return {
-    customerCompanyId: raw.customerCompanyId,
+    buyerReviewed: true,
+    ...(raw.customerTaxId ? { customerTaxId: raw.customerTaxId.trim() } : {}),
+    customerCompanyId: raw.customerCompanyId ?? null,
     sourceReference: raw.sourceReference.trim(),
     normalizedReference: parsed.value,
     sourceIssuedAt: issuedAt,
+    ...(promisedDate ? { promisedDate } : {}),
     executionAssessment: raw.executionAssessment,
     currencyCode: currency,
     paymentTerms: raw.paymentTerms.trim(),
@@ -950,6 +1067,8 @@ function normalizeInput(raw: CustomerPoImportInput): NormalizedInput {
     files,
     sourceDocumentHash,
     literalSource: literal,
+    ...(refs?.length ? { documentaryQuoteReferences: [...new Set(refs.map(ref => ref.trim().toUpperCase()))] } : {}),
+    ...(chosen ? { documentaryLink: chosen } : {}),
     ...(raw.sourceFacts ? { sourceFacts: { ...raw.sourceFacts } } : {}),
   };
 }

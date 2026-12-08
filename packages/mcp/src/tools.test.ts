@@ -224,6 +224,8 @@ describe("reviewed RFQ draft notes", () => {
 
 describe("tool surface per connection mode", () => {
   const TENANT_TOOLS = [
+    "preview_customer_po_import", "get_customer_po_import", "apply_customer_po_import",
+    "attach_customer_po_buyer_evidence", "resolve_customer_po_buyer",
     "trade_analytics",
     // documents
     "document_artifact_sources", "document_artifact_candidates", "document_artifact_get", "document_artifact_prepare",
@@ -248,7 +250,7 @@ describe("tool surface per connection mode", () => {
     "list_quotations", "get_quotation", "confirm_quotation_from_awarded_rfq", "confirm_quotation", "request_quotation_approval",
     "approve_quotation", "reject_quotation_approval",
     // orders, procurement, logistics, finance
-    "list_sales_orders", "get_sales_order", "get_sales_order_demand_eligible_suppliers", "create_sales_order_demand_inquiries",
+    "list_sales_orders", "get_sales_order", "update_sales_order_notes", "get_sales_order_demand_eligible_suppliers", "create_sales_order_demand_inquiries",
     "list_purchase_orders", "get_purchase_order", "list_direct_trade_records", "get_direct_trade_record", "create_direct_trade_record",
     "void_direct_trade_record", "restore_direct_trade_record", "list_shipments", "get_shipment", "get_balances", "get_management_dashboard",
   ];
@@ -300,6 +302,7 @@ describe("tool surface per connection mode", () => {
 
 describe("confirmation before changing business data", () => {
   const CONFIRMED_TOOLS: Array<[Mode, string]> = [
+    ["tenant", "update_sales_order_notes"],
     ["tenant", "inbox_set_outcome"], ["tenant", "create_company"], ["tenant", "update_company"], ["tenant", "confirm_rfq"],
     ["tenant", "confirm_quotation_from_awarded_rfq"], ["tenant", "confirm_quotation"], ["tenant", "confirm_quotation_conversion"],
     ["tenant", "confirm_rfq_participants"], ["tenant", "confirm_quotation_participants"], ["tenant", "confirm_inventory_action"],
@@ -385,6 +388,8 @@ describe("what a tool sends to the API", () => {
       expected: { method: "POST", path: "/api/v1/companies", body: { displayName: "QMX-PAL", roles: ["supplier"], countryCode: "IL" }, options: { idempotencyKey: "company-create-generated-key" } } },
     { tool: "update_company", input: { confirmed: true, id: "company/1", notes: "Verified supplier", idempotencyKey: "company-update-1" },
       expected: { method: "PATCH", path: "/api/v1/companies/company%2F1", body: { notes: "Verified supplier" }, options: { idempotencyKey: "company-update-1" } } },
+    { tool: "update_sales_order_notes", input: { confirmed: true, id: "order/1", notes: "Internal note", expectedUpdatedAt: "2026-12-08T00:00:00.000Z" },
+      expected: { method: "PATCH", path: "/api/v1/sales-orders/order%2F1/notes", body: { notes: "Internal note", expectedUpdatedAt: "2026-12-08T00:00:00.000Z" }, options: { idempotencyKey: "sales-order-notes-generated-key" } } },
     { tool: "update_task", input: { id: "task/1", status: "waiting" },
       expected: { method: "PATCH", path: "/api/v1/tasks/task%2F1", body: { status: "waiting" }, options: { idempotencyKey: "task-update-generated-key" } } },
     { tool: "update_task", input: { id: "task/1", correctiveAction: { action: "not_required", revision: 1, rationale: "Duplicate incident verified" } },

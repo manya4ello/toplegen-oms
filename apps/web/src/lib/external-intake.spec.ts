@@ -4,7 +4,36 @@ const original: OriginalFile = { fileId: 'original', fileName: 'source.txt', mim
 const actor: IntakeActor = { id: 'actor', tenantId: 'tenant', permissions: ['sales_order.read', 'sales_order.manage'] };
 const preview: IntakePreview = { id: 'review', previewHash: 'hash', expiresAt: '2099-01-01T00:00:00Z', status: 'previewed', files: [original], input: { sourceReference: 'PO-17', lines: [{ lineId: 'unknown-line', requestedText: 'Named unknown insert', productId: null }] }, canonicalEntities: [], reconciliation: { unmatchedLineIds: ['unknown-line'], blockingReasons: [], details: {} }, receipt: null };
 
+it.each(['not_executed', 'executed'] as const)('retains the customer PO promise projection for %s without changing source input', executionAssessment => {
+  const input = Object.freeze({ ...preview.input, executionAssessment });
+  const response = { input, previewId: preview.id, previewHash: preview.previewHash, expiresAt: preview.expiresAt, ledgerStatus: 'previewed', deliveryPromiseRequiresConfirmation: true };
+  const normalized = normalizePreview('customer_po', response);
+  expect(normalized.deliveryPromiseRequiresConfirmation).toBe(true);
+  expect(normalized.input).toBe(input);
+  expect(normalized.input).not.toHaveProperty('promisedDate');
+  expect(normalized.previewHash).toBe(preview.previewHash);
+  expect(normalizePreview('customer_po', { ...response, deliveryPromiseRequiresConfirmation: false }).deliveryPromiseRequiresConfirmation).toBe(false);
+  expect(normalizePreview('supplier_po', response)).not.toHaveProperty('deliveryPromiseRequiresConfirmation');
+});
+
 describe('external intake source and recovery boundaries', () => {
+  it('keeps the customer PO issue and explicitly entered promised dates distinct', () => {
+    const draft = { ...emptyIntakeDraft(), partyId: 'customer', sourceReference: 'Synthetic PO', executionAssessment: 'not_executed',
+      facts: { customerTaxId: '000-9', sourceIssuedAt: '2026-12-01', currencyCode: 'USD', paymentTerms: 'Net 30', incoterm: 'EXW' },
+      lines: [{ ...emptyIntakeLine('line'), requestedText: 'Synthetic part', quantity: '2', uom: 'pcs', unitPrice: '10' }] };
+    expect(buildIntakeInput('customer_po', draft, [original])).not.toHaveProperty('promisedDate');
+    expect(buildIntakeInput('customer_po', { ...draft, facts: { ...draft.facts, promisedDate: '2026-12-08' } }, [original]))
+      .toMatchObject({ sourceIssuedAt: '2026-12-01', promisedDate: '2026-12-08' });
+  });
+  it('restores an unmatched documentary buyer and preserves the absence or exact spelling of its tax ID', () => {
+    const draft={...emptyIntakeDraft(),sourceReference:'PO-262',executionAssessment:'not_executed',facts:{customerParty:'Buyer in original',sourceIssuedAt:'2026-01-12',currencyCode:'EUR',paymentTerms:'30 days',incoterm:'DAP'},lines:[{...emptyIntakeLine('line'),uom:'pcs',quantity:'4',unitPrice:'12.50',requestedText:'Synthetic insert'}]};
+    const source=buildIntakeInput('customer_po',draft,[original]);
+    expect(source).toMatchObject({customerCompanyId:null,sourceFacts:{customerParty:'Buyer in original'},lines:[{quantity:4,unitPrice:12.5}],files:[original]});
+    expect(source).not.toHaveProperty('customerTaxId');
+    expect(draftFromPreview(source).partyId).toBe('');
+    const withTax=buildIntakeInput('customer_po',{...draft,facts:{...draft.facts,customerTaxId:'000-12X'}},[original]);
+    expect(draftFromPreview(withTax).facts.customerTaxId).toBe('000-12X');
+  });
   it('keeps supplier history unknown facts absent and exact decimals as strings', () => {
     const draft = { ...emptyIntakeDraft(), partyId: 'supplier', sourceReference: 'Invoice 17', executionAssessment: 'historical', lines: [{ ...emptyIntakeLine('line'), requestedText: 'Named source row', quantity: '100000000000.000001', unitPrice: '0,010000' }] };
     expect(buildIntakeInput('supplier_po', draft, [original])).toEqual({

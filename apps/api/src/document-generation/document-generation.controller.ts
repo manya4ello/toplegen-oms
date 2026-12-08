@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  ConflictException,
   Delete,
   ForbiddenException,
   Get,
@@ -100,6 +101,7 @@ export class DocumentGenerationController {
         );
         results.push({ documentType: docType, title: doc.title, id: doc.id });
       } catch (err) {
+        if (err instanceof ConflictException && (err.getResponse() as {code?:string}).code === 'CUSTOMER_PO_BUYER_UNRESOLVED') throw err;
         errors.push({ documentType: docType, error: 'Generation failed' });
       }
     }

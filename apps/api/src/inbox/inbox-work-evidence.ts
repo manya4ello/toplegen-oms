@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { effectivePromisedDate, salesOrderPromiseFields } from '../sales-orders/sales-order-promise';
 import {
   compareMail,
   evidenceTokens,
@@ -227,7 +228,7 @@ export async function assessEmail(
             sourceDocumentHash: true,
             linesJson: true,
             currencyCode: true,
-            promisedDate: true,
+            ...salesOrderPromiseFields,
           },
           take: limit,
         }),
@@ -395,7 +396,7 @@ export async function assessEmail(
         d.id,
         d.orderNo,
         [d.sourceReference],
-        lines(d.linesJson, d.currencyCode, d.promisedDate),
+        lines(d.linesJson, d.currencyCode, effectivePromisedDate(d)),
         d.sourceDocumentHash,
       );
     for (const d of pos)

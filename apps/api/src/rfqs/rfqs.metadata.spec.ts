@@ -131,13 +131,23 @@ describe('RFQ metadata PATCH contract', () => {
     expect(await f.service.getRfqWorkspace(f.created.rfq.id)).toEqual(before);
   });
 
-  it('retains existing unknown-key tolerance', async () => {
+  it('rejects an unknown key before applying supported metadata', async () => {
     const f = await fixture();
+    const before = structuredClone(f.created);
+    await expect(f.service.updateRfq(f.created.rfq.id, {
+      dealerCompanyName: names.dealerCompanyName, clientHint: 'unsupported',
+    } as UpdateRfqRequest, actor)).rejects.toMatchObject({
+      status: 400, response: { code: 'RFQ_PATCH_FIELD_UNSUPPORTED', field: 'clientHint' },
+    });
+    expect(f.updateMany).not.toHaveBeenCalled();
+    expect(f.audit.recordEvent).not.toHaveBeenCalled();
+    expect(f.handoffs.createHandoff).not.toHaveBeenCalled();
+    expect(await f.service.getRfqWorkspace(f.created.rfq.id)).toEqual(before);
+
     const updated = await f.service.updateRfq(f.created.rfq.id, {
-      dealerCompanyName: names.dealerCompanyName, clientHint: 'ignored',
-    } as UpdateRfqRequest, actor);
+      dealerCompanyName: names.dealerCompanyName,
+    }, actor);
     expect(updated.rfq.dealerCompanyName).toBe(names.dealerCompanyName);
-    expect(f.updateMany.mock.calls[0][0].data).not.toHaveProperty('clientHint');
   });
 
   it.each(['requesterCompanyId', 'requesterContactId'])(
@@ -210,6 +220,17 @@ describe('RFQ metadata PATCH contract', () => {
     expect(updated.lines).toEqual(f.created.lines);
     expect(f.updateMany).toHaveBeenCalledTimes(1);
     expect(f.handoffs.createHandoff).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects a documentary link disguised as an RFQ metadata change', async () => {
+    const f = await fixture();
+    await expect(f.service.updateRfq(f.created.rfq.id, {
+      notes: 'This mixed request must not write notes', linkedSalesOrderId: 'synthetic-order',
+    } as UpdateRfqRequest, actor)).rejects.toMatchObject({
+      status: 400, response: { code: 'RFQ_PATCH_FIELD_UNSUPPORTED', field: 'linkedSalesOrderId' },
+    });
+    expect(f.updateMany).not.toHaveBeenCalled();
+    expect(f.audit.recordEvent).not.toHaveBeenCalled();
   });
 
   it.each(['failure', 'zero-row'])('leaves cache, audit and handoff unchanged on %s', async (outcome) => {

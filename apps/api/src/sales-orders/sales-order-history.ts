@@ -44,3 +44,30 @@ export function assertOperationalSalesOrder(order: {
     });
   }
 }
+
+/** A reviewed buyer can remain unmatched while the order is an editable draft. */
+type ReviewedBuyer = {
+  companyId?: string | null;
+  poBuyerKey?: string | null;
+  poBuyer?: unknown;
+};
+
+export function hasUnresolvedPoBuyer(order: ReviewedBuyer): boolean {
+  return Boolean((order.poBuyerKey || order.poBuyer) && !order.companyId);
+}
+
+export function assertSalesOrderCustomerResolved(order: ReviewedBuyer): void {
+  if (hasUnresolvedPoBuyer(order))
+    throw new ConflictException({
+      code: 'CUSTOMER_PO_BUYER_UNRESOLVED',
+      message:
+        'Resolve the buyer on the customer PO before committing or fulfilling the order.',
+    });
+}
+
+export function assertExecutableSalesOrder(
+  order: ReviewedBuyer & { origin?: string | null; status?: string | null },
+): void {
+  assertOperationalSalesOrder(order);
+  assertSalesOrderCustomerResolved(order);
+}

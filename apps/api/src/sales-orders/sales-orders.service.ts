@@ -2,7 +2,7 @@ import type { TransactionParticipants } from '../common/transaction-participants
 import { matchesOrderStatus } from './sales-order-working-state';
 import { quotationRevisionSnapshotHash } from '../quotations/quotation-revision-snapshot';
 import { randomUUID } from 'node:crypto';
-import { assertOperationalSalesOrder, assertHistoricalSalesOrderPair, isHistoricalSalesOrder } from './sales-order-history';
+import { assertSalesOrderCustomerResolved, assertOperationalSalesOrder, assertHistoricalSalesOrderPair, isHistoricalSalesOrder } from './sales-order-history';
 import {
   BadRequestException,
   ConflictException,
@@ -34,6 +34,8 @@ import {
   sourceReferenceNormalizationCandidates,
 } from './sales-order-source-reference';
 import { normalizeSalesOrderSourceIssuedAt } from './sales-order-source-date';
+import { effectivePromisedDate, normalizePromisedDate } from './sales-order-promise';
+import { normalizeSalesOrderNotes, salesOrderNotesUpdate, type UpdateSalesOrderNotesRequest } from './sales-order-notes';
 import { withScrubbedPricing } from '../auth/sensitive-pricing';
 import { AlertsService } from '../alerts/alerts.service';
 import { HandoffsService } from '../handoffs/handoffs.service';
@@ -169,10 +171,6 @@ export class SalesOrdersService implements OnModuleInit {
 
     return salesOrders
       .filter(({ order, lines }) => {
-        if (!matchesOrderStatus(order, status)) {
-          return false;
-        }
-
         if (companyId && order.companyId !== companyId) {
           return false;
         }
@@ -193,10 +191,13 @@ export class SalesOrdersService implements OnModuleInit {
           .toLowerCase()
           .includes(normalizedQuery);
       })
-      .map(({ order }) => {
-        const { sourceDocumentHash: _sourceDocumentHash, ...publicOrder } = order;
-        return structuredClone(publicOrder);
-      });
+      .map(({ order, timeline }) => {
+        const { sourceDocumentHash: _sourceDocumentHash, notes: _notes, notesUpdatedAt: _notesUpdatedAt, ...publicOrder } = order;
+        const promisedDate = effectivePromisedDate({ ...order, timelineJson: timeline });
+        return { ...publicOrder, promisedDate, promisedDateConfirmed: Boolean(promisedDate) };
+      })
+      .filter(order => matchesOrderStatus(order, status))
+      .map(order => structuredClone(order));
   }
 
   async getSalesOrderWorkspace(
@@ -206,6 +207,16 @@ export class SalesOrdersService implements OnModuleInit {
     const record = await this.getSalesOrderRecord(orderId);
     const publicRecord = structuredClone(record);
     delete publicRecord.order.sourceDocumentHash;
+    publicRecord.order.promisedDate = effectivePromisedDate({ ...record.order, timelineJson: record.timeline });
+    publicRecord.order.promisedDateConfirmed = Boolean(publicRecord.order.promisedDate);
+    if (!actor || actor.principalType === 'service') {
+      delete publicRecord.order.notes;
+      delete publicRecord.order.notesUpdatedAt;
+    } else {
+      publicRecord.order.notes ??= '';
+      publicRecord.order.notesUpdatedAt ??= record.timeline[0]?.at;
+      publicRecord.order.canEditNotes = actor.permissions.includes('sales_order.manage');
+    }
     // Default-deny scrub of cost/margin fields per FEAT-069 / brief §5.5.
     return actor ? withScrubbedPricing(publicRecord, actor) : publicRecord;
   }
@@ -586,7 +597,7 @@ export class SalesOrdersService implements OnModuleInit {
         'Customer purchase orders must use the file-backed customer PO import flow',
       );
     }
-    if (!trustedCustomerPoImport && input.sourceDocumentHash != null) {
+    if (!trustedCustomerPoImport && (input.sourceDocumentHash != null || input.poBuyer !== undefined)) {
       throw new BadRequestException(
         'sourceDocumentHash can only be set by the file-backed customer PO import flow',
       );
@@ -664,7 +675,7 @@ export class SalesOrdersService implements OnModuleInit {
     if (!customerCompanyName) {
       throw new BadRequestException('customerCompanyName is required');
     }
-    if (!this.isUuid(input.customerCompanyId)) {
+    if (!this.isUuid(input.customerCompanyId) && !(input.customerCompanyId === null && input.poBuyer && !historical)) {
       throw new BadRequestException('customerCompanyId must be a valid UUID');
     }
     if (!this.isUuid(input.responsibleUserId)) {
@@ -779,7 +790,8 @@ export class SalesOrdersService implements OnModuleInit {
         id: orderId,
         orderNo,
         status: historical ? 'historical_executed' : 'draft',
-        companyId: input.customerCompanyId,
+        companyId: input.customerCompanyId ?? undefined,
+        ...(input.poBuyer ? { poBuyer: input.poBuyer } : {}),
         customerCompanyName,
         responsibleUser,
         responsibleUserId: input.responsibleUserId,
@@ -804,14 +816,17 @@ export class SalesOrdersService implements OnModuleInit {
         },
         currencyCode,
         totalAmount: `${currencyCode} ${totalAmount.toFixed(2)}`,
-        promisedDate: historical ? '' : input.promisedDate || createdAt.slice(0, 10),
+        promisedDate: historical ? '' : input.sourceType === 'customer_purchase_order'
+          ? normalizePromisedDate(input.promisedDate) ?? '' : input.promisedDate || createdAt.slice(0, 10),
+        ...(input.sourceType === 'customer_purchase_order' && { promisedDateConfirmed: !historical && Boolean(input.promisedDate) }),
         linkedQuotationNo: '',
         linkedQuotationId: '',
         linkedRfqNo: '',
         paymentTerms,
         incoterm,
         balanceSummary: historical ? 'Historical source evidence; no current settlement.' : 'No customer payment recorded yet.',
-        nextAction: historical ? 'Read-only historical source evidence.' : input.notes?.trim() || 'Confirm order and allocate stock/procurement per line.',
+        nextAction: historical ? 'Read-only historical source evidence.' : 'Confirm order and allocate stock/procurement per line.',
+        notes: input.notes === undefined ? undefined : normalizeSalesOrderNotes(input.notes),
       },
       lines,
       fulfillment,
@@ -1060,7 +1075,7 @@ export class SalesOrdersService implements OnModuleInit {
     requestHash: string;
     legacyRequestHash: string;
     approvalReason: string | null;
-    companyId: string;
+    companyId: string | null;
     normalizedReference: string;
     normalizedReferenceCandidates: string[];
     requestedProductIds: string[];
@@ -1140,7 +1155,7 @@ export class SalesOrdersService implements OnModuleInit {
           await tx.$executeRaw(
             Prisma.sql`SELECT pg_advisory_xact_lock(hashtext(${directOrderLockKey(
               tenantId,
-              args.companyId,
+              args.companyId ?? args.order.order.poBuyer!.key,
               args.normalizedReference,
             )}))`,
           );
@@ -1150,11 +1165,11 @@ export class SalesOrdersService implements OnModuleInit {
           // fence, on the same connection, before either replay or create.
           await args.validateReviewedSource?.(tx);
           // A globally valid FK is not proof that it belongs to this tenant.
-          const customer = await tx.crmCompany.findFirst({
+          const customer = args.companyId && await tx.crmCompany.findFirst({
             where: { id: args.companyId, tenantId },
             select: { id: true },
           });
-          if (!customer) {
+          if (args.companyId && !customer) {
             throw new BadRequestException(
               'customerCompanyId must belong to this organization',
             );
@@ -1186,7 +1201,11 @@ export class SalesOrdersService implements OnModuleInit {
             where: {
               tenantId,
               origin: { in: ['direct', 'external_history'] },
-              companyId: args.companyId,
+              ...(args.order.order.poBuyer ? { OR: [
+                { poBuyerKey: args.order.order.poBuyer.key },
+                { sourceDocumentHash: args.order.order.sourceDocumentHash },
+                ...(args.companyId ? [{ companyId: args.companyId }] : []),
+              ] } : { companyId: args.companyId }),
               sourceType: args.order.order.sourceType,
               sourceReferenceNormalized: {
                 in: args.normalizedReferenceCandidates,
@@ -1489,6 +1508,7 @@ export class SalesOrdersService implements OnModuleInit {
   async confirmOrder(orderId: string, actor: AuthUser): Promise<SalesOrderWorkspace> {
     const order = await this.getSalesOrderRecord(orderId);
     assertOperationalSalesOrder(order.order);
+    assertSalesOrderCustomerResolved(order.order);
 
     if (this.prismaService.connectionEnabled) {
       return this.confirmOrderDurably(order, actor);
@@ -1525,7 +1545,7 @@ export class SalesOrdersService implements OnModuleInit {
       entityType: 'sales_order',
       entityId: order.order.id,
       entityLabel: order.order.orderNo,
-      detail: { promisedDate: order.order.promisedDate },
+      detail: { promisedDate: effectivePromisedDate({ ...order.order, timelineJson: order.timeline }) },
     });
     // Record plannedMarginPct on confirmation (fire-and-forget)
     void this.landedCostService.refreshOrderMargins(order.order.orderNo);
@@ -1548,6 +1568,7 @@ export class SalesOrdersService implements OnModuleInit {
       });
       if (!persisted) throw new NotFoundException('Sales order not found');
       assertOperationalSalesOrder(persisted);
+      assertSalesOrderCustomerResolved(persisted);
 
       if (persisted.status === 'confirmed') {
         const [demand, receivable, controlledTask] = await Promise.all([
@@ -1586,6 +1607,7 @@ export class SalesOrdersService implements OnModuleInit {
       }
 
       const nextOrder = this.mapPersistedOrder(persisted);
+      const promisedDate = effectivePromisedDate(persisted);
       this.assertConfirmableOrder(nextOrder);
       const owner = await this.resolveCommitmentOwner(tx, nextOrder, actor);
       nextOrder.order.responsibleUserId = owner.id;
@@ -1627,7 +1649,7 @@ export class SalesOrdersService implements OnModuleInit {
           label: `Demand for ${nextOrder.order.orderNo}`,
           status: 'open',
           baseCurrency: nextOrder.order.currencyCode,
-          deadlineAt: this.parseOptionalDate(nextOrder.order.promisedDate),
+          deadlineAt: this.parseOptionalDate(promisedDate),
           sourceOrderLineIdsJson: nextOrder.lines.map((line) => line.id),
           sourceSalesOrderId: nextOrder.order.id,
           sourceSalesOrderNoSnapshot: nextOrder.order.orderNo,
@@ -1640,7 +1662,7 @@ export class SalesOrdersService implements OnModuleInit {
               needQty: new Prisma.Decimal(line.quantity),
               awardedQty: new Prisma.Decimal(0),
               uom: line.uom,
-              dueDate: this.parseOptionalDate(nextOrder.order.promisedDate),
+              dueDate: this.parseOptionalDate(promisedDate),
               sourceType: 'sales_order_line',
               sourceId: line.id,
             })),
@@ -1723,7 +1745,7 @@ export class SalesOrdersService implements OnModuleInit {
           entityId: nextOrder.order.id,
           entityLabel: nextOrder.order.orderNo,
           detail: {
-            promisedDate: nextOrder.order.promisedDate,
+            promisedDate,
             demandProjection: 'created',
             receivableIntent: 'created',
             controlledTaskId: controlledTask.id,
@@ -1848,7 +1870,7 @@ export class SalesOrdersService implements OnModuleInit {
         title: `Fulfil ${order.order.orderNo}`,
         status: 'open',
         priority: 'high',
-        dueDate: this.parseOptionalDate(order.order.promisedDate),
+        dueDate: this.parseOptionalDate(effectivePromisedDate({ ...order.order, timelineJson: order.timeline })),
         notes: 'Controlled demand created from confirmed customer commitment.',
         assigneeId: owner.id,
         assigneeName: owner.name,
@@ -1907,6 +1929,55 @@ export class SalesOrdersService implements OnModuleInit {
     return due.toISOString().slice(0, 10);
   }
 
+  async updateNotes(orderId: string, body: UpdateSalesOrderNotesRequest, actor: AuthUser) {
+    const tenantId = this.tenantContext.getTenantId();
+    if (actor.tenantId !== tenantId || actor.principalType === 'service' || !actor.permissions.includes('sales_order.manage')) {
+      throw new ForbiddenException('Sales order notes require tenant sales_order.manage');
+    }
+    if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(orderId)) throw new NotFoundException('Sales order not found');
+    const { notes, expectedUpdatedAt } = salesOrderNotesUpdate(body);
+    const stale = () => new ConflictException({ code: 'SALES_ORDER_CHANGED', message: 'Sales order changed; reload before saving' });
+    const event = (orderNo: string, before: string) => ({
+      actorUserId: actor.id, actorLogin: actor.login, action: 'sales_order.notes_updated',
+      entityType: 'sales_order', entityId: orderId, entityLabel: orderNo, detail: { before, after: notes },
+    });
+    const entry = (at: string) => ({ at, label: 'Sales order notes updated', actor: actor.displayName || actor.login });
+
+    if (!this.prismaService.connectionEnabled) {
+      const { order, timeline } = await this.getSalesOrderRecord(orderId);
+      assertOperationalSalesOrder(order);
+      const version = order.notesUpdatedAt ?? timeline[0]?.at;
+      if (!version || new Date(version).toISOString() !== expectedUpdatedAt) throw stale();
+      if ((order.notes ?? '') === notes) return { notes, updatedAt: expectedUpdatedAt };
+      const at = new Date(Math.max(Date.now(), Date.parse(version) + 1)).toISOString();
+      const before = order.notes ?? '';
+      order.notes = notes;
+      order.notesUpdatedAt = at;
+      timeline.unshift(entry(at));
+      await this.auditService.recordEvent(event(order.orderNo, before));
+      return { notes, updatedAt: at };
+    }
+
+    const result = await this.prismaService.$transaction(async tx => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`sales-order-confirm:${tenantId}:${orderId}`}, 0::bigint))`;
+      await tx.$queryRaw`SELECT id FROM "sales_orders" WHERE id = ${orderId}::uuid AND "tenantId" = ${tenantId} FOR UPDATE`;
+      const row = await tx.salesOrder.findFirst({ where: { id: orderId, tenantId } });
+      if (!row) throw new NotFoundException('Sales order not found');
+      assertOperationalSalesOrder(row);
+      if (row.updatedAt.toISOString() !== expectedUpdatedAt) throw stale();
+      if ((row.notes ?? '') === notes) return { updatedAt: expectedUpdatedAt, audit: null };
+      const updatedAt = new Date(Math.max(Date.now(), row.updatedAt.getTime() + 1));
+      const timeline = Array.isArray(row.timelineJson) ? row.timelineJson : [];
+      const written = await tx.salesOrder.updateMany({ where: { id: orderId, tenantId, updatedAt: row.updatedAt },
+        data: { notes, updatedAt, timelineJson: [entry(updatedAt.toISOString()), ...timeline] as Prisma.InputJsonValue } });
+      if (written.count !== 1) throw stale();
+      const audit = await this.auditService.recordEventDurably(event(row.orderNo, row.notes ?? ''), randomUUID(), tx);
+      return { updatedAt: updatedAt.toISOString(), audit };
+    });
+    if (result.audit) this.auditService.rememberEvent(result.audit);
+    return { notes, updatedAt: result.updatedAt };
+  }
+
   async updatePromisedDate(
     orderId: string,
     input: UpdateSalesOrderPromisedDateRequest,
@@ -1914,15 +1985,16 @@ export class SalesOrdersService implements OnModuleInit {
   ): Promise<SalesOrderWorkspace> {
     const order = await this.getSalesOrderRecord(orderId);
     assertOperationalSalesOrder(order.order);
-    const promisedDate = input.promisedDate.trim();
+    const promisedDate = normalizePromisedDate(typeof input?.promisedDate === 'string' ? input.promisedDate.trim() : input?.promisedDate);
 
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(promisedDate)) {
+    if (!promisedDate) {
       throw new BadRequestException(
         'Promised date must be in YYYY-MM-DD format',
       );
     }
 
     order.order.promisedDate = promisedDate;
+    order.order.promisedDateConfirmed = true;
     order.order.nextAction = `Monitor sourcing and shipment plan toward ${promisedDate}.`;
     order.timeline.unshift({
       at: new Date().toISOString(),
@@ -1984,6 +2056,7 @@ export class SalesOrdersService implements OnModuleInit {
   ): Promise<SalesOrderWorkspace> {
     const order = await this.getSalesOrderRecord(orderId);
     assertOperationalSalesOrder(order.order);
+    assertSalesOrderCustomerResolved(order.order);
 
     // BUG-149: cannot post a customer delivery against a terminal order
     // (cancelled / completed / closed) — that would resurrect/contradict it.
@@ -2100,6 +2173,7 @@ export class SalesOrdersService implements OnModuleInit {
 
     const currentStatus = orderRecord.order.documentLegalStatus?.documentStatusLegal ?? 'draft';
     assertOperationalSalesOrder(orderRecord.order);
+    assertSalesOrderCustomerResolved(orderRecord.order);
     const now = new Date().toISOString();
 
     const existing = orderRecord.order.documentLegalStatus ?? { documentStatusLegal: 'draft' as const };
@@ -2328,6 +2402,7 @@ export class SalesOrdersService implements OnModuleInit {
           orderNo: entry.orderNo,
           status: entry.status as SalesOrderWorkspace['order']['status'],
           companyId: entry.companyId ?? undefined,
+          ...(entry.poBuyerKey && entry.poBuyerName ? { poBuyer: { key: entry.poBuyerKey, name: entry.poBuyerName, taxId: entry.poBuyerTaxId } } : {}),
           customerCompanyName: entry.customerCompanyName,
           endCustomerName: entry.endCustomerName ?? undefined,
           responsibleUser: entry.responsibleUserName,
@@ -2357,6 +2432,7 @@ export class SalesOrdersService implements OnModuleInit {
           currencyCode: entry.currencyCode,
           totalAmount: entry.totalAmount,
           promisedDate: entry.promisedDate,
+          promisedDateConfirmed: entry.promisedDateConfirmed,
           agreedShipDate: entry.agreedShipDate ?? null,
           createdAt: entry.createdAt.toISOString().slice(0, 10),
           linkedQuotationNo: entry.linkedQuotationNo,
@@ -2368,6 +2444,8 @@ export class SalesOrdersService implements OnModuleInit {
           incoterm: entry.incoterm,
           balanceSummary: entry.balanceSummary,
           nextAction: entry.nextAction,
+          notes: entry.notes ?? '',
+          notesUpdatedAt: entry.updatedAt.toISOString(),
           lockedPricesJson: entry.lockedPricesJson ?? undefined,
           priceUnlockRequestedBy: entry.priceUnlockRequestedBy ?? null,
           priceUnlockApprovedBy: entry.priceUnlockApprovedBy ?? null,
@@ -2474,6 +2552,7 @@ export class SalesOrdersService implements OnModuleInit {
     const commonFields = {
       status: order.order.status,
       companyId: order.order.companyId ?? null,
+      ...(order.order.poBuyer ? { poBuyerKey: order.order.poBuyer.key, poBuyerName: order.order.poBuyer.name, poBuyerTaxId: order.order.poBuyer.taxId } : {}),
       endCustomerName: order.order.endCustomerName ?? null,
       participantsJson: order.order.participants ? order.order.participants as unknown as Prisma.InputJsonValue : Prisma.DbNull,
       sourceQuotationSnapshotHash: order.order.sourceQuotationSnapshotHash ?? null,
@@ -2508,11 +2587,13 @@ export class SalesOrdersService implements OnModuleInit {
         order.order.sourceQuotationRevisionNo ?? null,
       totalAmount: order.order.totalAmount,
       promisedDate: order.order.promisedDate,
+      promisedDateConfirmed: order.order.promisedDateConfirmed ?? null,
       agreedShipDate: order.order.agreedShipDate ?? null,
       paymentTerms: order.order.paymentTerms,
       incoterm: order.order.incoterm,
       balanceSummary: order.order.balanceSummary,
       nextAction: order.order.nextAction,
+      notes: order.order.notes ?? null,
       linesJson: order.lines as unknown as Prisma.InputJsonValue,
       fulfillmentJson: order.fulfillment as Prisma.InputJsonValue,
       linkedQuotationJson:

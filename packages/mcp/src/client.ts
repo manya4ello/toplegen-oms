@@ -67,7 +67,8 @@ export class ToplegenClient {
       Accept: "application/json",
       "X-Toplegen-Source": "mcp",
     };
-    if (options.body !== undefined) {
+    const multipart = options.body instanceof FormData ? options.body : undefined;
+    if (options.body !== undefined && !multipart) {
       headers["Content-Type"] = "application/json";
     }
     if (options.idempotencyKey) {
@@ -81,7 +82,7 @@ export class ToplegenClient {
       method,
       headers,
       body:
-        options.body === undefined ? undefined : JSON.stringify(options.body),
+        options.body === undefined ? undefined : multipart ?? JSON.stringify(options.body),
       ...(controller ? { signal: controller.signal } : {}),
     });
 

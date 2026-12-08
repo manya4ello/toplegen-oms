@@ -7,6 +7,7 @@ import { notFound, redirect } from 'next/navigation';
 import { ApiError, apiFetch } from '@/lib/api';
 import type { SalesOrderWorkspace } from '@/lib/domain';
 import { getSessionToken } from '@/lib/session';
+import { CustomerPoBuyerPanel } from '@/components/customer-po-buyer-panel';
 import { getServerLocale } from '@/lib/server-locale';
 import { StatusBadge } from '@/components/status-badge';
 import { DocumentChain, type DocumentChainNode } from '@/components/document-chain';
@@ -14,6 +15,8 @@ import { PathStepper, type PathStep } from '@/components/path-stepper';
 import { QUOTATION_STATUS_LABEL, SALES_ORDER_STATUS_LABEL, SHIPMENT_STATUS_LABEL } from '@/lib/labels';
 import { ApprovePriceChangeButton } from './approve-price-change-button';
 import { SalesOrderActions } from './sales-order-actions';
+import { SalesOrderNotes } from './sales-order-notes';
+import { salesOrderNotesCopy } from '../sales-order-notes-copy';
 import { CreateReturnButton } from './create-return-button';
 import { SalesOrderLinesGrid } from './sales-order-lines-grid';
 import { OrderQualityPanel } from '@/components/delivery-quality-panels';
@@ -21,6 +24,7 @@ import { ComposeEmailButton } from '@/components/compose-email-button';
 import { TasksSection } from '@/components/tasks-section';
 import { EntitySummaryCard } from '@/components/entity-summary-card';
 import { EntityAttachments } from '@/components/entity-attachments';
+import { DocumentaryOrderLink } from '@/components/documentary-sales-order-links';
 
 export async function generateMetadata({ params }: { params: Promise<{ orderId: string }> }) {
   const { orderId } = await params;
@@ -61,7 +65,8 @@ export default async function SalesOrderDetailPage({
     throw error;
   }
   if (isExternalHistory(workspace.order)) {
-    return <ExternalHistoryDetail kind="sales_order" id={orderId} number={workspace.order.orderNo} source={workspace.order.historicalFacts?.source ?? {}} locale={locale} />;
+    return <><ExternalHistoryDetail kind="sales_order" id={orderId} number={workspace.order.orderNo} source={workspace.order.historicalFacts?.source ?? {}} locale={locale} />
+      <div className="mx-auto max-w-6xl px-4 pb-6"><DocumentaryOrderLink id={orderId} /></div></>;
   }
 
 
@@ -183,6 +188,7 @@ export default async function SalesOrderDetailPage({
           </div>
         </header>
 
+        {workspace.order.poBuyer && !workspace.order.companyId && <CustomerPoBuyerPanel order={workspace.order} />}
         <DocumentChain nodes={chainNodes} />
         {workspace.order.commitmentSnapshot?.authorizationScopes?.length ? (
           <section className="min-w-0 space-y-3 border border-border-1 bg-surface p-3" aria-label={scopesCopy.initial}>
@@ -231,7 +237,7 @@ export default async function SalesOrderDetailPage({
                   {workspace.order.sourceIssuedAt ? (
                     <p>{p.sourceIssuedAt}: {new Date(`${workspace.order.sourceIssuedAt.slice(0, 10)}T00:00:00Z`).toLocaleDateString(locale === 'he' ? 'he-IL' : locale === 'ru' ? 'ru-RU' : 'en-GB', { timeZone: 'UTC' })}</p>
                   ) : null}
-                  <p>{p.promisedDate}: {workspace.order.promisedDate ? new Date(workspace.order.promisedDate).toLocaleDateString('en-GB') : '—'}</p>
+                  <p>{p.promisedDate}: {workspace.order.promisedDate ? new Date(workspace.order.promisedDate).toLocaleDateString('en-GB', { timeZone: 'UTC' }) : workspace.order.sourceType === 'customer_purchase_order' ? salesOrderNotesCopy[locale].unconfirmed : '—'}</p>
                   <p>{p.paymentTerms}: {workspace.order.paymentTerms}</p>
                   <p>{p.incoterm}: {workspace.order.incoterm}</p>
                   <p>{p.total}: {workspace.order.totalAmount}</p>
@@ -300,6 +306,7 @@ export default async function SalesOrderDetailPage({
                 </div>
                 <div className="mt-4">
                   <SalesOrderActions
+                    buyerUnresolved={!!workspace.order.poBuyer && !workspace.order.companyId}
                     orderId={workspace.order.id}
                     status={workspace.order.status}
                     promisedDate={workspace.order.promisedDate}
@@ -308,6 +315,10 @@ export default async function SalesOrderDetailPage({
               </div>
             </div>
 
+            <div className="mt-8">
+              <SalesOrderNotes key={workspace.order.id} orderId={workspace.order.id} notes={workspace.order.notes ?? ''}
+                updatedAt={workspace.order.notesUpdatedAt} editable={workspace.order.canEditNotes === true} />
+            </div>
             <div className="mt-8">
               <p className="font-mono text-xs uppercase tracking-[0.22em] text-text-3">
                 {p.orderLines}
@@ -346,6 +357,7 @@ export default async function SalesOrderDetailPage({
           </article>
 
           <aside className="grid gap-6">
+            <DocumentaryOrderLink id={orderId} />
             {query.sourceUpload === 'failed' ? (
               <div role="alert" className="rounded-lg border border-tone-warning-bd bg-tone-warning-bg px-4 py-3 text-sm leading-6 text-tone-warning-fg">
                 {p.sourceDocumentUploadFailed}

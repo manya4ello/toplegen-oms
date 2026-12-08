@@ -28,7 +28,7 @@ import type {
   CustomerPoImportInput,
 } from './customer-po-import.types';
 
-@Controller('sales-orders/customer-po-import')
+@Controller(['sales-orders/customer-po-import', 'api/v1/sales-orders/customer-po-import'])
 @UseGuards(AuthGuard, PermissionsGuard)
 export class CustomerPoImportController {
   constructor(private readonly importService: CustomerPoImportService) {}

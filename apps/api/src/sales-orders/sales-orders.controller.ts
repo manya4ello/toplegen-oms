@@ -19,6 +19,7 @@ import type { AuthUser } from '../auth/auth.types';
 import { PermissionsGuard } from '../auth/permissions.guard';
 import { RequirePermissions } from '../auth/permissions.decorator';
 import { SalesOrdersService } from './sales-orders.service';
+import type { UpdateSalesOrderNotesRequest } from './sales-order-notes';
 import { parsePaginationParams, paginateArray } from '../common/pagination';
 import { applySort } from '../common/sort';
 import { matchesOrderStatus, summarizeOrderWork } from './sales-order-working-state';
@@ -142,6 +143,12 @@ export class SalesOrdersController {
     @CurrentUser() actor: AuthUser,
   ) {
     return this.salesOrdersService.updatePromisedDate(id, body, actor);
+  }
+
+  @Patch(':id/notes')
+  @RequirePermissions('sales_order.manage')
+  updateNotes(@Param('id') id: string, @Body() body: UpdateSalesOrderNotesRequest, @CurrentUser() actor: AuthUser) {
+    return this.salesOrdersService.updateNotes(id, body, actor);
   }
 
   @Post(':id/cancel')

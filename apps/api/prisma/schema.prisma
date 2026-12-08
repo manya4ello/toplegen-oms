@@ -1172,8 +1172,10 @@ model SalesRfq {
   sourcingOperations     ProcSourcingOperation[]
   sourcingDemandGroups   ProcDemandGroup[]
   supplierInquiries      ProcSupplierInquiry[]
+  documentaryOrderLinks SalesOrderDocumentaryLink[]
 
   @@unique([tenantId, rfqNo])
+  @@unique([tenantId, id])
   @@unique([tenantId, sourceThreadId])
   @@index([tenantId])
   @@index([status])
@@ -1249,6 +1251,7 @@ model SalesQuotation {
   deliveryHistory          SalesQuotationDelivery[]          @relation("QuotationDeliveryHistory")
   deliveryOperations       SalesQuotationDeliveryOperation[]
   currentDelivery          SalesQuotationDelivery?           @relation("QuotationCurrentDelivery", fields: [tenantId, currentDeliveryId], references: [tenantId, id], onDelete: Restrict)
+  documentaryOrderLinks    SalesOrderDocumentaryLink[]
 
   @@unique([tenantId, quotationNo])
   @@unique([tenantId, id])
@@ -1414,6 +1417,15 @@ model SalesQuotationDeliveryOperation {
 }
 
 model SalesOrder {
+  /// Literal buyer evidence from a reviewed customer PO, independent of CRM binding.
+  poBuyerName               String?
+  poBuyerTaxId              String?
+  poBuyerKey                String? @db.VarChar(64)
+  poBuyerResolution         Json?
+  poBuyerEvidenceId         String? @db.Uuid
+  poBuyerEvidence           Attachment? @relation("CustomerPoBuyerEvidence", fields: [tenantId, poBuyerEvidenceId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict, map: "sales_order_buyer_evidence_fk")
+  @@index([tenantId, poBuyerEvidenceId], map: "sales_order_buyer_evidence_idx")
+  @@unique([tenantId, poBuyerKey, sourceReferenceNormalized], map: "sales_order_po_buyer_source_key")
   participantsJson Json?
   sourceQuotationSnapshotHash String?
   id                        String                    @id @default(uuid()) @db.Uuid
@@ -1428,6 +1440,9 @@ model SalesOrder {
   currencyCode              String
   totalAmount               String
   promisedDate              String
+  /// Null for retained records written before explicit promise provenance.
+  promisedDateConfirmed     Boolean?
+  notes                     String?
   linkedQuotationNo         String
   linkedQuotationId         String?                   @db.Uuid
   linkedRfqNo               String
@@ -1485,6 +1500,7 @@ model SalesOrder {
   marginSnapshot            FinMarginSnapshot?
   landedCostAllocations     LandedCostAllocation[]
   fiscalDocumentOperations  FiscalDocumentOperation[]
+  documentaryLink           SalesOrderDocumentaryLink?
 
   @@unique([tenantId, orderNo])
   @@unique([tenantId, id])
@@ -1495,6 +1511,43 @@ model SalesOrder {
   @@index([documentStatusLegal])
   @@index([tenantId, companyId, sourceReferenceNormalized])
   @@map("sales_orders")
+}
+
+model SalesOrderDocumentaryLink {
+  tenantId      String
+  salesOrderId  String @db.Uuid
+  rfqId         String? @db.Uuid
+  quotationId   String? @db.Uuid
+  revision      Int
+  salesOrder    SalesOrder @relation(fields: [tenantId, salesOrderId], references: [tenantId, id], onDelete: Cascade)
+  rfq           SalesRfq? @relation(fields: [tenantId, rfqId], references: [tenantId, id], onDelete: Restrict)
+  quotation     SalesQuotation? @relation(fields: [tenantId, quotationId], references: [tenantId, id], onDelete: Restrict)
+  changes       SalesOrderDocumentaryLinkChange[]
+
+  @@id([tenantId, salesOrderId])
+  @@index([tenantId, rfqId])
+  @@index([tenantId, quotationId])
+  @@map("sales_order_documentary_links")
+}
+
+model SalesOrderDocumentaryLinkChange {
+  tenantId          String
+  salesOrderId      String @db.Uuid
+  revision          Int
+  operationKeyHash  String
+  requestHash       String
+  rfqId             String? @db.Uuid
+  quotationId       String? @db.Uuid
+  previousRfqId     String? @db.Uuid
+  previousQuoteId   String? @db.Uuid
+  actorUserId       String @db.Uuid
+  reason            String
+  createdAt         DateTime @default(now())
+  link              SalesOrderDocumentaryLink @relation(fields: [tenantId, salesOrderId], references: [tenantId, salesOrderId], onDelete: Cascade)
+
+  @@id([tenantId, salesOrderId, revision])
+  @@unique([tenantId, salesOrderId, operationKeyHash], map: "sales_order_documentary_link_operation_key")
+  @@map("sales_order_documentary_link_changes")
 }
 
 /// Versions preserve the customer's agreed receipt date and exact line obligations.
@@ -5564,6 +5617,7 @@ model ReturnRequest {
 }
 
 model Attachment {
+  poBuyerOrders                     SalesOrder[] @relation("CustomerPoBuyerEvidence")
   id                                String                                 @id @default(uuid()) @db.Uuid
   tenantId                          String                                 @default("default")
   entityType                        String

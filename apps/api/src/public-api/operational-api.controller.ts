@@ -56,6 +56,7 @@ import type {
   RequestQuotationApprovalDto,
 } from '../quotations/quotations.types';
 import { ReportsService } from '../reports/reports.service';
+import type { UpdateSalesOrderNotesRequest } from '../sales-orders/sales-order-notes';
 import { SalesOrdersService } from '../sales-orders/sales-orders.service';
 import { TasksService } from '../tasks/tasks.service';
 import type { CreateTaskRequest, UpdateTaskRequest } from '../tasks/tasks.types';
@@ -453,6 +454,15 @@ export class OperationalApiController {
   @RequirePermissions('sales_order.read')
   getSalesOrder(@Param('id') id: string, @CurrentUser() actor: AuthUser) {
     return this.salesOrdersService.getSalesOrderWorkspace(id, actor);
+  }
+
+  @Patch('sales-orders/:id/notes')
+  @RequirePermissions('sales_order.manage')
+  updateSalesOrderNotes(@Param('id') id: string, @Body() body: UpdateSalesOrderNotesRequest,
+    @CurrentUser() actor: AuthUser, @Headers('idempotency-key') idempotencyKey?: string) {
+    const key = this.requireIdempotencyKey(idempotencyKey);
+    return this.runIdempotent(actor, key, 'PATCH', `/api/v1/sales-orders/${id}/notes`, body,
+      () => this.salesOrdersService.updateNotes(id, body, actor));
   }
 
   @Get('procurement/demand-groups/:demandGroupId/eligible-suppliers')

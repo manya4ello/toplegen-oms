@@ -1,4 +1,4 @@
-import { assertOperationalSalesOrder } from '../../sales-orders/sales-order-history';
+import { assertSalesOrderCustomerResolved, assertOperationalSalesOrder } from '../../sales-orders/sales-order-history';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   BadRequestException,
@@ -58,6 +58,7 @@ export class BillingService {
     }
 
     assertOperationalSalesOrder(order);
+    assertSalesOrderCustomerResolved(order);
 
     const orderTotal = parseFinancialAmount(order.totalAmount);
 

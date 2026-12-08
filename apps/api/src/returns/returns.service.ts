@@ -1,5 +1,5 @@
 import { noIdempotencyEffect } from '../common/idempotency-retention';
-import { assertOperationalSalesOrder } from '../sales-orders/sales-order-history';
+import { assertExecutableSalesOrder } from '../sales-orders/sales-order-history';
 import { randomUUID } from 'node:crypto';
 import {
   BadRequestException,
@@ -128,7 +128,7 @@ export class ReturnsService implements OnModuleInit {
       throw noIdempotencyEffect(new BadRequestException('Linked sales order not found'));
     }
 
-    assertOperationalSalesOrder(order.order);
+    assertExecutableSalesOrder(order.order);
 
     // Delivered quantity + authoritative unit price per product on the order.
     const deliveredByProduct = new Map<string, number>();
@@ -272,7 +272,7 @@ export class ReturnsService implements OnModuleInit {
     if (!record) throw new NotFoundException('Return request not found');
 
     const source = await this.salesOrdersService.getSalesOrderWorkspace(record.returnRequest.linkedOrderId);
-    assertOperationalSalesOrder(source.order);
+    assertExecutableSalesOrder(source.order);
     const oldStatus = record.returnRequest.status;
     const allowed = ALLOWED_TRANSITIONS[oldStatus] ?? [];
     if (!allowed.includes(newStatus)) {

@@ -16,3 +16,9 @@ Tenant clients use `inbox_extraction_action_prepare`, `inbox_extraction_action_g
 Read the current saved review and exact target version first. Prepare requires explicit intent (`confirmed: true`) and a caller-owned operation UUID. Inspect the returned effects before separate confirmation with its own stable operation UUID, exact `preparedHash`, and `confirmed: true`. Persist each exact request before sending. The current actor's mailbox, company, action and pricing permissions apply on every request; a later lookup can withhold data after access changes.
 
 After an unknown response, call the read-only get tool using the operation ID. `not_observed` does not prove rollback. No transport retry is automatic; any deliberate retry retains the exact UUID and request. An expired preparation requires a new review/preparation, while a committed receipt remains recoverable under current permissions. These tools do not start extraction, call an AI provider, or enable background processing.
+
+### Customer purchase orders
+
+Use `preview_customer_po_import` with the name and optional tax identifier from the original PO. Omit `customerCompanyId` to review an unmatched draft. Supply the reviewed descriptors and original bytes to `apply_customer_po_import`. `get_customer_po_import` reads the review and its receipt after a lost response.
+
+To resolve the buyer on the saved order, use `resolve_customer_po_buyer` with `mode: "bind"` and an active customer ID, or `mode: "create"` to create a customer from the reviewed name and tax ID. A PO without a tax ID requires a separate document through `attach_customer_po_buyer_evidence`, the exact ID transcribed from it, and a reason. Read the order with `get_sales_order` to verify its linked company. These tenant employee operations use the same permissions and idempotency keys as the public API.

@@ -95,7 +95,9 @@ export interface CreateDirectSalesOrderInput {
   /** Trusted intake only; never a generic creation option. */
   historicalFacts?: HistoricalCustomerOrderFacts;
   customerCompanyName: string;
-  customerCompanyId: string;
+  customerCompanyId: string | null;
+  /** Server-built from reviewed file-backed PO intake only. */
+  poBuyer?: { name: string; taxId: string | null; key: string };
   responsibleUser: string;
   responsibleUserId: string;
   currencyCode: string;
@@ -137,6 +139,7 @@ export interface SalesOrderListItem {
   orderNo: string;
   status: SalesOrderStatus;
   companyId?: string;
+  poBuyer?: { name: string; taxId: string | null; key: string };
   customerCompanyName: string;
   endCustomerName?: string;
   responsibleUser: string;
@@ -154,6 +157,7 @@ export interface SalesOrderListItem {
   currencyCode: string;
   totalAmount: string;
   promisedDate: string;
+  promisedDateConfirmed?: boolean | null;
   agreedShipDate?: string | null;
   createdAt?: string;
   linkedQuotationNo: string;
@@ -203,6 +207,9 @@ export interface SalesOrderWorkspace {
     incoterm: string;
     balanceSummary: string;
     nextAction: string;
+    notes?: string;
+    notesUpdatedAt?: string;
+    canEditNotes?: boolean;
     lockedPricesJson?: unknown;
     priceUnlockRequestedBy?: string | null;
     priceUnlockApprovedBy?: string | null;

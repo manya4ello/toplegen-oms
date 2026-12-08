@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import type { Prisma } from '@prisma/client';
 import type { AuthUser, PermissionCode } from '../auth/auth.types';
 import { stableStringify } from '../common/idempotency.service';
+import { effectivePromisedDate, salesOrderPromiseFields } from '../sales-orders/sales-order-promise';
 import type { DraftSelectors } from './email-draft-generator';
 
 export const DRAFT_ENTITY_PERMISSIONS = { rfq: 'rfq.read', quotation: 'quotation.read', sales_order: 'sales_order.read', supplier_inquiry: 'purchase_order.read', claim: 'claim.read' } as const;
@@ -39,10 +40,10 @@ export async function loadEmailDraftContext(db: Prisma.TransactionClient, actor:
     if (!row) throw new NotFoundException('Claim not found'); raw = row; ref = row.claimNo;
     facts = { number: ref, status: row.status, type: row.claimType, cause: row.causeType, lines: row.items.map(l => ({ description: l.productName, quantity: l.quantity.toString(), unit: l.uomCode })) };
   } else if (input.entityType === 'sales_order') {
-    const row = await db.salesOrder.findFirst({ where, select: { orderNo: true, status: true, promisedDate: true, paymentTerms: true, incoterm: true, linesJson: true, participantsJson: true, updatedAt: true } });
+    const row = await db.salesOrder.findFirst({ where, select: { orderNo: true, status: true, ...salesOrderPromiseFields, paymentTerms: true, incoterm: true, linesJson: true, participantsJson: true, updatedAt: true } });
     if (!row) throw new NotFoundException('Sales order not found'); raw = row; ref = row.orderNo;
     const roles = object(row.participantsJson);
-    facts = { number: ref, status: row.status, promisedDate: row.promisedDate, paymentTerms: row.paymentTerms, incoterm: row.incoterm, buyer: object(roles.buyerPayer).name, shipTo: object(roles.shipTo).name, lines: array(row.linesJson).map(l => { const line = object(l); return { description: line.productName ?? line.requestedText, quantity: line.quantity, unit: line.uom }; }) };
+    facts = { number: ref, status: row.status, promisedDate: effectivePromisedDate(row), paymentTerms: row.paymentTerms, incoterm: row.incoterm, buyer: object(roles.buyerPayer).name, shipTo: object(roles.shipTo).name, lines: array(row.linesJson).map(l => { const line = object(l); return { description: line.productName ?? line.requestedText, quantity: line.quantity, unit: line.uom }; }) };
   } else {
     const row = await db.salesQuotation.findFirst({ where, select: { quotationNo: true, revisionsJson: true, currentRevisionNo: true, requesterCompanyId: true, updatedAt: true } });
     if (!row) throw new NotFoundException('Quotation not found'); raw = row; ref = row.quotationNo;

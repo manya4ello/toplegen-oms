@@ -23,14 +23,20 @@ export interface CustomerPoSourceFacts {
   deliveryAssessment?: 'delivered' | 'partial' | 'not_delivered' | 'unknown';
 }
 export interface CustomerPoImportInput {
-  customerCompanyId: string;
+  customerCompanyId?: string | null;
+  /** Tax identifier transcribed from the original PO, without inferred punctuation or prefixes. */
+  customerTaxId?: string;
   sourceReference: string;
   sourceIssuedAt: string;
+  promisedDate?: string;
   executionAssessment: CustomerPoExecutionAssessment;
   currencyCode: string;
   paymentTerms: string;
   incoterm: string;
   sourceFacts?: CustomerPoSourceFacts;
+  documentaryQuoteReferences?: string[];
+  /** Present only after staff choose one of the displayed suggestions. */
+  documentaryLink?: { rfqId: string; quotationId?: string };
   lines: Array<{
     lineId: string;
     productId?: string | null;
@@ -55,7 +61,7 @@ export interface CustomerPoImportPreview {
   status: 'ready' | 'existing_draft' | 'existing_history' | 'unsupported' | 'conflict';
   canApply: boolean;
   reason?: string;
-  customer: { id: string; name: string };
+  customer: { id: string | null; name: string };
   purchaseOrder: { number: string; issuedAt: string };
   lineCount: number;
   unmatchedLineCount: number;
@@ -69,5 +75,5 @@ export interface CustomerPoImportPreview {
   files: ReviewedIntakeSource[];
   canonicalEntities: IntakeCanonicalEntity[];
   receipt: IntakeReceipt | null;
-  deliveryPromiseRequiresConfirmation: true;
+  deliveryPromiseRequiresConfirmation: boolean;
 }

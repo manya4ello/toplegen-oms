@@ -1398,6 +1398,7 @@ export interface SalesOrderAuthorizationScope {
   afterSnapshotHash: string;
 }
 export interface SalesOrderListItem {
+  poBuyer?: {name:string; taxId:string|null; key:string};
   reviewedAppendTarget?: { id: string; updatedAt: string; snapshotHash: string };
   commitmentSnapshot?: { authorizationScopes?: SalesOrderAuthorizationScope[] } | null;
   id: string;
@@ -1435,6 +1436,7 @@ export interface SalesOrderListItem {
   totalAmount: string;
   promisedDate: string;
   linkedQuotationNo: string;
+  promisedDateConfirmed?: boolean;
   plannedMarginPct?: number | null;
   actualMarginPct?: number | null;
 }
@@ -1483,6 +1485,9 @@ export interface SalesOrderWorkspace {
     incoterm: string;
     balanceSummary: string;
     nextAction: string;
+    notes?: string;
+    notesUpdatedAt?: string;
+    canEditNotes?: boolean;
     lockedPricesJson?: unknown;
     priceUnlockRequestedBy?: string | null;
     priceUnlockApprovedBy?: string | null;

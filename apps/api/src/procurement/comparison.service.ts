@@ -1,4 +1,4 @@
-import { assertOperationalSalesOrder } from '../sales-orders/sales-order-history';
+import { assertExecutableSalesOrder } from '../sales-orders/sales-order-history';
 import { checkPurchasingQualification, previewQualifications, qualificationProducts } from './supplier-qualification';
 /**
  * Procurement comparison matrix service (FEAT-088 / Brief 2).
@@ -446,7 +446,7 @@ export class ProcurementComparisonService {
       if (group.sourceSalesOrderId) {
         const sourceOrder = await tx.salesOrder.findFirst({ where: { id: group.sourceSalesOrderId, tenantId } });
         if (!sourceOrder) throw new NotFoundException('Source sales order not found');
-        assertOperationalSalesOrder(sourceOrder);
+        assertExecutableSalesOrder(sourceOrder);
       }
       if (group.status !== 'open') {
         throw new ConflictException(

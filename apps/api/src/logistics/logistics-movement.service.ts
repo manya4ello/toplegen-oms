@@ -1,6 +1,7 @@
+import { effectivePromisedDate } from '../sales-orders/sales-order-promise';
 import { externalInboundSourceView, inboundSourceRecord } from './external-inbound-source-view';
 import { assertOperationalPurchaseOrder, assertOperationalShipment } from '../procurement/purchase-order-origin';
-import { assertOperationalSalesOrder } from '../sales-orders/sales-order-history';
+import { assertExecutableSalesOrder } from '../sales-orders/sales-order-history';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   BadRequestException,
@@ -200,7 +201,7 @@ export class LogisticsMovementService {
         if (typeof sourceId === 'string') {
           const source = await tx.salesOrder.findFirst({ where: { id: sourceId, tenantId } });
           if (!source) throw new NotFoundException('Source sales order not found');
-          assertOperationalSalesOrder(source);
+          assertExecutableSalesOrder(source);
         }
         if (purchaseOrder.lines.length === 0) {
           throw new ConflictException('Purchase order has no normalized lines');
@@ -393,7 +394,7 @@ export class LogisticsMovementService {
           where: { id: body.salesOrderId, tenantId },
         });
         if (!order) throw new NotFoundException('Sales order not found');
-        assertOperationalSalesOrder(order);
+        assertExecutableSalesOrder(order);
         if (['cancelled', 'completed', 'closed'].includes(order.status)) {
           throw new ConflictException(
             `Cannot allocate inventory to a ${order.status} sales order`,
@@ -541,7 +542,7 @@ export class LogisticsMovementService {
           where: { id: salesOrderId, tenantId },
         });
         if (!order) throw new NotFoundException('Sales order not found');
-        assertOperationalSalesOrder(order);
+        assertExecutableSalesOrder(order);
         if (!['confirmed', 'in_progress', 'partially_fulfilled'].includes(order.status)) {
           throw new ConflictException(
             `Outbound shipment requires an active committed sales order; current state is ${order.status}`,
@@ -612,7 +613,7 @@ export class LogisticsMovementService {
             linkedPurchaseOrderNo: null,
             linkedSalesOrderNo: order.orderNo,
             sourceSalesOrderId: order.id,
-            etaDate: body.etaDate?.trim() || order.promisedDate || null,
+            etaDate: body.etaDate?.trim() || effectivePromisedDate(order) || null,
             trackingRef: body.trackingRef?.trim() || '',
             mode: body.mode?.trim() || 'road',
             carrierName: body.carrierName?.trim() || '',
@@ -2027,7 +2028,7 @@ export class LogisticsMovementService {
       where: { id: salesOrderId, tenantId },
     });
     if (!order) throw new NotFoundException('Sales order not found');
-        assertOperationalSalesOrder(order);
+        assertExecutableSalesOrder(order);
     const lines = this.arrayValue(order.linesJson).map((value) => ({ ...this.objectValue(value) }));
     const line = lines.find((item) => this.stringValue(item.id) === salesOrderLineId);
     if (!line) throw new ConflictException('Sales-order source line no longer exists');
@@ -2310,7 +2311,7 @@ export class LogisticsMovementService {
     if (typeof sourceId === 'string') {
       const source = await tx.salesOrder.findFirst({ where: { id: sourceId, tenantId } });
       if (!source) throw new NotFoundException('Source sales order not found');
-      assertOperationalSalesOrder(source);
+      assertExecutableSalesOrder(source);
     }
     if (!allowClosed && shipment.status === 'closed') throw new ConflictException('Shipment is closed');
     const poId = shipment.sourcePurchaseOrderId ?? this.objectValue(shipment.linkedPurchaseOrderJson).id;

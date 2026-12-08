@@ -110,6 +110,18 @@ const COMPANY_FULL_ACCESS_ROLES = new Set([
   'commercial_director',
 ]);
 
+const RFQ_PATCH_FIELDS = {
+  dealerCompanyName: 'nullableText',
+  endCustomerCompanyName: 'nullableText',
+  responsibleUser: 'text',
+  assignedPurchaser: 'text',
+  targetResponseAt: 'dateOrEmpty',
+  incotermCode: 'nullableText',
+  incotermPlace: 'nullableText',
+  notes: 'text',
+  nextAction: 'text',
+} as const satisfies Record<keyof UpdateRfqRequest, 'text' | 'nullableText' | 'dateOrEmpty'>;
+
 @Injectable()
 export class RfqsService implements OnModuleInit {
   private readonly logger = new Logger(RfqsService.name);
@@ -1318,6 +1330,7 @@ export class RfqsService implements OnModuleInit {
     body: UpdateRfqRequest,
     actor: AuthUser,
   ): Promise<RfqWorkspace> {
+    this.validateRfqPatch(rfqId, body);
     return this.withRfqWriteLock(rfqId, () =>
       this.updateRfqLocked(rfqId, body, actor),
     );
@@ -1372,91 +1385,80 @@ export class RfqsService implements OnModuleInit {
     }
   }
 
+  private validateRfqPatch(rfqId: string, body: unknown): asserts body is UpdateRfqRequest {
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      throw noIdempotencyEffect(new BadRequestException({
+        code: 'RFQ_PATCH_BODY_INVALID',
+        message: 'RFQ PATCH requires a metadata object.',
+      }));
+    }
+    const entries = Object.entries(body);
+    if (!entries.length) {
+      throw noIdempotencyEffect(new BadRequestException({
+        code: 'RFQ_PATCH_EMPTY',
+        message: 'Supply at least one supported RFQ metadata field.',
+      }));
+    }
+    for (const [field, value] of entries) {
+      if (!Object.hasOwn(RFQ_PATCH_FIELDS, field)) {
+        throw noIdempotencyEffect(new BadRequestException({
+          code: 'RFQ_PATCH_FIELD_UNSUPPORTED',
+          field,
+          message: field === 'lines'
+            ? 'Saved RFQ line editing through PATCH is unsupported.'
+            : `${field} cannot be changed through RFQ PATCH.`,
+          recovery: this.rfqPatchRecovery(rfqId, field),
+        }));
+      }
+
+      const rule = RFQ_PATCH_FIELDS[field as keyof UpdateRfqRequest];
+      if (rule === 'nullableText' && value === null) continue;
+      if (typeof value !== 'string' || (rule === 'dateOrEmpty' && value !== '' && !Number.isFinite(Date.parse(value)))) {
+        const expected = rule === 'nullableText' ? 'a string or null' : rule === 'dateOrEmpty' ? 'a valid date or an empty string' : 'a string';
+        throw noIdempotencyEffect(new BadRequestException({
+          code: 'RFQ_PATCH_FIELD_INVALID',
+          field,
+          message: `${field} must be ${expected}.`,
+        }));
+      }
+    }
+  }
+
+  private rfqPatchRecovery(rfqId: string, field: string) {
+    if (field === 'requesterCompanyId' || field === 'requesterContactId') return {
+      message: 'Requester company and contact reassignment is unsupported. Omit requester fields to update supported RFQ metadata.',
+      routes: [],
+    };
+    if (field === 'sourceThreadId') return {
+      message: 'Source provenance is managed by intake and cannot be reassigned. Preview and confirm the intended inbox thread through RFQ intake.',
+      routes: [
+        { method: 'POST', path: '/rfqs/from-thread/:threadId/preview' },
+        { method: 'POST', path: '/rfqs/from-thread/:threadId/confirm' },
+      ],
+    };
+    if (field === 'lines') return {
+      message: 'Use notes or nextAction for an annotation; this does not correct a saved line. Append only genuinely new lines through the authenticated internal route with { expectedLineCount, lines: [{ requestedText, quantity, uom }] } and a mandatory Idempotency-Key. Appending does not replace saved lines or rewrite quotations or supplier inquiries.',
+      routes: [{ method: 'POST', path: `/rfqs/${rfqId}/lines` }],
+    };
+    if (field === 'preferredSupplierCompanyId') return {
+      message: 'Choose eligible suppliers and create inquiries using selections: [{ supplierCompanyId, rfqLineIds }].',
+      routes: [
+        { method: 'GET', path: `/procurement/rfqs/${rfqId}/eligible-suppliers` },
+        { method: 'POST', path: `/procurement/rfqs/${rfqId}/inquiries` },
+      ],
+    };
+    if (field.startsWith('linkedSalesOrder') || field === 'documentaryLink') return {
+      message: 'Use the documentary link action on the existing sales order.',
+      routes: [{ method: 'PATCH', path: '/sales-orders/:id/documentary-link' }],
+    };
+    return { message: 'Submit only supported RFQ metadata fields.', routes: [] };
+  }
+
   private async updateRfqLocked(
     rfqId: string,
     body: UpdateRfqRequest,
     actor: AuthUser,
   ): Promise<RfqWorkspace> {
-    // Validate the entire known PATCH surface before any write or side effect.
-    // Unknown keys retain the existing tolerant contract.
-    for (const field of [
-      'requesterCompanyId',
-      'requesterContactId',
-      'sourceThreadId',
-      'preferredSupplierCompanyId',
-      'lines',
-    ] as const) {
-      if (!Object.prototype.hasOwnProperty.call(body, field)) continue;
-      const recovery =
-        field === 'requesterCompanyId' || field === 'requesterContactId'
-        ? {
-            message: 'Requester company and contact reassignment is unsupported. Omit requester fields to update supported RFQ metadata.',
-            routes: [],
-          }
-        : field === 'sourceThreadId'
-        ? {
-            message: 'Source provenance is managed by intake and cannot be reassigned. Preview and confirm the intended inbox thread through RFQ intake.',
-            routes: [
-              { method: 'POST', path: '/rfqs/from-thread/:threadId/preview' },
-              { method: 'POST', path: '/rfqs/from-thread/:threadId/confirm' },
-            ],
-          }
-        : field === 'lines'
-        ? {
-            message: 'Use notes or nextAction for an annotation; this does not correct a saved line. Append only genuinely new lines through the authenticated internal route with { expectedLineCount, lines: [{ requestedText, quantity, uom }] } and a mandatory Idempotency-Key. Appending does not replace saved lines or rewrite quotations or supplier inquiries.',
-            routes: [{ method: 'POST', path: `/rfqs/${rfqId}/lines` }],
-          }
-        : {
-            message: 'Choose eligible suppliers and create inquiries using selections: [{ supplierCompanyId, rfqLineIds }].',
-            routes: [
-              {
-                method: 'GET',
-                path: `/procurement/rfqs/${rfqId}/eligible-suppliers`,
-              },
-              {
-                method: 'POST',
-                path: `/procurement/rfqs/${rfqId}/inquiries`,
-              },
-            ],
-          };
-      throw noIdempotencyEffect(new BadRequestException({
-        code: 'RFQ_PATCH_FIELD_UNSUPPORTED',
-        field,
-        message: field === 'lines'
-          ? 'Saved RFQ line editing through PATCH is unsupported.'
-          : `${field} cannot be changed through RFQ PATCH.`,
-        recovery,
-      }));
-    }
-    for (const field of [
-      'dealerCompanyName',
-      'endCustomerCompanyName',
-      'responsibleUser',
-      'assignedPurchaser',
-      'targetResponseAt',
-      'incotermCode',
-      'incotermPlace',
-      'notes',
-      'nextAction',
-    ] as const) {
-      const value = body[field];
-      const nullable =
-        field === 'dealerCompanyName' ||
-        field === 'endCustomerCompanyName' ||
-        field === 'incotermCode' ||
-        field === 'incotermPlace';
-      if (
-        value !== undefined &&
-        typeof value !== 'string' &&
-        !(nullable && value === null)
-      ) {
-        throw noIdempotencyEffect(new BadRequestException({
-          code: 'RFQ_PATCH_FIELD_INVALID',
-          field,
-          message: `${field} must be ${nullable ? 'a string or null' : 'a string'}.`,
-        }));
-      }
-    }
     const rfq = await this.getRfqRecord(rfqId);
     if (rfq.rfq.participants && (body.dealerCompanyName !== undefined || body.endCustomerCompanyName !== undefined)) throw noIdempotencyEffect(new ConflictException('Use the participant editor for identified companies'));
     const patch: Partial<RfqRecord['rfq']> = {};

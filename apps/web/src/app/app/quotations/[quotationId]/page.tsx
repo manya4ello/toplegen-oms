@@ -1,4 +1,5 @@
 import Link from 'next/link';
+import { DocumentaryRelatedOrders } from '@/components/documentary-sales-order-links';
 import { ParticipantsEditor, ParticipantsSummary } from '@/components/transaction-participants';
 import { notFound, redirect } from 'next/navigation';
 import { apiFetch } from '@/lib/api';
@@ -405,6 +406,7 @@ export default async function QuotationDetailPage({
   const rightRail = (
     <>
       <PropertiesPanel title={p.commercialSummary} rows={properties} />
+      <DocumentaryRelatedOrders kind="quotations" id={quotationId} />
       <GeneratedDocumentsPanel
         quotationId={quotationId}
         initialDocuments={generatedItems}

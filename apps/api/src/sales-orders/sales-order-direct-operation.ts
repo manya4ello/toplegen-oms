@@ -3,6 +3,7 @@ import { BadRequestException } from '@nestjs/common';
 import { stableStringify } from '../common/idempotency.service';
 import type { CreateDirectSalesOrderInput } from './sales-orders.types';
 import { normalizeSourceReference } from './sales-order-source-reference';
+import { CUSTOMER_PO_CONFIRMED_APPROVAL_REASON, CUSTOMER_PO_UNCONFIRMED_APPROVAL_REASON } from './customer-po-import-reasons';
 
 /**
  * The idempotency contract for direct sales-order creation (BUG-205).
@@ -105,6 +106,7 @@ function directOrderFingerprint(
       },
       mode: 'external_history',
     } : {}),
+    ...(input.poBuyer ? { poBuyer: input.poBuyer } : {}),
     customerCompanyId: input.customerCompanyId?.trim() ?? null,
     // Source-file-bound imports are deduplicated by the source identity and
     // file hash, not by whichever authorized user initiated the request.
@@ -133,11 +135,16 @@ function directOrderFingerprint(
     })),
   };
 
+  const reason = input.approvalContext?.reason?.trim() ?? null;
+  // An explicit PO date is already fingerprinted. Preserve existing source
+  // operation identities when only the automatic approval explanation changes.
+  const approvalReason = input.sourceType === 'customer_purchase_order' && input.sourceDocumentHash && input.promisedDate &&
+    reason === CUSTOMER_PO_CONFIRMED_APPROVAL_REASON ? CUSTOMER_PO_UNCONFIRMED_APPROVAL_REASON : reason;
   return stableStringify(
     includeApprovalReason
       ? {
           ...fingerprint,
-          approvalReason: input.approvalContext?.reason?.trim() ?? null,
+          approvalReason,
         }
       : fingerprint,
   );
@@ -174,13 +181,12 @@ export function directOrderLockKey(
   return `sales-order-source:${tenantId}:${companyId}:${normalizedReference}`;
 }
 
-function isSerializationFailure(error: unknown): error is { code: 'P2034' } {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    'code' in error &&
-    (error as { code?: unknown }).code === 'P2034'
-  );
+function isSerializationFailure(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const dbError = error as {code?:string; meta?:{code?:string}};
+  // Prisma reports serialization/deadlock from raw row-lock SQL as P2010.
+  return dbError.code === 'P2034' || (dbError.code === 'P2010' &&
+    (dbError.meta?.code === '40001' || dbError.meta?.code === '40P01'));
 }
 
 /** A P2002 is retryable only when PostgreSQL rejected the generated SO number. */

@@ -180,7 +180,7 @@ export class AttachmentsService implements OnModuleInit {
   async findReadyCustomerPoSourceAttachment(
     entityId: string,
     contentHash: string,
-    notes: string,
+    notes: string | string[],
     actor: AuthUser,
     expected?: Pick<IntakeExpectedBinary, 'fileName' | 'mimeType' | 'fileSize'>,
   ): Promise<AttachmentRecord | null> {
@@ -192,7 +192,7 @@ export class AttachmentsService implements OnModuleInit {
         entityType: 'sales_order',
         entityId,
         category: 'other',
-        notes,
+        notes: Array.isArray(notes) ? { in: notes } : notes,
         contentHash,
         uploadState: 'ready',
         ...(expected ? { fileName: expected.fileName, mimeType: expected.mimeType, fileSize: expected.fileSize } : {}),
@@ -1121,9 +1121,14 @@ export class AttachmentsService implements OnModuleInit {
   ): Promise<void> {
     if (!this.prismaService.connectionEnabled) return;
     const db = tx ?? this.prismaService;
-    if (db.attachment?.findFirst && db.procPurchaseOrder?.findFirst) {
-      const original = await db.attachment.findFirst({ where: { id: attachmentId, tenantId: this.tenantContext.getTenantId() } });
-      if (original?.entityType === 'purchase_order' && original.sharedOperationKeyHash) {
+    if (db.attachment?.findFirst) {
+      const original = await db.attachment.findFirst({
+        where: { id: attachmentId, tenantId: this.tenantContext.getTenantId() },
+        include: { poBuyerOrders: { take: 1, select: { id: true } } },
+      });
+      if (original?.poBuyerOrders?.length)
+        throw new ConflictException('Customer PO buyer evidence is retained with its resolution');
+      if (original?.entityType === 'purchase_order' && original.sharedOperationKeyHash && db.procPurchaseOrder?.findFirst) {
         const po = await db.procPurchaseOrder.findFirst({ where: { id: original.entityId, tenantId: original.tenantId }, select: { externalSourceJson: true } });
         const files = (po?.externalSourceJson as { files?: Array<{ storageIdentity?: string }> } | null)?.files;
         if (files?.some(file => file.storageIdentity === original.sharedOperationKeyHash))

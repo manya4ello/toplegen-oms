@@ -354,6 +354,42 @@ describe('ManagementPictureService', () => {
     expect(picture.unshippedPortfolio.overdueCount).toBe(0);
   });
 
+  it('filters and paginates the portfolio by its displayed overdue state', async () => {
+    const { service, prisma, order } = setup();
+    const customerPo = { ...order, origin: 'direct', sourceType: 'customer_purchase_order' };
+    const orders = [
+      { ...customerPo, id: 'new-unconfirmed', promisedDate: '', promisedDateConfirmed: false },
+      { ...customerPo, id: 'past-confirmed', promisedDate: '2026-07-10', promisedDateConfirmed: true },
+      { ...customerPo, id: 'legacy-unconfirmed', promisedDate: '2026-07-01', promisedDateConfirmed: null },
+      { ...customerPo, id: 'future-confirmed', promisedDate: '2026-07-20', promisedDateConfirmed: true },
+    ];
+    prisma.salesOrder.findMany.mockReset().mockResolvedValue(orders);
+
+    const all = (await service.getPicture(actor, query)).unshippedPortfolio;
+    expect(all.items.map(({ id, promisedDate, overdue }) => ({ id, promisedDate, overdue }))).toEqual([
+      { id: 'new-unconfirmed', promisedDate: '', overdue: false },
+      { id: 'past-confirmed', promisedDate: '2026-07-10', overdue: true },
+      { id: 'legacy-unconfirmed', promisedDate: '', overdue: false },
+      { id: 'future-confirmed', promisedDate: '2026-07-20', overdue: false },
+    ]);
+    expect(all).toMatchObject({ total: 4, overdueCount: 1 });
+
+    const overdue = (await service.getPicture(actor, { ...query, overdue: true })).unshippedPortfolio;
+    expect(overdue).toMatchObject({ total: 1, overdueCount: 1 });
+    expect(overdue.items).toEqual(all.items.filter(order => order.overdue));
+
+    const current = (await service.getPicture(actor, { ...query, overdue: false })).unshippedPortfolio;
+    expect(current).toMatchObject({ total: 3, overdueCount: 0 });
+    expect(current.items).toEqual(all.items.filter(order => !order.overdue));
+
+    const page = (await service.getPicture(actor, { ...query, overdue: false, portfolioLimit: 1, portfolioOffset: 1 })).unshippedPortfolio;
+    expect(page).toMatchObject({ total: 3, overdueCount: 0, limit: 1, offset: 1, nativeTotals: current.nativeTotals });
+    expect(page.items).toEqual(current.items.slice(1, 2));
+    for (const index of [1, 3, 5, 7]) {
+      expect(prisma.salesOrder.findMany.mock.calls[index]?.[0].where.AND[0]).not.toHaveProperty('promisedDate');
+    }
+  });
+
   it('keeps a freshly queried portfolio fresh even when its orders have not changed', async () => {
     const { service, prisma, order } = setup();
     const staleWithoutMargin = {

@@ -2,7 +2,7 @@ import { object, textValue } from './external-intake';
 
 export class RequestError extends Error {
   constructor(readonly status: number, readonly code = '', readonly purchaseOrderId = '', readonly lineId = '') {
-    super(status === 401 || status === 403 ? 'denied' : code === 'INBOUND_PARENT_PRODUCT_UNMAPPED' ? 'unmappedParentProduct' : code.includes('PRECISION') ? 'invalidNumber' : code.includes('STALE') || code.includes('EXPIRED') ? 'expired' : 'error');
+    super(status === 401 || status === 403 ? 'denied' : code === 'CUSTOMER_PO_TAX_ID_MISMATCH' ? 'buyerTaxMismatch' : code === 'INBOUND_PARENT_PRODUCT_UNMAPPED' ? 'unmappedParentProduct' : code.includes('PRECISION') ? 'invalidNumber' : code.includes('STALE') || code.includes('EXPIRED') ? 'expired' : 'error');
   }
 }
 

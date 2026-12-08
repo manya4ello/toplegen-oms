@@ -1,3 +1,4 @@
+import { assertShipmentDocumentBuyer, shipmentBuyerFields } from '../sales-orders/shipment-buyer';
 import { assertOperationalPurchaseOrder, assertOperationalShipment } from '../procurement/purchase-order-origin';
 import {
   ForbiddenException,
@@ -10,7 +11,7 @@ import { PrismaService } from '../database/prisma.service';
 import { AuditService } from '../users/audit.service';
 import { TenantContextService } from '../common/tenant-context.service';
 import { cloneDefaultDocuments, DEFAULT_DOCUMENTS } from './documents.seed';
-import { assertOperationalSalesOrder } from '../sales-orders/sales-order-history';
+import { assertOperationalSalesOrder, assertSalesOrderCustomerResolved } from '../sales-orders/sales-order-history';
 import type {
   LinkedDocumentSummary,
   UpdateDocumentStatusRequest,
@@ -102,10 +103,11 @@ export class DocumentsService implements OnModuleInit {
     if (document.entityType === 'sales_order' && this.prismaService.connectionEnabled) {
       const parent = await this.prismaService.salesOrder.findFirst({
         where: { id: document.entityId, tenantId: this.tenantContext.getTenantId() },
-        select: { id: true, origin: true, status: true },
+        select: { id: true, origin: true, status: true, companyId: true, poBuyerKey: true },
       });
       if (!parent) throw new NotFoundException('Sales order not found');
       assertOperationalSalesOrder(parent);
+      assertSalesOrderCustomerResolved(parent);
     }
 
     if (document.entityType === 'purchase_order' && this.prismaService.connectionEnabled) {
@@ -121,10 +123,11 @@ export class DocumentsService implements OnModuleInit {
       const tenantId = this.tenantContext.getTenantId();
       const shipment = await this.prismaService.logShipment.findFirst({
         where: { id: document.entityId, tenantId },
-        select: { id: true, origin: true, status: true, sourcePurchaseOrderId: true, linkedPurchaseOrderJson: true },
+        select: { id: true, origin: true, status: true, sourcePurchaseOrderId: true, linkedPurchaseOrderJson: true, ...shipmentBuyerFields },
       });
       if (!shipment) throw new NotFoundException('Shipment not found');
       assertOperationalShipment(shipment);
+      await assertShipmentDocumentBuyer(this.prismaService,tenantId,shipment);
       const legacy = shipment.linkedPurchaseOrderJson as { id?: string } | null;
       const parentIds = new Set([shipment.sourcePurchaseOrderId, legacy?.id].filter((id): id is string => !!id));
       if (parentIds.size === 0 && (shipment.origin ?? 'sourced') !== 'sourced') {

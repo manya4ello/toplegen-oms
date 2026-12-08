@@ -2,6 +2,8 @@ import { documentArtifactPaths, documentArtifactSchemas } from './document-artif
 import { servicePrincipalReadPaths } from './service-principal-read-api-contract';
 import { Controller, Get } from '@nestjs/common';
 import { inventoryAgentPaths } from './inventory-agent-api-contract';
+import { SALES_ORDER_NOTES_MAX_LENGTH } from '../sales-orders/sales-order-notes';
+import { customerPoApiPaths } from './customer-po-api-contract';
 import { participantApiPaths } from './participant-api-contract';
 import { inboxExtractionActionPaths, inboxExtractionActionSchemas } from './inbox-extraction-actions-api-contract';
 
@@ -40,6 +42,7 @@ export class ApiContractController {
         ...servicePrincipalReadPaths(),
         ...inventoryAgentPaths(),
         ...participantApiPaths(),
+        ...customerPoApiPaths(),
         ...inboxExtractionActionPaths(),
         ...documentArtifactPaths(),
         '/api/v1/inbox/{threadId}/messages/{messageId}/extraction/review': {
@@ -646,6 +649,43 @@ export class ApiContractController {
           'getSalesOrder',
           'Get one sales-order workspace',
         ),
+        '/api/v1/sales-orders/{id}/notes': {
+          patch: {
+            operationId: 'updateSalesOrderNotes',
+            summary: 'Replace or clear internal sales order notes',
+            description: 'Read the staff workspace for the current order.notesUpdatedAt. Supply that value as expectedUpdatedAt. An empty notes string clears existing notes. Successful changes record the editor and previous text.',
+            'x-required-permissions': ['sales_order.manage'],
+            parameters: [pathParam('id', 'Sales order id'), idempotencyHeader(true)],
+            requestBody: {
+              required: true,
+              content: jsonContent({
+                type: 'object',
+                additionalProperties: false,
+                required: ['notes', 'expectedUpdatedAt'],
+                properties: {
+                  notes: { type: 'string', maxLength: SALES_ORDER_NOTES_MAX_LENGTH },
+                  expectedUpdatedAt: { type: 'string', format: 'date-time' },
+                },
+              }),
+            },
+            responses: {
+              '200': jsonResponse('Saved note and current order revision', {
+                type: 'object',
+                required: ['notes', 'updatedAt'],
+                properties: {
+                  notes: { type: 'string', maxLength: SALES_ORDER_NOTES_MAX_LENGTH },
+                  updatedAt: { type: 'string', format: 'date-time' },
+                  idempotentReplay: { type: 'boolean' },
+                },
+              }),
+              '400': { $ref: '#/components/responses/BadRequest' },
+              '401': { $ref: '#/components/responses/Unauthorized' },
+              '403': { $ref: '#/components/responses/Forbidden' },
+              '404': { $ref: '#/components/responses/NotFound' },
+              '409': jsonResponse('SALES_ORDER_CHANGED or a conflicting idempotency key', ref('ApiError')),
+            },
+          },
+        },
         '/api/v1/sales-orders/{id}/status': {
           get: {
             operationId: 'getSalesOrderStatus',

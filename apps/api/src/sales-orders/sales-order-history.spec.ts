@@ -141,7 +141,7 @@ describe('historical customer order boundaries', () => {
     },
   );
 
-  it.each(historyMarkers)(
+  it.each([...historyMarkers, {origin:'direct',status:'draft',poBuyerKey:'unmatched',companyId:null}])(
     'billing refuses $origin / $status before credentials, provider or fiscal reservation',
     async (marker) => {
       const provider = jest.fn();

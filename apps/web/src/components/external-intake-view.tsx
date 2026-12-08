@@ -19,17 +19,29 @@ function differenceValue(value: unknown, field: string, c: (key: string) => stri
   return sourceValue(value, field, c);
 }
 
-export function SourceFactsView({ input, locale, mappings = {} }: { input: SourceObject; locale: Locale; mappings?: Record<string, { parent: string; line: string }> }) {
+export function SourceFactsView({ input, locale, mappings = {}, deliveryPromiseRequiresConfirmation }: {
+  input: SourceObject;
+  locale: Locale;
+  mappings?: Record<string, { parent: string; line: string }>;
+  deliveryPromiseRequiresConfirmation?: boolean;
+}) {
   const c = intakeCopy(locale);
   const facts = { ...input, ...object(input.sourceFacts), ...object(input.assertions) };
-  const keys = ['sourceReference', 'sourceIssuedAt', 'executionAssessment', 'currencyCode', 'paymentTerms', 'incoterm', 'promisedDate', 'etaDate', 'trackingRef', 'containerNo', 'billOfLadingNo', 'customerParty', 'supplierParty', 'declaredGoodsTotal', 'declaredTotal', 'taxAmount', 'taxRate', 'paymentAssessment', 'deliveryAssessment'];
+  const unconfirmed = input.executionAssessment === 'not_executed' && deliveryPromiseRequiresConfirmation === true;
+  const keys = ['sourceReference', 'sourceIssuedAt', 'executionAssessment', 'currencyCode', 'paymentTerms', 'incoterm', 'promisedDate', 'etaDate', 'trackingRef', 'containerNo', 'billOfLadingNo', 'customerParty', 'customerTaxId', 'supplierParty', 'declaredGoodsTotal', 'declaredTotal', 'taxAmount', 'taxRate', 'paymentAssessment', 'deliveryAssessment'];
   const lines = objects(input.lines);
   const hasParents = lines.some(line => line.purchaseOrderId);
   const hasDates = lines.some(line => line.promisedDate !== undefined);
   return <div className="min-w-0 space-y-3" data-testid="source-facts">
     <dl className="grid grid-cols-1 gap-x-6 gap-y-2 text-sm sm:grid-cols-2 lg:grid-cols-3">
-      {keys.filter(key => key in facts).map(key => <div key={key} className="min-w-0"><dt className="text-text-2">{c(key)}</dt><dd className="break-words font-medium">{sourceValue(facts[key], key, c)}</dd></div>)}
+      {keys.filter(key => key in facts || (key === 'promisedDate' && unconfirmed)).map(key => (
+        <div key={key} className="min-w-0">
+          <dt className="text-text-2">{c(key)}</dt>
+          <dd className="break-words font-medium">{key === 'promisedDate' && unconfirmed ? c('deliveryPromiseUnconfirmed') : sourceValue(facts[key], key, c)}</dd>
+        </div>
+      ))}
     </dl>
+    {Array.isArray(input.documentaryQuoteReferences) && <p className="text-sm">{c('documentaryQuoteReferences')} · {input.documentaryQuoteReferences.map(textValue).join(', ')}</p>}
     {Array.isArray(input.documentNumbers) && <div><p className="text-sm text-text-2">{c('documentNumbers')}</p><ul>{input.documentNumbers.map((number, index) => <li className="break-words" key={index}>{textValue(number)}</li>)}</ul></div>}
     <div className="overflow-x-auto rounded-input border border-border-1">
       <table className="w-full text-start text-sm"><caption className="p-2 text-start font-medium">{c('lines')}</caption><thead className="bg-surface-2"><tr>{['requestedText', 'quantity', 'uom', 'unitPrice', 'product', ...(hasDates ? ['promisedDate'] : []), ...(hasParents ? ['parent', 'sourceLine'] : [])].map(key => <th className="p-2 text-start" key={key}>{c(key)}</th>)}</tr></thead>
@@ -67,7 +79,7 @@ export function IntakeReceiptView({ receipt, locale, input }: { receipt: IntakeR
     <h2 tabIndex={-1} className="text-lg font-semibold">{c('ready')}</h2>
     <dl className="flex flex-wrap gap-5">{(['created', 'found', 'unmatched', 'skipped'] as const).map(key => <div key={key}><dt>{c(key)}</dt><dd className="font-semibold tabular-nums" data-testid={`count-${key}`}>{receipt.counts[key]}</dd></div>)}</dl>
     <ul className="space-y-2">{receipt.canonicalEntities.map(entity => <li key={entity.slot} className="break-words"><Link className="text-accent underline" data-testid="canonical-link" href={entityHref(entity)}>{entity.externalReference || c(receipt.kind)}</Link>{entity.parentPurchaseOrderId && <> · {c('parent')}: <Link className="text-accent underline" href={`/app/purchase-orders/${encodeURIComponent(entity.parentPurchaseOrderId)}`}>{textValue(parents.find(parent => parent.id === entity.parentPurchaseOrderId)?.poNo) || c('parent')}</Link></>}</li>)}</ul>
-    <ul className="space-y-1 text-sm">{receipt.entries.map((entry, i) => <li key={i}>{c(entry.outcome)}{entry.sourceReference ? ` · ${entry.sourceReference}` : ''}{entry.lineId ? ` · ${textValue(objects(input?.lines).find(line => line.lineId === entry.lineId)?.requestedText) || c('unmatched')}` : ''}{entry.reason ? ` · ${entry.outcome === 'unmatched' ? c('unmatchedReason') : entry.reason}` : ''}</li>)}</ul>
+    <ul className="space-y-1 text-sm">{receipt.entries.map((entry, i) => <li key={i}>{c(entry.outcome)}{entry.sourceReference ? ` · ${entry.sourceReference}` : ''}{entry.lineId ? ` · ${textValue(objects(input?.lines).find(line => line.lineId === entry.lineId)?.requestedText) || c('unmatched')}` : ''}{entry.reason ? ` · ${entry.outcome === 'unmatched' ? c('unmatchedReason') : c(entry.reason)}` : ''}</li>)}</ul>
     <h3 className="font-medium">{c('originals')}</h3>
     <ul className="space-y-2">{receipt.files.map(file => <li className="break-words" key={file.fileId}><a className="text-accent underline" data-testid="original-download" href={`/api/proxy/attachments/${encodeURIComponent(file.attachmentId)}/download`} download={file.fileName}>{file.fileName}</a> <span className="text-sm text-text-2">({file.fileSize} B)</span></li>)}</ul>
     <p className="max-w-prose text-sm text-text-2">{c('evidenceOnly')}</p>

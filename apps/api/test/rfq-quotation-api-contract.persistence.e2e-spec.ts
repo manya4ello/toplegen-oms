@@ -359,6 +359,46 @@ persistenceDescribe('BUG-231 actual guarded HTTP/PostgreSQL contract', () => {
     expect(await snapshot(rfqIds[2])).toEqual(before);
   });
 
+  it('rejects empty and mixed unsupported metadata on both HTTP routes and retains every supported field', async () => {
+    const id = rfqIds[2];
+    for (const prefix of ['', '/api/v1']) {
+      const path = `${prefix}/rfqs/${id}`;
+      const label = prefix ? 'public' : 'internal';
+      const before = await snapshot(id);
+      const patch = (body: object, key: string) => request(app.getHttpServer()).patch(path)
+        .set('Authorization', prefix ? 'Bearer public' : 'Bearer writer').set('Idempotency-Key', `strict-${label}-${key}`)
+        .send(body);
+      await patch({}, 'empty').expect(400).expect(({ body }) => {
+        expect(body.code).toBe('RFQ_PATCH_EMPTY');
+      });
+      for (const field of ['linkedSalesOrderNos', 'documentaryLink', 'misspelledNotes']) {
+        await patch({ [field]: randomUUID() }, field).expect(400).expect(({ body }) => {
+          expect(body).toMatchObject({ code: 'RFQ_PATCH_FIELD_UNSUPPORTED', field });
+        });
+        await patch({ notes: 'Must not save', responsibleUser: 'Must not hand off', [field]: {} }, field).expect(400);
+      }
+      await patch({ notes: 'Must not save', targetResponseAt: 'invalid date' }, 'invalid-date').expect(400);
+      expect(await snapshot(id)).toEqual(before);
+
+      const allowed = {
+        dealerCompanyName: `Dealer ${label}`, endCustomerCompanyName: `End buyer ${label}`,
+        responsibleUser: actor.displayName, assignedPurchaser: `Purchaser ${label}`,
+        targetResponseAt: '2099-11-10T00:00:00.000Z', incotermCode: 'DAP', incotermPlace: 'Haifa',
+        notes: `Note ${label}`, nextAction: `Review ${label}`,
+      };
+      await patch(allowed, 'invalid-date').expect(200).expect(({ body }) => {
+        expect(body.rfq).toMatchObject(allowed);
+      });
+      const saved = await snapshot(id);
+      expect(saved.row).toMatchObject({
+        dealerCompanyName: allowed.dealerCompanyName, endCustomerCompanyName: allowed.endCustomerCompanyName,
+        responsibleUserName: allowed.responsibleUser, assignedPurchaserName: allowed.assignedPurchaser,
+        targetResponseAt: new Date(allowed.targetResponseAt), incotermCode: allowed.incotermCode, incotermPlace: allowed.incotermPlace,
+        notes: allowed.notes, nextAction: allowed.nextAction,
+      });
+    }
+  });
+
   it('rolls back the first RFQ write when PostgreSQL rejects the second quotation insert', async () => {
     const before = await snapshot(rfqIds[2]);
     // A real DB trigger injects failure after the RFQ UPDATE, inside the existing transaction.
@@ -571,7 +611,7 @@ persistenceDescribe('BUG-231 actual guarded HTTP/PostgreSQL contract', () => {
     expect(await scoped(async () => await prisma.apiIdempotencyKey.findMany({ orderBy: { id: 'asc' } }))).toEqual(completed);
     const supported = await request(app.getHttpServer()).patch(route).set('Authorization', 'Bearer public')
       .set('Idempotency-Key', 'bug232-failed-retry')
-      .send({ notes: 'Annotation only', nextAction: 'Review saved line separately', clientHint: 'ignored' }).expect(200);
+      .send({ notes: 'Annotation only', nextAction: 'Review saved line separately' }).expect(200);
     expect(supported.body.rfq).toMatchObject({ notes: 'Annotation only', nextAction: 'Review saved line separately' });
     const after = await snapshot(rfqId);
     expect(after.lines).toEqual(before.lines);

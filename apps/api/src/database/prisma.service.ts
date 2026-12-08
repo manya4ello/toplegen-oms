@@ -38,6 +38,8 @@ export const TENANT_SCOPED_MODELS = new Set([
   'SalesRfq',
   'SalesQuotation',
   'SalesOrder',
+  'SalesOrderDocumentaryLink',
+  'SalesOrderDocumentaryLinkChange',
   'SalesDeliveryCommitment',
   'ShipmentQualityRelease',
   'ShipmentDeliveryProof',

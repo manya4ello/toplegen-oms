@@ -255,3 +255,9 @@ export class RemoteSupplierPdfParser implements SupplierPdfParser {
     );
   }
 }
+
+export function configuredSupplierPdfParser(): RemoteSupplierPdfParser | undefined {
+  const url = process.env.SUPPLIER_PDF_WORKER_URL?.trim();
+  const token = process.env.SUPPLIER_PDF_WORKER_TOKEN?.trim();
+  if (url && token) return new RemoteSupplierPdfParser({ url, token });
+}

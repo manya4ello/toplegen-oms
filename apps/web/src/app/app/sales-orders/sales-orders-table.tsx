@@ -11,6 +11,7 @@ import { intakeCopy } from '@/lib/external-intake-copy';
 import { StatusBadge } from '@/components/status-badge';
 import { SALES_ORDER_STATUS_LABEL } from '@/lib/labels';
 import type { SalesOrderListItem } from '@/lib/domain';
+import { salesOrderNotesCopy } from './sales-order-notes-copy';
 
 interface Labels {
   statusHeader: string;
@@ -69,6 +70,7 @@ export function SalesOrdersTable({
         cell: (o) => (
           <div className="min-w-0 truncate">
             <span style={{ color: 'var(--text-1)' }}>{o.customerCompanyName}</span>
+            {o.poBuyer && !o.companyId && <span className="block whitespace-normal text-xs font-medium text-amber-700 dark:text-amber-300">{intakeCopy(locale)('unboundBuyer')}</span>}
             {o.linkedQuotationNo && (
               <span style={{ color: 'var(--text-3)' }}> · {labels.quotePrefix} {o.linkedQuotationNo}</span>
             )}
@@ -95,7 +97,8 @@ export function SalesOrdersTable({
         header: labels.promisedDateHeader,
         cell: (o) => (
           <span className="tabular-nums" style={{ color: 'var(--text-3)' }}>
-            {o.promisedDate ? new Date(o.promisedDate).toLocaleDateString('en-GB') : '—'}
+            {o.promisedDate ? new Date(o.promisedDate).toLocaleDateString('en-GB', { timeZone: 'UTC' })
+              : o.sourceType === 'customer_purchase_order' && o.origin !== 'external_history' ? salesOrderNotesCopy[locale].unconfirmed : '—'}
           </span>
         ),
         align: 'end',

@@ -116,9 +116,9 @@ export class PiiFileErasureService {
     if ('entityType' in record) {
       const references = await tx.attachment.findFirst({ where: { id: file.id }, select: {
         supplierResponseEvidenceArtifacts: { select: { id: true }, take: 1 }, inboundEmailManifest: { select: { id: true } },
-        purchaseOrderReceiptImport: { select: { id: true } }, externalIntakeSources: { select: { attachmentId: true }, take: 1 },
+        purchaseOrderReceiptImport: { select: { id: true } }, poBuyerOrders: {take:1,select:{id:true}}, externalIntakeSources: { select: { attachmentId: true }, take: 1 },
       } });
-      if (references?.supplierResponseEvidenceArtifacts.length || references?.inboundEmailManifest || references?.purchaseOrderReceiptImport || references?.externalIntakeSources.length) reason = 'protected_reference';
+      if (references?.supplierResponseEvidenceArtifacts.length || references?.inboundEmailManifest || references?.purchaseOrderReceiptImport || references?.poBuyerOrders?.length || references?.externalIntakeSources.length) reason = 'protected_reference';
     }
     let hash: string | null = null;
     const metadataOnly = modern && !storagePath && !('collectionId' in record && record.storageKey);

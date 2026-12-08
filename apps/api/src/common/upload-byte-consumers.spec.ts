@@ -7,7 +7,7 @@ import { AttachmentsService } from '../attachments/attachments.service';
 import type { AuthUser } from '../auth/auth.types';
 import { CompaniesService } from '../companies/companies.service';
 import { PrismaService } from '../database/prisma.service';
-import type { IntakeApplyRequest, IntakeMultipartSource } from '../external-intake/external-intake.types';
+import type { IntakeApplyRequest, IntakeMultipartSource, IntakeReconciliation } from '../external-intake/external-intake.types';
 import { CustomerPoImportController } from '../sales-orders/customer-po-import.controller';
 import { CustomerPoImportService } from '../sales-orders/customer-po-import.service';
 import type { CustomerPoImportInput } from '../sales-orders/customer-po-import.types';
@@ -210,11 +210,18 @@ describe('Customer PO direct apply byte admission before draft effects', () => {
         const upload = sources[0].file;
         const contentHash = createHash('sha256').update(upload.buffer).digest('hex');
         const reviewedFiles = [{ fileId: 'original-1', fileName: upload.originalname, mimeType: upload.mimetype, fileSize: upload.size, contentHash }];
+        const reconciliation: IntakeReconciliation = {
+          unmatchedLineIds: ['po-line-1'],
+          blockingReasons: [],
+          details: {
+            customer: { id: COMPANY, name: 'Own customer', managerUserId: actor.id },
+            products: [], canonical: null, mismatches: [], relatedEvidence: [],
+          },
+        };
         return { status: 'applying', lease: {}, preview: {
           id: poPayload.previewId, canonicalEntities: [],
           input: { ...poInput, files: reviewedFiles, normalizedReference: 'po-byte-1', sourceDocumentHash: contentHash },
-          files: reviewedFiles,
-          reconciliation: { unmatchedLineIds: ['po-line-1'] },
+          files: reviewedFiles, reconciliation,
         } };
       }),
       renewLease: jest.fn().mockResolvedValue(undefined), checkpointCanonical: jest.fn().mockResolvedValue(undefined),
@@ -231,8 +238,13 @@ describe('Customer PO direct apply byte admission before draft effects', () => {
   });
   it('retains the legitimate draft-only source flow', async () => {
     const fixture = graph(); const upload = file('source.pdf', 'application/pdf', fixtureBytes('sample.pdf'));
-    await fixture.service.apply(poApply, [{ fileId: 'original-1', file: upload }], actor);
+    await expect(fixture.service.apply(poApply, [{ fileId: 'original-1', file: upload }], actor))
+      .resolves.toEqual({ id: 'existing-result' });
     expect(fixture.salesOrders.createCustomerPoImportDraft).toHaveBeenCalledTimes(1);
     expect(fixture.attachments.uploadBinary.mock.calls[0][1]).toBe(upload);
+    expect(fixture.intake.completeApply).toHaveBeenCalledTimes(1);
+    expect(fixture.intake.completeApply).toHaveBeenCalledWith({}, actor, expect.objectContaining({
+      sourceFiles: [{ fileId: 'original-1', attachmentId: 'attachment' }],
+    }), undefined);
   });
 });

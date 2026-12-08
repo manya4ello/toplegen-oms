@@ -1,3 +1,4 @@
+import { registerCustomerPoTools } from './customer-po-tools.js';
 import { registerDocumentArtifactTools } from './document-artifact-tools.js';
 import { prepareSchema, lookupSchema, confirmSchema } from "./extraction-actions-schema.js";
 import { z } from "zod";
@@ -46,6 +47,7 @@ function registerTenantTools(server: McpServer, client: ToplegenClient): void {
     }),
   }, async ({side,...query}) => call(() => client.get(`/api/v1/analytics/trade/${side}`, {query})));
   registerDocumentArtifactTools(server, client);
+  registerCustomerPoTools(server, client);
   registerInventoryTools(server, client);
   registerParticipantTools(server, client);
   server.registerTool(
@@ -790,6 +792,25 @@ function registerTenantTools(server: McpServer, client: ToplegenClient): void {
     },
     async ({ id }) =>
       call(() => client.get(`/api/v1/sales-orders/${encodeURIComponent(id)}`)),
+  );
+
+  server.registerTool(
+    "update_sales_order_notes",
+    {
+      title: "Update sales order notes",
+      description: "Replace internal sales order notes after explicit user confirmation. Read the order with get_sales_order and use its order.notesUpdatedAt version. Requires sales_order.manage and sends Idempotency-Key.",
+      inputSchema: {
+        confirmed: z.literal(true),
+        id: z.string().min(1),
+        notes: z.string().max(30_000),
+        expectedUpdatedAt: z.string().datetime(),
+        idempotencyKey: z.string().max(160).optional(),
+      },
+    },
+    async ({ confirmed: _confirmed, id, idempotencyKey, ...input }) =>
+      call(() => client.patch(`/api/v1/sales-orders/${encodeURIComponent(id)}/notes`, input, {
+        idempotencyKey: idempotencyKey ?? client.makeIdempotencyKey("sales-order-notes"),
+      })),
   );
 
   server.registerTool(

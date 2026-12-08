@@ -184,7 +184,9 @@ export class SalesOrderStatusService {
         promisedDateOverdue:
           isLive &&
           Boolean(order.promisedDate) &&
-          new Date(order.promisedDate).getTime() < Date.now(),
+          (order.sourceType === 'customer_purchase_order'
+            ? order.promisedDate < new Date().toISOString().slice(0, 10)
+            : new Date(order.promisedDate).getTime() < Date.now()),
       },
       freshness: {
         orderUpdatedAt,

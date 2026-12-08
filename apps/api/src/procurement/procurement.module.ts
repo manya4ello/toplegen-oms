@@ -20,7 +20,7 @@ import {
   SUPPLIER_PDF_PARSER,
   SupplierDocumentExtractionService,
 } from './supplier-document-extraction.service';
-import { RemoteSupplierPdfParser } from './supplier-pdf-worker.client';
+import { configuredSupplierPdfParser } from './supplier-pdf-worker.client';
 import { SupplierResponseEvidenceService } from './supplier-response-evidence.service';
 import {
   OpenAiSupplierResponseOcrProvider,
@@ -71,12 +71,7 @@ import { SupplierQualificationController } from './supplier-qualification.contro
     SupplierInquiryDeliveryService,
     {
       provide: SUPPLIER_PDF_PARSER,
-      useFactory: () => {
-        const url = process.env.SUPPLIER_PDF_WORKER_URL?.trim();
-        const token = process.env.SUPPLIER_PDF_WORKER_TOKEN?.trim();
-        if (!url || !token) return undefined;
-        return new RemoteSupplierPdfParser({ url, token });
-      },
+      useFactory: configuredSupplierPdfParser,
     },
     SupplierDocumentExtractionService,
     {

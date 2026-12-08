@@ -1,4 +1,5 @@
 import { isHistoricalSalesOrder } from '../sales-orders/sales-order-history';
+import { effectivePromisedDate } from '../sales-orders/sales-order-promise';
 import { isOpenConfirmedOrder } from '../sales-orders/sales-order-working-state';
 import { Injectable } from '@nestjs/common';
 import { AlertsService } from '../alerts/alerts.service';
@@ -434,7 +435,8 @@ export class ReportsService {
     const todayMs = new Date(today).getTime();
 
     const lines = orders
-      .filter((o) => o.promisedDate < today)
+      .map(order => ({ ...order, promisedDate: effectivePromisedDate(order) }))
+      .filter(o => o.promisedDate && o.promisedDate < today)
       .map((o) => {
         const promisedMs = new Date(o.promisedDate).getTime();
         const daysOverdue = Math.floor((todayMs - promisedMs) / 86400000);
@@ -495,7 +497,7 @@ export class ReportsService {
           productName: line.productName ?? line.requestedText ?? '—',
           openQty,
           uom: line.uom ?? '',
-          promisedDate: order.promisedDate,
+          promisedDate: effectivePromisedDate(order),
         });
       }
     }

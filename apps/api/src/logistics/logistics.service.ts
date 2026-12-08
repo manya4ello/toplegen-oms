@@ -2,7 +2,7 @@ import { externalInboundSourceView, inboundSourceRecord } from './external-inbou
 import { byRevision, consumeQualityRelease, fingerprint, lockQualityOrder, lockQualityShipment,requireLegacyIssueIdentity } from './delivery-quality-controls';
 import type { CommitmentLine } from '../sales-orders/delivery-performance';
 import { assertLegacyPurchaseOrder, assertOperationalPurchaseOrder, assertOperationalShipment, type PurchaseOrderOrigin } from '../procurement/purchase-order-origin';
-import { assertOperationalSalesOrder } from '../sales-orders/sales-order-history';
+import { assertExecutableSalesOrder, assertOperationalSalesOrder } from '../sales-orders/sales-order-history';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   BadRequestException,
@@ -391,7 +391,7 @@ export class LogisticsService implements OnModuleInit {
       assertLegacyPurchaseOrder(po.purchaseOrder);
       if (po.linkedSalesOrder) {
         const source = await this.salesOrdersService.getSalesOrderWorkspace(po.linkedSalesOrder.id);
-        assertOperationalSalesOrder(source.order);
+        assertExecutableSalesOrder(source.order);
       }
       linkedPurchaseOrder = {
         id: po.purchaseOrder.id,
@@ -406,7 +406,7 @@ export class LogisticsService implements OnModuleInit {
         throw new BadRequestException('linkedSalesOrderId is required for outgoing shipment');
       }
       const so = await this.salesOrdersService.getSalesOrderWorkspace(req.linkedSalesOrderId);
-      assertOperationalSalesOrder(so.order);
+      assertExecutableSalesOrder(so.order);
       linkedSalesOrder = {
         id: so.order.id,
         orderNo: so.order.orderNo,
@@ -601,7 +601,7 @@ export class LogisticsService implements OnModuleInit {
 
     if (shipment.linkedSalesOrder) {
       const source = await this.salesOrdersService.getSalesOrderWorkspace(shipment.linkedSalesOrder.id);
-      assertOperationalSalesOrder(source.order);
+      assertExecutableSalesOrder(source.order);
     }
 
     const persistStatus = async (tx?: Prisma.TransactionClient) => {
@@ -691,7 +691,7 @@ export class LogisticsService implements OnModuleInit {
 
     if (shipment.linkedSalesOrder) {
       const source = await this.salesOrdersService.getSalesOrderWorkspace(shipment.linkedSalesOrder.id);
-      assertOperationalSalesOrder(source.order);
+      assertExecutableSalesOrder(source.order);
     }
     return this.workspaceBuilder.hydrateShipmentWorkspace(shipment);
   }
@@ -1730,7 +1730,7 @@ export class LogisticsService implements OnModuleInit {
 
     if (shipment.linkedSalesOrder) {
       const source = await this.salesOrdersService.getSalesOrderWorkspace(shipment.linkedSalesOrder.id);
-      assertOperationalSalesOrder(source.order);
+      assertExecutableSalesOrder(source.order);
     }
     return this.workspaceBuilder.hydrateShipmentWorkspace(shipment);
   }
@@ -1932,7 +1932,7 @@ export class LogisticsService implements OnModuleInit {
 
     if (shipment.linkedSalesOrder) {
       const source = await this.salesOrdersService.getSalesOrderWorkspace(shipment.linkedSalesOrder.id);
-      assertOperationalSalesOrder(source.order);
+      assertExecutableSalesOrder(source.order);
     }
     return this.workspaceBuilder.hydrateShipmentWorkspace(shipment);
   }
@@ -2039,7 +2039,7 @@ export class LogisticsService implements OnModuleInit {
 
     if (shipment.linkedSalesOrder) {
       const source = await this.salesOrdersService.getSalesOrderWorkspace(shipment.linkedSalesOrder.id);
-      assertOperationalSalesOrder(source.order);
+      assertExecutableSalesOrder(source.order);
     }
     return this.workspaceBuilder.hydrateShipmentWorkspace(shipment);
   }
@@ -2162,7 +2162,7 @@ export class LogisticsService implements OnModuleInit {
     await this.assertPurchaseOrderMutationBoundary(shipment, { legacyCommand: true, movesStock });
     if (shipment.linkedSalesOrder) {
       const source = await this.salesOrdersService.getSalesOrderWorkspace(shipment.linkedSalesOrder.id);
-      assertOperationalSalesOrder(source.order);
+      assertExecutableSalesOrder(source.order);
     }
     return this.workspaceBuilder.hydrateShipmentWorkspace(shipment);
   }
@@ -2736,7 +2736,7 @@ export class LogisticsService implements OnModuleInit {
     await this.assertPurchaseOrderMutationBoundary(record);
     if (record.linkedSalesOrder) {
       const source = await this.salesOrdersService.getSalesOrderWorkspace(record.linkedSalesOrder.id);
-      assertOperationalSalesOrder(source.order);
+      assertExecutableSalesOrder(source.order);
     }
     return record;
   }

@@ -51,6 +51,7 @@ function sample(schema: Record<string, any>): unknown {
       if (schema.format === "uuid") return "6f9619ff-8b86-4d01-b42d-00c04fc964ff";
       if (schema.format === "date-time" || schema.format === "datetime") return "2026-10-26T10:00:00.000Z";
       if (schema.format === "date") return "2026-10-26";
+      if (schema.contentEncoding === "base64" || schema.format === "base64") return "eA==";
       if (schema.format === "email") return "buyer@example.com";
       const candidates = ["6f9619ff-8b86-4d01-b42d-00c04fc964ff", "a".repeat(64), "2026-10-26T10:00:00.000Z",
         "2026-10-26", "EUR", "1", "x".repeat(Math.max(1, schema.minLength ?? 1))];
@@ -114,3 +115,10 @@ for (const authMode of ["tenant", "portal"] as const) {
     });
   });
 }
+
+it("publishes native and public customer PO routes for each controller prefix", () => {
+  for (const prefix of ["", "/api/v1"])
+    for (const [method,suffix] of [["POST","customer-po-import/preview"],["GET","customer-po-import/preview/:previewId"],
+      ["POST","customer-po-import/apply"],["POST",":orderId/customer-evidence"],["POST",":orderId/customer-resolution"]])
+      assert.ok(routes.some(r => r.method === method && r.route === prefix+"/sales-orders/"+suffix), prefix+"/"+suffix);
+});

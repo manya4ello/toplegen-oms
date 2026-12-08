@@ -66,6 +66,37 @@ describe('Public API contract (e2e)', () => {
         expect(res.body.requestId).toEqual(expect.any(String));
       }));
 
+  it('round-trips staff notes through the public and native sales order routes with revision checks', async () => {
+    const id = 'ffe00001-0000-0000-0000-000000000001';
+    const url = `/api/v1/sales-orders/${id}`;
+    const authenticated = `Bearer ${token}`;
+    const api = request(app.getHttpServer());
+    const { body: contract } = await api.get('/api/v1/openapi.json').expect(200);
+    const patch = contract.paths['/api/v1/sales-orders/{id}/notes'].patch;
+    expect(patch['x-required-permissions']).toEqual(['sales_order.manage']);
+    expect(patch.parameters).toContainEqual(expect.objectContaining({ name: 'Idempotency-Key', required: true }));
+    expect(patch.requestBody.content['application/json'].schema).toMatchObject({
+      required: ['notes', 'expectedUpdatedAt'], properties: { notes: { maxLength: 30_000 } },
+    });
+    const read = await api.get(url).set('Authorization', authenticated).expect(200);
+    const body = { notes: 'Synthetic internal sales order note', expectedUpdatedAt: read.body.order.notesUpdatedAt };
+    await api.patch(`${url}/notes`).set('Authorization', authenticated).send(body).expect(400);
+    await api.patch(`${url}/notes`).set('Authorization', `Bearer ${accountantToken}`)
+      .set('Idempotency-Key', 'e2e-sale-note-forbidden').send(body).expect(403);
+    const update = () => api.patch(`${url}/notes`).set('Authorization', authenticated)
+      .set('Idempotency-Key', 'e2e-sale-note-update').send(body).expect(200);
+    const { body: receipt } = await update();
+    expect(receipt).toMatchObject({ notes: body.notes, updatedAt: expect.any(String) });
+    expect((await update()).body).toEqual({ ...receipt, idempotentReplay: true });
+    const native = `/sales-orders/${id}`;
+    expect((await api.get(`${native}/workspace`).set('Authorization', authenticated).expect(200)).body.order)
+      .toMatchObject({ notes: body.notes, notesUpdatedAt: receipt.updatedAt });
+    await api.patch(`${native}/notes`).set('Authorization', authenticated)
+      .send({ ...body, notes: 'Stale edit' }).expect(409);
+    await api.patch(`${native}/notes`).set('Authorization', authenticated)
+      .send({ notes: '', expectedUpdatedAt: receipt.updatedAt }).expect(200);
+  });
+
   it('returns structured clarification for AI RFQ create when company is missing', () =>
     request(app.getHttpServer())
       .post('/api/v1/actions/rfqs/prepare')
