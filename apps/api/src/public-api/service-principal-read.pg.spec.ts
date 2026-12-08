@@ -29,6 +29,7 @@ import { SettingsService } from '../settings/settings.service';
 import { SalesOrdersService } from '../sales-orders/sales-orders.service';
 import { LanguagePolicyService } from '../document-generation/language-policy.service';
 
+// pg-contract-database: toplegen_service_principal_read
 if (process.env.SERVICE_PRINCIPAL_READ_PG_TESTS === 'true' && (!process.env.DATABASE_URL || process.env.DATABASE_URL !== process.env.TEST_POSTGRES_URL || !['localhost', '127.0.0.1'].includes(new URL(process.env.DATABASE_URL).hostname))) throw new Error('Explicit isolated PostgreSQL URLs required');
 const pg = process.env.SERVICE_PRINCIPAL_READ_PG_TESTS === 'true' && process.env.DATABASE_URL ? describe : describe.skip;
 jest.setTimeout(30_000);
@@ -211,7 +212,8 @@ pg('customer service-account reads over real PostgreSQL and HTTP', () => {
     await bindCustomer();
     await db.crmCompanyRole.create({ data: { companyId, roleType: 'supplier' } });
     const pureSupplier = await db.crmCompany.create({ data: { tenantId, legalName: 'HIDDEN supplier', displayName: 'HIDDEN supplier',
-      externalSource: 'icount', externalId: '77', roles: { create: { roleType: 'supplier' } } } });
+      externalSource: 'icount', externalId: 'sup_77', roles: { create: { roleType: 'supplier' } } } });
+    await db.crmCompany.update({ where: { id: foreignCompany }, data: { externalSource: 'icount', externalId: '77' } });
     const report = statementReport();
     report.clients.push(statementReport(foreignCompany, '88', '987654').clients[0]);
     Object.assign(report, { sourceClientCount: 2, attemptedCount: 2, entriesValidated: 2 });
@@ -254,7 +256,7 @@ pg('customer service-account reads over real PostgreSQL and HTTP', () => {
       .toMatchObject({ available: true, outcome: 'incomplete', receiptConfirmed: false, lastAttempt: { status: 'running', finishedAt: null } });
   });
 
-  it('revalidates current source identities and refuses ambiguous, supplier-prefixed or foreign-company bindings', async () => {
+  it('revalidates current source identities and keeps a valid statement after rejecting a duplicate binding', async () => {
     await db.externalSyncLog.deleteMany({ where: { tenantId } });
     await bindCustomer();
     await saveStatement({ clientLedger: statementReport() } as unknown as Prisma.InputJsonValue);
@@ -267,10 +269,11 @@ pg('customer service-account reads over real PostgreSQL and HTTP', () => {
       expect((await get(`/companies/${companyId}/customer-balances`).expect(200)).body.externalStatement).toBeNull();
     }
     await bindCustomer();
-    const duplicate = await db.crmCompany.create({ data: { tenantId, legalName: 'Another customer', displayName: 'Another customer',
-      externalSource: 'icount', externalId: '77', roles: { create: { roleType: 'customer' } } } });
-    expect((await get(`/companies/${companyId}/customer-balances`).expect(200)).body.externalStatement).toBeNull();
-    await db.crmCompany.delete({ where: { id: duplicate.id } });
+    await expect(db.crmCompany.create({ data: { tenantId, legalName: 'Another customer', displayName: 'Another customer',
+      externalSource: 'icount', externalId: '77', roles: { create: { roleType: 'customer' } } } }))
+      .rejects.toMatchObject({ code: 'P2002', meta: { target: ['tenantId', 'externalId'] } });
+    expect((await get(`/companies/${companyId}/customer-balances`).expect(200)).body.externalStatement)
+      .toMatchObject({ available: true, outcome: 'matched', sourceClientId: '77', source: { closing: '-100' }, receiptConfirmed: true });
     await saveStatement({ clientLedger: statementReport(foreignCompany, '77', '654321') } as unknown as Prisma.InputJsonValue,
       'done', '2026-11-04T05:00:00Z');
     const foreign = (await get(`/companies/${companyId}/customer-balances`).expect(200)).body.externalStatement;
@@ -280,6 +283,44 @@ pg('customer service-account reads over real PostgreSQL and HTTP', () => {
     await get(`/companies/${companyId}/customer-balances`).expect(404);
     await db.crmCompanyRole.create({ data: { companyId, roleType: 'customer' } });
     await get(`/companies/${companyId}/customer-balances`).set('Authorization', `Bearer ${humanToken}`).expect(403);
+  });
+
+  it('counts only customer bindings on a populated predecessor and withholds an ambiguous statement', async () => {
+    const [database] = await db.$queryRaw<{ name: string }[]>`SELECT current_database() AS name`;
+    const ownedClone = new RegExp(`^toplegen_service_principal_read_${process.ppid}_[a-z0-9]+$`);
+    const dedicatedUrl = /\/toplegen_service_principal_read(?:_[a-z0-9_]+)?$/.test(new URL(process.env.TEST_POSTGRES_URL!).pathname);
+    if (!dedicatedUrl || !database || !ownedClone.test(database.name)) {
+      throw new Error('Predecessor checks require the disposable database created by node scripts/deployment/run-postgres-contracts.mjs --only=service-principal-read.pg');
+    }
+    const supplierId = randomUUID(), duplicateId = randomUUID();
+    await db.externalSyncLog.deleteMany({ where: { tenantId } });
+    await bindCustomer();
+    await saveStatement({ clientLedger: statementReport() } as unknown as Prisma.InputJsonValue);
+    const [index] = await db.$queryRaw<{ indexdef: string }[]>`SELECT indexdef FROM pg_indexes
+      WHERE schemaname = current_schema() AND tablename = 'crm_companies' AND indexname = 'crm_companies_icount_identity_key'`;
+    if (!index) throw new Error('The migrated fixture must enforce iCount company uniqueness');
+
+    // The suite owns this disposable database. Reproduce the previous CRM
+    // index state without changing the schema seen by another suite.
+    await db.$executeRaw`DROP INDEX "crm_companies_icount_identity_key"`;
+    try {
+      const createBinding = (id: string, roleType: 'supplier' | 'customer') => db.crmCompany.create({ data: {
+        id, tenantId, legalName: 'Synthetic retained binding', displayName: 'Synthetic retained binding',
+        externalSource: 'icount', externalId: '77', roles: { create: { roleType } },
+      } });
+      await createBinding(supplierId, 'supplier');
+      await get(`/companies/${supplierId}/customer-balances`).expect(404);
+      const known = (await get(`/companies/${companyId}/customer-balances`).expect(200)).body;
+      expect(known.externalStatement).toMatchObject({ available: true, sourceClientId: '77', source: { closing: '-100' } });
+
+      await createBinding(duplicateId, 'customer');
+      expect((await get(`/companies/${companyId}/customer-balances`).expect(200)).body)
+        .toEqual({ ...known, externalStatement: null });
+      expect((await get(`/companies/${duplicateId}/customer-balances`).expect(200)).body.externalStatement).toBeNull();
+    } finally {
+      await db.crmCompany.deleteMany({ where: { tenantId, id: { in: [supplierId, duplicateId] } } });
+      await db.$executeRawUnsafe(index.indexdef);
+    }
   });
 
   const downloadPdf = (documentId: string, parentId = shipmentId) => get(`/shipments/${parentId}/documents/${documentId}/pdf`)

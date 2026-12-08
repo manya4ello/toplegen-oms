@@ -74,13 +74,13 @@ pg('admin statement labels are a current read projection only', () => {
     } finally { lookup.mockRestore(); }
   });
 
-  it('does not label/link an ambiguous or changed binding as a freshly confirmed customer', async () => {
-    const duplicate = await db.crmCompany.create({ data: { tenantId, legalName: 'Duplicate synthetic customer', displayName: 'DUPLICATE LABEL MUST NOT APPEAR',
-      externalSource: 'icount', externalId: '77', roles: { create: { roleType: 'customer' } } } });
+  it('rejects a duplicate identity and detects a replacement customer binding', async () => {
+    const data = { tenantId, legalName: 'Replacement', displayName: 'Replacement',
+      externalSource: 'icount', externalId: '77', roles: { create: { roleType: 'customer' } } };
+    await expect(db.crmCompany.create({ data })).rejects.toMatchObject({ code: 'P2002' });
+    await db.crmCompany.update({ where: { id: companyId }, data: { externalId: '999' } });
+    const replacement = await db.crmCompany.create({ data });
     try {
-      expect(presentations(await service().getLatestDocumentRun(tenantId))[0].presentation)
-        .toEqual({ binding: 'ambiguous', companyId: null, companyDisplayName: null });
-      await db.crmCompany.update({ where: { id: companyId }, data: { externalId: '999' } });
       expect(presentations(await service().getLatestDocumentRun(tenantId))[0].presentation)
         .toEqual({ binding: 'changed', companyId: null, companyDisplayName: null });
       const raw = await db.externalSyncLog.findUniqueOrThrow({ where: { id: logId } });
@@ -88,8 +88,8 @@ pg('admin statement labels are a current read projection only', () => {
       expect(await db.finBalanceEntry.count({ where: { tenantId } })).toBe(0);
       expect(await db.finBalanceEvent.count({ where: { tenantId } })).toBe(0);
     } finally {
+      await db.crmCompany.delete({ where: { id: replacement.id } });
       await db.crmCompany.update({ where: { id: companyId }, data: { externalId: '77' } });
-      await db.crmCompanyRole.deleteMany({ where: { companyId: duplicate.id } }); await db.crmCompany.delete({ where: { id: duplicate.id } });
     }
   });
 });

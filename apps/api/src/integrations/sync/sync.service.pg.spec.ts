@@ -25,6 +25,7 @@ pg('PR43 tenant identity and bounded single-instance sync', () => {
     if (db) {
       await db.externalSyncLog.deleteMany({ where: { tenantId: { in: tenants } } });
       await db.fiscalDocument.deleteMany({ where: { tenantId: { in: tenants } } });
+      await db.catalogProduct.deleteMany({ where: { tenantId: { in: tenants } } });
       await db.crmCompanyRole.deleteMany({ where: { company: { tenantId: { in: tenants } } } });
       await db.crmCompany.deleteMany({ where: { tenantId: { in: tenants } } }); await db.$disconnect();
     }
@@ -85,6 +86,137 @@ pg('PR43 tenant identity and bounded single-instance sync', () => {
     expect(history.find((row) => row.entityType === 'clients')).toMatchObject({ status: 'partial', recordsFailed: 1, errorNote: 'ICOUNT_CLIENT_DETAIL_INCOMPLETE' });
     expect(JSON.stringify(history)).not.toContain('PRIVATE PROVIDER FAILURE');
     expect(touchLastSync).not.toHaveBeenCalled();
+  });
+
+  it('atomically creates and refreshes a customer, supplier and product across concurrent imports', async () => {
+    const client = { client_id: '641', client_name: 'Synthetic buyer', vat_id: 'buyer-tax' };
+    const supplier = { supplier_id: '641', supplier_name: 'Synthetic supplier', vat_number: 'supplier-tax' };
+    const product = { item_id: '641', item_name: 'Synthetic part', sku: 'synthetic-641' };
+    const providers = {
+      authenticate: async () => ({}),
+      getClients: async () => ({ status: true, clients: [client] }),
+      getClientById: async () => ({ status: true, client }),
+      getSuppliers: async () => ({ status: true, suppliers: [supplier] }),
+      getItems: async () => ({ status: true, items: [product] }),
+    };
+    const sync = () => new SyncService(db, providers as never,
+      { getCredentials: jest.fn(), touchLastSync: jest.fn() } as never, { reloadFromPrisma: jest.fn() } as never);
+    const tenantId = tenants[0]!;
+    for (const entity of ['clients', 'suppliers', 'products'] as const) {
+      const results = await Promise.all([sync().runSync(tenantId, [entity]), sync().runSync(tenantId, [entity])]);
+      expect(results.flat().map(r => [r.recordsCreated, r.recordsUpdated, r.errorNote]).sort())
+        .toEqual([[0, 1, undefined], [1, 0, undefined]]);
+    }
+    const companies = await db.crmCompany.findMany({ where: { tenantId, externalId: { in: ['641', 'sup_641'] } }, include: { roles: true }, orderBy: { externalId: 'asc' } });
+    expect(companies.map(c => c.roles.map(r => r.roleType))).toEqual([['customer'], ['supplier']]);
+    const original = await db.catalogProduct.findFirstOrThrow({ where: { tenantId, externalId: '641' } });
+    await db.catalogProduct.update({ where: { id: original.id }, data: { locallyModified: true, defaultName: 'Local name' } });
+    expect((await sync().runSync(tenantId, ['products']))[0]).toMatchObject({ recordsSkipped: 1, recordsUpdated: 0 });
+    expect(await db.catalogProduct.findUnique({ where: { id: original.id } })).toMatchObject({ defaultName: 'Local name' });
+
+    // Same source IDs in the second tenant are independent. The native SKU itself is globally unique.
+    const foreign = tenants[1]!;
+    expect((await sync().runSync(foreign, ['clients']))[0]).toMatchObject({ recordsCreated: 1 });
+    expect((await sync().runSync(foreign, ['products']))[0]).toMatchObject({ recordsFailed: 1, recordsCreated: 0 });
+    product.sku = 'foreign-641';
+    expect((await sync().runSync(foreign, ['products']))[0]).toMatchObject({ recordsCreated: 1 });
+    expect(await db.catalogProduct.count({ where: { tenantId: { in: tenants }, externalId: '641' } })).toBe(2);
+
+    client.client_id = '642';
+    product.item_id = '642'; product.sku = 'synthetic-641';
+    for (const result of await sync().runSync(tenantId, ['clients', 'products'])) {
+      expect(result).toMatchObject({ recordsFailed: 1, errorNote: 'ICOUNT_IDENTITY_CONFLICT', recordsUpdated: 0 });
+    }
+    expect(await db.crmCompany.count({ where: { tenantId, externalId: '642' } })).toBe(0);
+    expect(await db.catalogProduct.count({ where: { tenantId, externalId: '642' } })).toBe(0);
+  });
+
+  it('claims only an unambiguous native card, preserving its ID and local fields', async () => {
+    const tenantId = tenants[0]!;
+    const localCompany = await db.crmCompany.create({ data: {
+      tenantId, legalName: 'Native buyer', displayName: 'Native buyer', taxId: 'native-tax', notes: 'Local notes',
+    } });
+    const localProduct = await db.catalogProduct.create({ data: {
+      tenantId, defaultName: 'Native part', internalCode: 'native-sku', baseUomCode: 'pcs', brandName: 'Local brand',
+    } });
+    const client = { client_id: '851', client_name: 'Imported buyer', vat_id: 'native-tax' };
+    const item = { item_id: '851', item_name: 'Imported part', sku: 'native-sku' };
+    const supplier = { supplier_id: '852', supplier_name: 'Imported supplier', vat_number: 'ambiguous-tax' };
+    const sync = new SyncService(db, {
+      authenticate: jest.fn(), getClients: async () => ({ status: true, clients: [client] }),
+      getClientById: async () => ({ status: true, client }), getItems: async () => ({ status: true, items: [item] }),
+      getSuppliers: async () => ({ status: true, suppliers: [supplier] }),
+    } as never, { getCredentials: jest.fn(), touchLastSync: jest.fn() } as never, { reloadFromPrisma: jest.fn() } as never);
+    for (const result of await sync.runSync(tenantId, ['clients', 'products'])) {
+      expect(result).toMatchObject({ recordsUpdated: 1, recordsCreated: 0 });
+    }
+    expect(await db.crmCompany.findUnique({ where: { id: localCompany.id } }))
+      .toMatchObject({ externalId: '851', notes: 'Local notes', legalName: 'Imported buyer' });
+    expect(await db.catalogProduct.findUnique({ where: { id: localProduct.id } }))
+      .toMatchObject({ externalId: '851', brandName: 'Local brand', defaultName: 'Imported part' });
+    client.vat_id = 'ambiguous-tax';
+    client.client_id = '852';
+    for (const [name, roleType] of [['Legacy customer', 'customer'], ['Legacy supplier', 'supplier']]) {
+      await db.crmCompany.create({ data: {
+        tenantId, legalName: name, displayName: name, taxId: client.vat_id, notes: name + ' notes',
+        roles: { create: { roleType } },
+      } });
+    }
+    const matchingCards = () => db.crmCompany.findMany({ where: { tenantId, taxId: client.vat_id }, orderBy: { id: 'asc' },
+      include: { roles: { orderBy: { roleType: 'asc' } } } });
+    const before = await matchingCards();
+    expect(before).toHaveLength(2);
+    const results = await sync.runSync(tenantId, ['clients', 'suppliers']);
+    expect(results.map(result => result.entityType)).toEqual(['clients', 'suppliers']);
+    for (const result of results) {
+      expect(result).toMatchObject({ recordsFailed: 1, errorNote: 'ICOUNT_IDENTITY_CONFLICT', recordsCreated: 0, recordsUpdated: 0 });
+    }
+    expect(await matchingCards()).toEqual(before);
+    expect(await db.crmCompany.count({ where: { tenantId, externalId: { in: ['852', 'sup_852'] } } })).toBe(0);
+  });
+
+  it('rolls back only the product row when an existing or concurrent native card owns its SKU', async () => {
+    const tenantId = tenants[0]!;
+    const nativeCard = (internalCode: string) => ({ tenantId, internalCode, defaultName: 'Native product', baseUomCode: 'pcs' });
+    const occupied = await db.catalogProduct.create({ data: nativeCard('occupied-sku') });
+    const blankCard = (externalId: string) => db.catalogProduct.create({ data: {
+      tenantId, externalSource: 'icount', externalId, defaultName: 'Original imported name', baseUomCode: 'pcs',
+    } });
+    const existing = await blankCard('sku-conflict-existing');
+    const raced = await blankCard('sku-conflict-raced');
+    const concurrentWriter = jest.fn(async () => db.catalogProduct.create({ data: nativeCard('raced-sku') }));
+    const withCompetingWriter = new Proxy(db, { get(target, property) {
+      if (property === '$transaction') return (operation: (tx: Prisma.TransactionClient) => Promise<unknown>) => target.$transaction((tx) => operation(new Proxy(tx, { get(transaction, member) {
+        if (member === 'catalogProduct') return new Proxy(transaction.catalogProduct, { get(model, method) {
+          if (method === 'updateMany') return async (args: Prisma.CatalogProductUpdateManyArgs) => {
+            if (args.where?.id === raced.id) await concurrentWriter();
+            return model.updateMany(args);
+          };
+          return Reflect.get(model, method, model);
+        } });
+        return Reflect.get(transaction, member, transaction);
+      } })));
+      const value = Reflect.get(target, property, target); return typeof value === 'function' ? value.bind(target) : value;
+    } });
+    const sync = new SyncService(withCompetingWriter, {
+      authenticate: jest.fn(),
+      getItems: async () => ({ status: true, items: [
+        { item_id: existing.externalId, item_name: 'Conflicting update', sku: occupied.internalCode },
+        { item_id: raced.externalId, item_name: 'Racing update', sku: 'raced-sku' },
+        { item_id: 'sku-conflict-following', item_name: 'Valid next item', sku: 'available-sku' },
+      ] }),
+    } as never, { getCredentials: jest.fn(), touchLastSync: jest.fn() } as never, { reloadFromPrisma: jest.fn() } as never);
+
+    const outcome = { recordsTotal: 3, recordsCreated: 1, recordsUpdated: 0, errorNote: 'ICOUNT_IDENTITY_CONFLICT' };
+    expect((await sync.runSync(tenantId, ['products']))[0]).toMatchObject({ ...outcome, recordsFailed: 2, receiptPersisted: true });
+    expect(await db.externalSyncLog.findFirst({ where: { tenantId, entityType: 'products' }, orderBy: { startedAt: 'desc' } }))
+      .toMatchObject({ ...outcome, status: 'partial' });
+    expect(concurrentWriter).toHaveBeenCalledTimes(1);
+    for (const row of [occupied, existing, raced, await concurrentWriter.mock.results[0]!.value]) {
+      expect(await db.catalogProduct.findUnique({ where: { id: row.id } })).toEqual(row);
+    }
+    expect(await db.catalogProduct.findFirst({ where: { tenantId, externalSource: 'icount', externalId: 'sku-conflict-following' } }))
+      .toMatchObject({ defaultName: 'Valid next item', internalCode: 'available-sku' });
   });
 
   it('stores the same provider identity independently per tenant and refreshes one without replacing either identity', async () => {

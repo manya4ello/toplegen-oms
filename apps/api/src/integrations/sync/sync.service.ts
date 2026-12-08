@@ -3,14 +3,8 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
 import { CompaniesService } from '../../companies/companies.service';
 import { ICountClient, validICountClientId } from '../icount/icount.client';
-import {
-  mapICountClientToCompany,
-  mapICountDocToFiscal,
-  mapICountItemToProduct,
-  mapICountSupplierToCompany,
-  mergeICountClientIntoCompany,
-  mergeICountItemIntoProduct,
-} from '../icount/icount.mapper';
+import { mapICountDocToFiscal } from '../icount/icount.mapper';
+import { upsertICountCompany, upsertICountProduct } from './icount-master-data';
 import { IntegrationConfigService } from '../config/integration-config.service';
 import { icountFinancialState } from '../icount/icount-document';
 import type { DocumentSyncReport, SyncEntityType, SyncResult } from './sync.types';
@@ -214,63 +208,14 @@ export class SyncService {
     const clients = details.filter((client): client is NonNullable<typeof client> => client !== null);
     const failed = listClients.length - clients.length;
 
-    let created = 0;
-    let updated = 0;
-    let skipped = 0;
-
+    const counts = { created: 0, updated: 0, skipped: 0, conflict: 0 };
     for (const c of clients) {
-      const existing = await this.prisma.crmCompany.findFirst({
-        where: {
-          tenantId,
-          externalId: c.client_id,
-          externalSource: 'icount',
-        },
-      });
-
-      if (!existing) {
-        // Try to match by taxId before creating new
-        const taxId = c.vat_id ?? c.vat_number;
-        const byTax = taxId
-          ? await this.prisma.crmCompany.findFirst({ where: { tenantId, taxId } })
-          : null;
-
-        if (byTax) {
-          if (byTax.locallyModified) {
-            skipped++;
-            continue;
-          }
-          await this.prisma.crmCompany.update({
-            where: { id: byTax.id },
-            data: {
-              externalId: c.client_id,
-              externalSource: 'icount',
-              ...mergeICountClientIntoCompany(byTax as Record<string, unknown>, c),
-            },
-          });
-          // Ensure customer role
-          await this.ensureRole(byTax.id, 'customer');
-          updated++;
-        } else {
-          const data = mapICountClientToCompany(c, tenantId);
-          const company = await this.prisma.crmCompany.create({ data });
-          await this.ensureRole(company.id, 'customer');
-          created++;
-        }
-      } else {
-        if (existing.locallyModified) {
-          skipped++;
-          continue;
-        }
-        await this.prisma.crmCompany.update({
-          where: { id: existing.id },
-          data: mergeICountClientIntoCompany(existing as Record<string, unknown>, c),
-        });
-        await this.ensureRole(existing.id, 'customer');
-        updated++;
-      }
+      const outcome = await upsertICountCompany(this.prisma, tenantId, { role: 'customer', row: c });
+      counts[outcome]++;
     }
+    const { created, updated, skipped, conflict } = counts;
 
-    this.logger.log(`Sync clients: total=${listClients.length} created=${created} updated=${updated} skipped=${skipped} failed=${failed}`);
+    this.logger.log(`Sync clients: total=${listClients.length} created=${created} updated=${updated} skipped=${skipped} failed=${failed + conflict}`);
     return {
       entityType: 'clients',
       provider: PROVIDER,
@@ -278,7 +223,8 @@ export class SyncService {
       recordsCreated: created,
       recordsUpdated: updated,
       recordsSkipped: skipped,
-      ...(failed ? { recordsFailed: failed, errorNote: 'ICOUNT_CLIENT_DETAIL_INCOMPLETE' } : {}),
+      ...(failed || conflict ? { recordsFailed: failed + conflict,
+        errorNote: conflict ? 'ICOUNT_IDENTITY_CONFLICT' : 'ICOUNT_CLIENT_DETAIL_INCOMPLETE' } : {}),
       durationMs: Date.now() - t0,
     };
   }
@@ -293,47 +239,14 @@ export class SyncService {
       ? res.suppliers
       : Object.values(res.suppliers ?? {});
 
-    let created = 0;
-    let updated = 0;
-    let skipped = 0;
-
+    const counts = { created: 0, updated: 0, skipped: 0, conflict: 0 };
     for (const s of suppliers) {
-      const existing = await this.prisma.crmCompany.findFirst({
-        where: { tenantId, externalId: `sup_${s.supplier_id}`, externalSource: 'icount' },
-      });
-
-      if (!existing) {
-        const byTax = s.vat_number
-          ? await this.prisma.crmCompany.findFirst({ where: { tenantId, taxId: s.vat_number } })
-          : null;
-
-        if (byTax) {
-          if (byTax.locallyModified) { skipped++; continue; }
-          await this.prisma.crmCompany.update({
-            where: { id: byTax.id },
-            data: { externalId: `sup_${s.supplier_id}`, externalSource: 'icount', externalSyncedAt: new Date() },
-          });
-          await this.ensureRole(byTax.id, 'supplier');
-          updated++;
-        } else {
-          const data = mapICountSupplierToCompany(s, tenantId);
-          data.externalId = `sup_${s.supplier_id}`; // prefix to avoid id collision with clients
-          const company = await this.prisma.crmCompany.create({ data });
-          await this.ensureRole(company.id, 'supplier');
-          created++;
-        }
-      } else {
-        if (existing.locallyModified) { skipped++; continue; }
-        await this.prisma.crmCompany.update({
-          where: { id: existing.id },
-          data: { externalSyncedAt: new Date() },
-        });
-        await this.ensureRole(existing.id, 'supplier');
-        updated++;
-      }
+      const outcome = await upsertICountCompany(this.prisma, tenantId, { role: 'supplier', row: s });
+      counts[outcome]++;
     }
+    const { created, updated, skipped, conflict } = counts;
 
-    this.logger.log(`Sync suppliers: total=${suppliers.length} created=${created} updated=${updated} skipped=${skipped}`);
+    this.logger.log(`Sync suppliers: total=${suppliers.length} created=${created} updated=${updated} skipped=${skipped} failed=${conflict}`);
     return {
       entityType: 'suppliers',
       provider: PROVIDER,
@@ -341,6 +254,7 @@ export class SyncService {
       recordsCreated: created,
       recordsUpdated: updated,
       recordsSkipped: skipped,
+      ...(conflict ? { recordsFailed: conflict, errorNote: 'ICOUNT_IDENTITY_CONFLICT' } : {}),
       durationMs: Date.now() - t0,
     };
   }
@@ -355,49 +269,14 @@ export class SyncService {
       ? res.items
       : Object.values(res.items ?? {});
 
-    let created = 0;
-    let updated = 0;
-    let skipped = 0;
-
+    const counts = { created: 0, updated: 0, skipped: 0, conflict: 0 };
     for (const item of items) {
-      const existing = await this.prisma.catalogProduct.findFirst({
-        where: { tenantId, externalId: item.item_id, externalSource: 'icount' },
-      });
-
-      if (!existing) {
-        // Try to match by sku/internalCode
-        const bySku = item.sku
-          ? await this.prisma.catalogProduct.findFirst({ where: { tenantId, internalCode: item.sku } })
-          : null;
-
-        if (bySku) {
-          if (bySku.locallyModified) { skipped++; continue; }
-          await this.prisma.catalogProduct.update({
-            where: { id: bySku.id },
-            data: {
-              externalId: item.item_id,
-              externalSource: 'icount',
-              ...mergeICountItemIntoProduct(bySku as Record<string, unknown>, item),
-            },
-          });
-          updated++;
-        } else {
-          await this.prisma.catalogProduct.create({
-            data: mapICountItemToProduct(item, tenantId),
-          });
-          created++;
-        }
-      } else {
-        if (existing.locallyModified) { skipped++; continue; }
-        await this.prisma.catalogProduct.update({
-          where: { id: existing.id },
-          data: mergeICountItemIntoProduct(existing as Record<string, unknown>, item),
-        });
-        updated++;
-      }
+      const outcome = await upsertICountProduct(this.prisma, tenantId, item);
+      counts[outcome]++;
     }
+    const { created, updated, skipped, conflict } = counts;
 
-    this.logger.log(`Sync products: total=${items.length} created=${created} updated=${updated} skipped=${skipped}`);
+    this.logger.log(`Sync products: total=${items.length} created=${created} updated=${updated} skipped=${skipped} failed=${conflict}`);
     return {
       entityType: 'products',
       provider: PROVIDER,
@@ -405,6 +284,7 @@ export class SyncService {
       recordsCreated: created,
       recordsUpdated: updated,
       recordsSkipped: skipped,
+      ...(conflict ? { recordsFailed: conflict, errorNote: 'ICOUNT_IDENTITY_CONFLICT' } : {}),
       durationMs: Date.now() - t0,
     };
   }
@@ -583,14 +463,6 @@ export class SyncService {
   }
 
   // ── Helpers ───────────────────────────────────────────────────────────────
-
-  private async ensureRole(companyId: string, roleType: string): Promise<void> {
-    await this.prisma.crmCompanyRole.upsert({
-      where: { companyId_roleType: { companyId, roleType } },
-      create: { companyId, roleType },
-      update: {},
-    });
-  }
 
   // ── Logs ──────────────────────────────────────────────────────────────────
 

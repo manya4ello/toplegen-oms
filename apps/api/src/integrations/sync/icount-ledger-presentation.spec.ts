@@ -31,3 +31,14 @@ it('does not query CRM or echo an unvalidated ledger child', async () => {
   expect(findMany).not.toHaveBeenCalled();
   expect(output[0].reportJson).toEqual({ clientLedger: null });
 });
+
+it('withholds the customer label when a legacy snapshot contains two bindings', async () => {
+  const findMany = jest.fn().mockResolvedValue([
+    { id: 'company-77', externalId: '77', displayName: 'First' },
+    { id: 'other', externalId: '77', displayName: 'Second' },
+  ]);
+  const [log] = await presentAdminLedgerLogs({ crmCompany: { findMany } } as never, 'tenant', [row(['77'])]);
+  expect(log?.reportJson).toMatchObject({ clientLedger: { clients: [
+    { presentation: { binding: 'ambiguous', companyId: null, companyDisplayName: null } },
+  ] } });
+});

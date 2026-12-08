@@ -8,7 +8,7 @@ export interface SyncResult {
   recordsUpdated: number;
   recordsSkipped: number;
   /**
-   * Records that could not be read completely from iCount and were left
+   * Records that could not be read or safely matched to a local identity and were left
    * untouched. A non-zero value makes the run `partial`, not `done` (#36).
    */
   recordsFailed?: number;

@@ -10,6 +10,8 @@ function deferred<T>() {
 function harness(icount: Record<string, jest.Mock>) {
   const logs: Array<Record<string, unknown>> = [];
   const prisma = {
+    $transaction: jest.fn(),
+    $executeRaw: jest.fn(),
     externalSyncLog: {
       create: jest.fn(async ({ data }: { data: Record<string, unknown> }) => { const row = { id: `log-${logs.length}`, ...data }; logs.push(row); return row; }),
       update: jest.fn(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
@@ -17,9 +19,11 @@ function harness(icount: Record<string, jest.Mock>) {
       }),
       findMany: jest.fn(async () => logs),
     },
-    crmCompany: { findFirst: jest.fn(), update: jest.fn(), create: jest.fn(async ({ data }: { data: { id: string } }) => data) },
+    crmCompany: { findFirst: jest.fn(), findMany: jest.fn().mockResolvedValue([]),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }), createMany: jest.fn().mockResolvedValue({ count: 1 }) },
     crmCompanyRole: { upsert: jest.fn() },
   };
+  prisma.$transaction.mockImplementation(fn => fn(prisma));
   const client = { authenticate: jest.fn().mockResolvedValue({ apiToken: 'synthetic-token' }), ...icount };
   const config = { getCredentials: jest.fn().mockResolvedValue({ apiToken: 'synthetic-token' }), touchLastSync: jest.fn() };
   const service = new SyncService(prisma as never, client as never, config as never, { reloadFromPrisma: jest.fn() } as never);
@@ -42,7 +46,7 @@ describe('iCount full client reads and single-instance exclusion', () => {
     const h = harness({ getClients: jest.fn().mockResolvedValue({ status: true, clients: [{ client_id: '7', client_name: 'Short' }] }), getClientById: jest.fn(detail) });
     h.prisma.crmCompany.findFirst.mockResolvedValue({ id: 'co-1', city: 'Haifa', email: 'synthetic@example.invalid' });
     const [result] = await h.service.runSync(TENANT, ['clients']);
-    expect(h.prisma.crmCompany.findFirst).not.toHaveBeenCalled(); expect(h.prisma.crmCompany.update).not.toHaveBeenCalled(); expect(h.prisma.crmCompany.create).not.toHaveBeenCalled();
+    expect(h.prisma.crmCompany.findFirst).not.toHaveBeenCalled(); expect(h.prisma.crmCompany.updateMany).not.toHaveBeenCalled(); expect(h.prisma.crmCompany.createMany).not.toHaveBeenCalled();
     expect(result).toMatchObject({ recordsTotal: 1, recordsCreated: 0, recordsUpdated: 0, recordsFailed: 1, receiptPersisted: true, errorNote: 'ICOUNT_CLIENT_DETAIL_INCOMPLETE' });
     expect(h.logs[0]).toMatchObject({ status: 'partial', recordsTotal: 1, errorNote: 'ICOUNT_CLIENT_DETAIL_INCOMPLETE' });
     expect(JSON.stringify(h.logs)).not.toMatch(/PRIVATE|Wrong identity/); expect(h.config.touchLastSync).not.toHaveBeenCalled();
@@ -70,7 +74,7 @@ describe('iCount full client reads and single-instance exclusion', () => {
     h.prisma.crmCompany.findFirst.mockResolvedValue({ id: 'existing-tax-match', city: 'Haifa', taxId: 'SYNTHETIC-TAX' });
     const [result] = await h.service.runSync(TENANT, ['clients']);
     expect(h.client.getClientById).not.toHaveBeenCalled();
-    expect(h.prisma.crmCompany.findFirst).not.toHaveBeenCalled(); expect(h.prisma.crmCompany.update).not.toHaveBeenCalled(); expect(h.prisma.crmCompany.create).not.toHaveBeenCalled();
+    expect(h.prisma.crmCompany.findFirst).not.toHaveBeenCalled(); expect(h.prisma.crmCompany.updateMany).not.toHaveBeenCalled(); expect(h.prisma.crmCompany.createMany).not.toHaveBeenCalled();
     expect(result).toMatchObject({ recordsTotal: 1, recordsFailed: 1, recordsCreated: 0, recordsUpdated: 0, errorNote: 'ICOUNT_CLIENT_DETAIL_INCOMPLETE', receiptPersisted: true });
     expect(h.logs[0]).toMatchObject({ status: 'partial', errorNote: 'ICOUNT_CLIENT_DETAIL_INCOMPLETE' });
     expect(h.config.touchLastSync).not.toHaveBeenCalled();
@@ -80,7 +84,7 @@ describe('iCount full client reads and single-instance exclusion', () => {
       getClientById: jest.fn().mockResolvedValue({ status: true, client: { client_id: '7', client_name: 'Full', city: 'Haifa', country: 'IL' } }) });
     h.prisma.crmCompany.findFirst.mockResolvedValue({ id: 'co-1', locallyModified: false });
     expect((await h.service.runSync(TENANT, ['clients']))[0].receiptPersisted).toBe(true);
-    expect(h.prisma.crmCompany.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ city: 'Haifa', countryCode: 'IL' }) }));
+    expect(h.prisma.crmCompany.updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ city: 'Haifa', countryCode: 'IL' }) }));
     expect(h.config.touchLastSync).toHaveBeenCalledTimes(1);
     expect(h.prisma.externalSyncLog.update.mock.invocationCallOrder[0]).toBeLessThan(h.config.touchLastSync.mock.invocationCallOrder[0]!);
   });

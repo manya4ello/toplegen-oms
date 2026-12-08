@@ -9,6 +9,7 @@ type Json = Prisma.InputJsonValue;
 
 // ── Company (client) ──────────────────────────────────────────────────────────
 
+// CrmCompany has no email column. Contact/channel addresses have separate ownership.
 export function mapICountClientToCompany(c: ICountClient, tenantId: string) {
   return {
     id: randomUUID(),
@@ -16,7 +17,6 @@ export function mapICountClientToCompany(c: ICountClient, tenantId: string) {
     legalName: c.company_name?.trim() || c.client_name,
     displayName: c.business_name ?? c.company_name?.trim() ?? c.client_name,
     taxId: c.vat_id ?? c.vat_number ?? null,
-    email: c.email ?? c.client_email ?? null,
     managerName: c.contact_person ?? null,
     city: c.city ?? null,
     countryCode: c.country ?? null,
@@ -37,7 +37,6 @@ export function mergeICountClientIntoCompany(
     legalName: c.company_name?.trim() || c.client_name,
     displayName: c.business_name ?? c.company_name?.trim() ?? c.client_name,
     taxId: c.vat_id ?? c.vat_number ?? null,
-    email: c.email ?? c.client_email ?? null,
     managerName: c.contact_person ?? null,
     city: c.city ?? null,
     countryCode: c.country ?? null,

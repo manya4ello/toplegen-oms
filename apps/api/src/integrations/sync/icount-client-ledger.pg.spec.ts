@@ -113,7 +113,7 @@ pg('external iCount statement summary persistence', () => {
     expect(await db.finBalanceEntry.count({ where: { tenantId } })).toBe(0);
   });
 
-  it('rejects unmapped, supplier-only and ambiguous customer identities without CRM creation', async () => {
+  it('rejects unmapped, supplier-only and duplicate customer identities without CRM creation', async () => {
     const before = await db.crmCompany.count({ where: { tenantId } });
     getLedgerClientIds.mockResolvedValue(['99']); getClientLedger.mockResolvedValue(statement('99'));
     expect((await service().runSync(tenantId, ['documents']))[0].report?.clientLedger?.clients[0])
@@ -123,10 +123,8 @@ pg('external iCount statement summary persistence', () => {
     try {
       expect((await service().runSync(tenantId, ['documents']))[0].report?.clientLedger?.clients[0]).toMatchObject({ mapping: 'not_customer' });
       await db.crmCompanyRole.create({ data: { companyId: extra.id, roleType: 'customer' } });
-      await db.crmCompany.update({ where: { id: extra.id }, data: { externalId: '88' } });
-      getLedgerClientIds.mockResolvedValue(['88']); getClientLedger.mockResolvedValue(statement('88'));
-      expect((await service().runSync(tenantId, ['documents']))[0].report?.clientLedger?.clients[0])
-        .toMatchObject({ mapping: 'ambiguous', companyId: null, outcome: 'incomplete' });
+      await expect(db.crmCompany.update({ where: { id: extra.id }, data: { externalId: '88' } }))
+        .rejects.toMatchObject({ code: 'P2002' });
       expect(await db.crmCompany.count({ where: { tenantId } })).toBe(before + 1);
     } finally { await db.crmCompanyRole.deleteMany({ where: { companyId: extra.id } }); await db.crmCompany.delete({ where: { id: extra.id } }); }
     expect(touchLastSync).not.toHaveBeenCalled();

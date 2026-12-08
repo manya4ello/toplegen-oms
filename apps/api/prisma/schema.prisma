@@ -390,6 +390,7 @@ model CrmCompany {
   @@index([legalName])
   @@index([displayName])
   @@index([taxId])
+  // The SQL migration enforces tenant/externalId uniqueness for iCount rows only.
   @@index([externalId, externalSource])
   @@index([legalNameLatin])
   @@index([communicationLanguage])
@@ -545,6 +546,7 @@ model CatalogProduct {
   @@index([defaultName])
   @@index([manufacturerPartNumber])
   @@index([lifecycleStatus])
+  // The SQL migration enforces tenant/externalId uniqueness for iCount rows only.
   @@index([externalId, externalSource])
   @@map("catalog_products")
 }

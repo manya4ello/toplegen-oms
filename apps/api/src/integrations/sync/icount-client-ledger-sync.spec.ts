@@ -14,6 +14,14 @@ describe('bounded read-only statement collection', () => {
   });
   const collect = (d: ReturnType<typeof dependencies>) => collectClientLedger(d.db as never, d.client as never, { cid: 'synthetic' }, 'tenant', '2026-10-01', '2026-10-31');
 
+  it('rejects an ambiguous customer mapping from a legacy database', async () => {
+    const d = dependencies(['88']);
+    d.db.crmCompany.findMany.mockResolvedValue(['first', 'second'].map(id => ({
+      id, externalId: '88', roles: [{ roleType: 'customer' }],
+    })));
+    expect(await collect(d)).toMatchObject({ clients: [{ mapping: 'ambiguous', companyId: null, outcome: 'incomplete' }] });
+  });
+
   it('keeps an over-limit source population count explicit without requesting a partial ledger set', async () => {
     const d = dependencies([]); d.client.getLedgerClientIds.mockRejectedValue(new LedgerClientLimitError(201));
     const result = await collect(d);
