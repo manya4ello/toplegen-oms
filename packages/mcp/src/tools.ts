@@ -65,14 +65,41 @@ export function registerToplegenTools(
 function registerTenantTools(server: McpServer, client: ToplegenClient): void {
   server.registerTool("trade_analytics", {
     title: "Analyse sales or purchases",
-    description: "Read grouped trade or its supporting document lines, using historical ILS rates. Buying data requires a permitted human token. Unknown amounts or rates remain explicit. Sales without a source date are counted by the record's UTC creation day on the commitment basis and marked as undated.",
+    description: "Read grouped trade or its supporting document lines, using historical ILS rates. Buying data requires a permitted human token. Missing amounts, currencies and rates are reported separately. Fact rows include the actual ILS rate, rate date, source and basis. Sales without a source date are counted by the record's UTC creation day on the commitment basis and marked as undated.",
     inputSchema: z.strictObject({
       side: z.enum(["sales", "purchases"]), from: z.string().date().optional(), to: z.string().date().optional(),
       basis: z.enum(["commitment", "invoices"]).optional(), by: z.enum(["company","month","product","brand","category","manager","country","currency"]).optional(),
       productKey:z.string().optional(), compare: z.enum(["period","year"]).optional(), rank: z.literal("others").optional(), view: z.enum(["summary","facts","dashboard","profile"]).optional(), companyId: z.string().uuid().optional(), group: z.string().optional(),
+      coverage: z.enum(["missing_rate", "missing_currency", "missing_amount"]).optional(),
+      amountIssue: z.enum(["missing_trd_price", "missing_quantity", "missing_line_amount", "missing_document_amount"]).optional(),
       q: z.string().optional(), limit: z.number().int().min(1).max(500).optional(), offset: z.number().int().min(0).optional(),
     }),
   }, async ({side,...query}) => call(() => client.get(`/api/v1/analytics/trade/${side}`, {query})));
+  const meetingPeriod = {
+    period: z.enum(["week", "month", "quarter", "year"]).default("week"),
+    anchor: z.string().date().optional(),
+    includeUat: z.boolean().optional(),
+  };
+  server.registerTool("get_meeting_report", {
+    title: "Read the meeting report",
+    description: "Read the selected Jerusalem calendar period and the preceding period. Returns original-currency and ILS totals, data gaps, and source availability. Excludes UAT by default. Requires a permitted employee token.",
+    annotations: { readOnlyHint: true },
+    inputSchema: z.strictObject(meetingPeriod),
+  }, async query => call(() => client.get("/api/v1/analytics/meeting", { query })));
+  server.registerTool("list_meeting_report_rows", {
+    title: "Read meeting report source records",
+    description: "Read authorized source rows for the selected period, comparison or undated section. Optionally choose a funnel stage or filter missing dates, amounts, currencies, rates or review flags. Use the same period, anchor and includeUat as the meeting report.",
+    annotations: { readOnlyHint: true },
+    inputSchema: z.strictObject({
+      ...meetingPeriod,
+      section: z.enum(["shipments", "purchases", "funnel"]),
+      comparison: z.enum(["current", "previous", "unallocated"]),
+      stage: z.enum(["rfq", "quote", "order"]).optional(),
+      issue: z.enum(["missing_date", "missing_amount", "missing_currency", "missing_rate", "review"]).optional(),
+      offset: z.number().int().nonnegative().optional(),
+      limit: z.number().int().min(1).max(200).optional(),
+    }),
+  }, async query => call(() => client.get("/api/v1/analytics/meeting/rows", { query })));
   registerDocumentArtifactTools(server, client);
   registerCustomerPoTools(server, client);
   registerInventoryTools(server, client);

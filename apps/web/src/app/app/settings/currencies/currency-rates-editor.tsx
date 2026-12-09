@@ -6,7 +6,10 @@ import type { CurrencyRatesWorkspace } from '@/lib/domain';
 
 const SOURCE_LABELS: Record<string, string> = {
   manual: 'Manual',
-  bank_of_israel: 'Bank of Israel',
+  bank_of_israel: 'Bank of Israel (stored date)',
+  bank_of_israel_published: 'Bank of Israel (publication date)',
+  bank_of_israel_observed: 'Bank of Israel (observation date)',
+  open_exchange_rates_published: 'open.er-api (publication date)',
   ecb: 'ECB',
 };
 
@@ -93,7 +96,7 @@ export function CurrencyRatesEditor({ workspace }: { workspace: CurrencyRatesWor
           <div>
             <p className="font-mono text-xs uppercase tracking-[0.22em] text-cyan-900 dark:text-cyan-300">Automatic update</p>
             <h2 className="mt-2 text-lg font-semibold text-text-1">Bank of Israel</h2>
-            <p className="mt-1 text-sm text-text-2">Fetches USD/ILS and EUR/ILS for today.</p>
+            <p className="mt-1 text-sm text-text-2">Fetches the latest Bank of Israel rates and shows their publication or observation date.</p>
           </div>
           <button
             onClick={handleFetch}

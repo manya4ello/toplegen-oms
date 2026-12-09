@@ -8,19 +8,29 @@ import { Prisma } from '@prisma/client';
 import type { AuthUser } from '../auth/auth.types';
 import { companyVisibilityWhere } from '../companies/company-visibility';
 import { TenantContextService } from '../common/tenant-context.service';
-import { CurrenciesService } from '../currencies/currencies.service';
+import {
+  CurrenciesService,
+  type ReportRate,
+  type ReportRateBasis,
+} from '../currencies/currencies.service';
 import { PrismaService } from '../database/prisma.service';
 import {
   decimal,
   reconcileTradeDocuments,
   reconcileTradeLines,
   tradeLines,
+  type TradeAmountIssue,
   type TradeDocument,
+  type TradeFxIssue,
   type TradeSide,
 } from './trade-facts';
 
 import { marginAnalytics, type MarginSource } from './margin-analytics';
-import { countUndatedSales, type Dimension } from './analytics-slice';
+import {
+  countUndatedSales,
+  tradeMoneyCoverage,
+  type Dimension,
+} from './analytics-slice';
 import { customerAnalytics } from './customer-analytics';
 import {
   purchaseOwnerWhere,
@@ -29,6 +39,11 @@ import {
 import { remainingPurchaseLines } from './purchase-analytics';
 
 export type AnalyticsQuery = Record<string, string | undefined>;
+export type TradeFactOptions = {
+  eligible?: (document: TradeDocument) => boolean;
+  includeUndatedDocuments?: boolean;
+  includeSelectedDocuments?: boolean;
+};
 export function parseDate(value: string) {
   const date = new Date(value + 'T00:00:00Z');
   if (
@@ -73,7 +88,7 @@ export interface TradeFact {
   number: string;
   href: string;
   date: string;
-  dateSource?: 'record_created_at';
+  dateSource?: TradeDocument['dateSource'];
   companyId: string | null;
   company: string;
   manager: string | null;
@@ -86,12 +101,43 @@ export interface TradeFact {
   quantity: string | null;
   uom: string | null;
   amount: string | null;
+  amountIssue?: TradeAmountIssue;
   currency: string;
   baseAmount: string | null;
   rate: string | null;
   rateDate: string | null;
+  rateBasis?: ReportRateBasis | null;
+  rateSource?: string | null;
+  fxIssue?: TradeFxIssue;
   possibleDuplicate: boolean;
 }
+function conversion(
+  amount: string | null,
+  currency: string,
+  evidence: ReportRate | null,
+) {
+  const value = amount === null ? null : new Prisma.Decimal(amount);
+  const needsFx = value !== null && !value.isZero();
+  return {
+    rate: evidence?.rate ?? null,
+    rateDate: evidence?.rateDate ?? null,
+    rateBasis: evidence?.basis ?? null,
+    rateSource: evidence?.source ?? null,
+    baseAmount: value?.isZero()
+      ? '0'
+      : evidence && value
+        ? value.times(evidence.rate).toFixed()
+        : null,
+    ...(!evidence && needsFx
+      ? {
+          fxIssue: /^[a-z]{3}$/i.test(currency.trim())
+            ? ('missing_rate' as const)
+            : ('missing_currency' as const),
+        }
+      : {}),
+  };
+}
+
 const hrefFor = (doc: TradeDocument) =>
   '/app/' +
   { SO: 'sales-orders', PO: 'purchase-orders', TRD: 'trade-records' }[
@@ -108,7 +154,7 @@ export class TradeAnalyticsService {
     private readonly fx: CurrenciesService,
   ) {}
 
-  async facts(actor: AuthUser, side: TradeSide, query: AnalyticsQuery) {
+  async facts(actor: AuthUser, side: TradeSide, query: AnalyticsQuery, options: TradeFactOptions = {}) {
     if (side !== 'sales' && side !== 'purchases')
       throw new BadRequestException('Unknown trade side');
     requireTradeRead(actor, side);
@@ -133,13 +179,8 @@ export class TradeAnalyticsService {
       !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(query.companyId)
     )
       throw new BadRequestException('Invalid company ID');
-    const documents = await this.documents(
-      tenantId,
-      side,
-      actor,
-      own,
-      query.companyId,
-    );
+    const candidates = await this.documents(tenantId, side, actor, own, query.companyId);
+    const documents = options.eligible ? candidates.filter(options.eligible) : candidates;
     const reconciled = reconcileTradeDocuments(documents);
     const dateLess = reconciled.documents.filter(
       (d) => !d.date && (!query.companyId || d.companyId === query.companyId),
@@ -241,7 +282,7 @@ export class TradeAnalyticsService {
           number: doc.number,
           href: hrefFor(doc),
           date: doc.date,
-          ...(doc.dateSource ? { dateSource: doc.dateSource } : {}),
+          ...(doc.dateSource && (options.includeSelectedDocuments || doc.dateSource === 'record_created_at') ? { dateSource: doc.dateSource } : {}),
           companyId: doc.companyId,
           company: doc.company,
           manager: doc.manager,
@@ -252,12 +293,7 @@ export class TradeAnalyticsService {
           brand: product?.brandName ?? null,
           category: product?.categoryName ?? null,
           currency: doc.currency,
-          rate: evidence?.rate ?? null,
-          rateDate: evidence?.rateDate ?? null,
-          baseAmount:
-            evidence && line.amount !== null
-              ? new Prisma.Decimal(line.amount).times(evidence.rate).toFixed()
-              : null,
+          ...conversion(line.amount, doc.currency, evidence),
           possibleDuplicate: reconciled.review.has(doc),
         });
       }
@@ -289,11 +325,7 @@ export class TradeAnalyticsService {
         uom: null,
         amount: bill.totalAmount.toFixed(),
         currency: bill.currencyCode,
-        rate: evidence?.rate ?? null,
-        rateDate: evidence?.rateDate ?? null,
-        baseAmount: evidence
-          ? bill.totalAmount.times(evidence.rate).toFixed()
-          : null,
+        ...conversion(bill.totalAmount.toFixed(), bill.currencyCode, evidence),
         possibleDuplicate: false,
       });
     }
@@ -311,10 +343,11 @@ export class TradeAnalyticsService {
       baseCurrency: 'ILS',
       invoiceEnabled: invoiceEnabled && side === 'sales',
       missingDateDocuments: invoices ? 0 : dateLess.length,
+      ...(options.includeUndatedDocuments && { undatedDocuments: invoices ? [] : dateLess }),
+      ...(options.includeSelectedDocuments && { selectedDocuments: invoices ? [] : selected }),
       unassignedSaleCurrencyDocuments,
       undatedSaleDocuments: countUndatedSales(rows),
-      missingRateLines: rows.filter((r) => r.rate === null).length,
-      unknownAmountLines: rows.filter((r) => r.amount === null).length,
+      ...tradeMoneyCoverage(rows),
       rows,
     };
   }
@@ -558,6 +591,7 @@ export class TradeAnalyticsService {
       select: {
         id: true,
         recordNo: true,
+        status: true,
         mode: true,
         trackingStage: true,
         linesJson: true,
@@ -605,13 +639,16 @@ export class TradeAnalyticsService {
               ? (t.saleDate ?? (undatedSale ? t.createdAt : null))
               : t.purchaseDate,
           ),
-          ...(undatedSale ? { dateSource: 'record_created_at' as const } : {}),
+          ...(undatedSale ? { dateSource: 'record_created_at' as const } : !sales && t.purchaseDate ? { dateSource: 'purchase_date' as const } : {}),
           companyId: sales ? t.customerCompanyId : t.supplierCompanyId,
           company:
             (sales ? t.customerCompanyName : t.supplierCompanyName) ?? '',
           manager: t.createdByName,
           currency: (sales ? t.saleCurrencyCode : t.purchaseCurrencyCode) ?? '',
           reference: sales ? t.saleReference : t.purchaseReference,
+          involvedCompanyIds: [t.customerCompanyId, t.supplierCompanyId].filter((id): id is string => Boolean(id)),
+          reviewStatus: t.status,
+          partyLabels: [t.customerCompanyName, t.supplierCompanyName],
           total:
             (sales ? t.saleTotalAmount : t.purchaseTotalAmount)?.toFixed() ??
             null,
@@ -672,6 +709,7 @@ export class TradeAnalyticsService {
         select: {
           id: true,
           poNo: true,
+          status: true,
           origin: true,
           externalSourceIssuedAt: true,
           supplierConfirmedAt: true,
@@ -706,12 +744,17 @@ export class TradeAnalyticsService {
             o.origin === 'external_history'
               ? (o.externalSourceIssuedAt ?? '')
               : iso(o.supplierConfirmedAt ?? o.sentAt),
+          dateSource: o.origin === 'external_history'
+            ? o.externalSourceIssuedAt ? 'source_issued_at' : undefined
+            : o.supplierConfirmedAt ? 'supplier_confirmed_at' : o.sentAt ? 'sent_at' : undefined,
           companyId: o.supplierCompanyId,
           company: o.supplierCompanyName,
           manager: o.responsibleUser,
           currency: o.currencyCode,
           total: decimal(o.totalAmount)?.toFixed() ?? null,
           reference: o.externalSourceReference,
+          reviewStatus: o.status,
+          partyLabels: [o.supplierCompanyName],
           lines: tradeLines(o.lines.length ? o.lines : o.linesJson, side, 'PO'),
         });
     }

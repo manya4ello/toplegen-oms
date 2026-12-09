@@ -1,6 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type { AnalyticsQuery, TradeFact } from './trade-analytics.service';
+import type { TradeAmountIssue } from './trade-facts';
 export const tradeDimensions = [
   'company',
   'month',
@@ -33,6 +34,25 @@ export function sliceFacts(facts: TradeFact[], query: AnalyticsQuery) {
   const by = (query.by ?? 'company') as Dimension;
   if (!tradeDimensions.includes(by))
     throw new BadRequestException('Invalid grouping');
+  if (
+    query.coverage !== undefined &&
+    !['missing_rate', 'missing_currency', 'missing_amount'].includes(
+      query.coverage,
+    )
+  )
+    throw new BadRequestException('Invalid coverage filter');
+  if (
+    query.amountIssue !== undefined &&
+    (query.coverage !== 'missing_amount' ||
+      ![
+        'missing_trd_price',
+        'missing_quantity',
+        'missing_line_amount',
+        'missing_document_amount',
+      ].includes(query.amountIssue))
+  ) {
+    throw new BadRequestException('Invalid missing amount reason');
+  }
   const term = query.q?.trim().toLocaleLowerCase();
   const searchBy = (query.searchBy ?? by) as Dimension;
   if (!tradeDimensions.includes(searchBy))
@@ -42,20 +62,61 @@ export function sliceFacts(facts: TradeFact[], query: AnalyticsQuery) {
         groupOf(row, searchBy)[1].toLocaleLowerCase().includes(term),
       )
     : facts;
-  if (query.rank === 'others') {
-    const top = new Set(
-      groupedFacts(searched, 'company')
-        .slice(0, 10)
-        .map((g) => g.key),
-    );
-    return searched.filter((row) => !top.has(groupOf(row, 'company')[0]));
-  }
+  const top =
+    query.rank === 'others'
+      ? new Set(
+          groupedFacts(searched, 'company')
+            .slice(0, 10)
+            .map((g) => g.key),
+        )
+      : null;
   return searched.filter((row) => {
-    if (query.group !== undefined && groupOf(row, by)[0] !== query.group)
-      return false;
+    const inGroup = top
+      ? !top.has(groupOf(row, 'company')[0])
+      : query.group === undefined || groupOf(row, by)[0] === query.group;
+    if (!inGroup) return false;
+    if (
+      query.coverage === 'missing_rate' ||
+      query.coverage === 'missing_currency'
+    )
+      return row.fxIssue === query.coverage;
+    if (query.coverage === 'missing_amount')
+      return (
+        row.amount === null &&
+        (query.amountIssue === undefined ||
+          query.amountIssue === row.amountIssue)
+      );
     return true;
   });
 }
+
+export function tradeMoneyCoverage(rows: TradeFact[]) {
+  let missingRateLines = 0;
+  let missingCurrencyLines = 0;
+  let unknownAmountLines = 0;
+  const amountIssues = new Map<TradeAmountIssue, number>();
+  for (const row of rows) {
+    if (row.fxIssue === 'missing_rate') missingRateLines++;
+    if (row.fxIssue === 'missing_currency') missingCurrencyLines++;
+    if (row.amount === null) {
+      unknownAmountLines++;
+      if (row.amountIssue)
+        amountIssues.set(
+          row.amountIssue,
+          (amountIssues.get(row.amountIssue) ?? 0) + 1,
+        );
+    }
+  }
+  return {
+    missingRateLines,
+    missingCurrencyLines,
+    unknownAmountLines,
+    missingAmountReasons: [...amountIssues]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([reason, lines]) => ({ reason, lines })),
+  };
+}
+
 export function countUndatedSales(facts: TradeFact[]) {
   return new Set(
     facts

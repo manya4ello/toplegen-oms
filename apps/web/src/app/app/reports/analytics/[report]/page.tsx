@@ -8,6 +8,8 @@ import { TradeTrends, type Trends } from '../trade-trends';
 import { reportPeriod } from '../period';
 
 type Query = Record<string, string | undefined>;
+type AmountIssue = 'missing_trd_price' | 'missing_quantity' | 'missing_line_amount' | 'missing_document_amount';
+type RateBasis = 'identity' | 'same_day' | 'prior_day';
 type Group = {
   key: string;
   label: string;
@@ -22,18 +24,21 @@ type Group = {
   native: Record<string, string>;
   quantities: Record<string, string>;
 };
-type Summary = Trends &
-  PurchaseDetailData & {
-    groups: Group[];
-    missingDateDocuments: number;
-    unassignedSaleCurrencyDocuments: number;
-    undatedSaleDocuments: number;
-    missingRateLines: number;
-    unknownAmountLines: number;
-    possibleDuplicateDocuments: number;
-    possibleDuplicateBaseAmount: string | null;
-    invoiceEnabled: boolean;
-  };
+type ScopedCoverage = {
+  undatedSaleDocuments: number;
+  missingRateLines: number;
+  missingCurrencyLines: number;
+  unknownAmountLines: number;
+  missingAmountReasons: { reason: AmountIssue; lines: number }[];
+  possibleDuplicateDocuments: number;
+  possibleDuplicateBaseAmount: string | null;
+};
+type Summary = Trends & PurchaseDetailData & ScopedCoverage & {
+  groups: Group[];
+  missingDateDocuments: number;
+  unassignedSaleCurrencyDocuments: number;
+  invoiceEnabled: boolean;
+};
 type Detail = {
   number: string;
   href: string;
@@ -45,6 +50,11 @@ type Detail = {
   currency: string;
   baseAmount: string | null;
   rateDate: string | null;
+  rate: string | null;
+  rateBasis?: RateBasis | null;
+  rateSource?: string | null;
+  amountIssue?: AmountIssue;
+  fxIssue?: 'missing_rate' | 'missing_currency';
   possibleDuplicate: boolean;
 };
 const field =
@@ -98,6 +108,27 @@ export default async function TradeReport({
   const { locale } = await getServerLocale();
   const tr = (ru: string, en: string, he: string) =>
     locale === 'ru' ? ru : locale === 'he' ? he : en;
+  const amountIssueLabel: Record<AmountIssue, string> = {
+    missing_trd_price: tr('Нет цены в прямой сделке', 'Direct Trade price missing', 'חסר מחיר בעסקה ישירה'),
+    missing_quantity: tr('Нет количества для расчёта', 'Quantity needed for the amount', 'חסרה כמות לחישוב הסכום'),
+    missing_line_amount: tr('Нет суммы или цены в строке', 'Line amount or price missing', 'חסר סכום או מחיר בשורה'),
+    missing_document_amount: tr('Нет суммы документа', 'Document amount missing', 'חסר סכום המסמך'),
+  };
+  const rateBasisLabel: Record<RateBasis, string> = {
+    identity: tr('Сумма в ILS', 'Already in ILS', 'הסכום בש״ח'),
+    same_day: tr('Курс на дату операции', 'Same-day rate', 'שער בתאריך העסקה'),
+    prior_day: tr('Последний предыдущий курс', 'Last prior rate', 'השער האחרון לפני התאריך'),
+  };
+  const rateSourceLabel: Record<string, string> = {
+    manual: tr('Ручной курс', 'Manual rate', 'שער ידני'),
+    bank_of_israel: tr('Банк Израиля (дата в справочнике)', 'Bank of Israel (stored date)', 'בנק ישראל (תאריך שמור)'),
+    bank_of_israel_published: tr('Банк Израиля (публикация)', 'Bank of Israel (publication)', 'בנק ישראל (פרסום)'),
+    bank_of_israel_observed: tr('Банк Израиля (дата получения)', 'Bank of Israel (observation)', 'בנק ישראל (תאריך קליטה)'),
+    open_exchange_rates_published: 'open.er-api',
+  };
+  const missingRate = tr('Строк без курса', 'Lines without FX', 'שורות ללא שער');
+  const missingCurrency = tr('Строк без валюты', 'Lines without currency', 'שורות ללא מטבע');
+  const missingAmount = tr('Без суммы', 'Unknown amount', 'ללא סכום');
   const p = await searchParams,
     { from, to } = reportPeriod(p);
   const by = dims.includes(p.by ?? '') ? p.by! : 'company';
@@ -134,21 +165,27 @@ export default async function TradeReport({
     value === null
       ? '—'
       : Number(value).toLocaleString(locale, { maximumFractionDigits: 2 });
-  let summary: Summary, detail: { rows: Detail[]; total: number; undatedSaleDocuments: number } | undefined;
+  let summary: Summary;
+  let detail: (ScopedCoverage & { rows: Detail[]; total: number }) | undefined;
+  let groupedCoverage: ScopedCoverage | undefined;
   const page = Number(p.offset ?? 0);
-  const focus = p.group !== undefined;
+  const grouped = p.group !== undefined || p.rank !== undefined;
+  const focus = grouped || p.coverage !== undefined;
+  const factScope = { ...q, view: 'facts', group: p.group, rank: p.rank };
   try {
-    [summary, detail] = await Promise.all([
+    [summary, detail, groupedCoverage] = await Promise.all([
       get<Summary>({ ...q, view: 'dashboard' }),
       focus
-        ? get<{ rows: Detail[]; total: number; undatedSaleDocuments: number }>({
-            ...q,
-            view: 'facts',
-            group: p.group,
-            rank: p.rank,
+        ? get<ScopedCoverage & { rows: Detail[]; total: number }>({
+            ...factScope,
+            coverage: p.coverage,
+            amountIssue: p.amountIssue,
             offset: String(page),
             limit: '100',
           })
+        : undefined,
+      grouped && p.coverage
+        ? get<ScopedCoverage>({ ...factScope, limit: '1' })
         : undefined,
     ]);
   } catch (error) {
@@ -179,7 +216,8 @@ export default async function TradeReport({
   const comparison = tr('Предыдущий период', 'Previous period', 'תקופה קודמת');
   const dimLabel = dimensionNames[locale][dims.indexOf(by)];
   const totalTitle = tr('Сумма, ₪', 'Amount, ₪', 'סכום, ₪');
-  const undatedSaleDocuments = detail?.undatedSaleDocuments ?? summary.undatedSaleDocuments;
+  const coverage = groupedCoverage ?? (grouped && detail ? detail : summary);
+  const { undatedSaleDocuments } = coverage;
   return (
     <main
       dir={locale === 'he' ? 'rtl' : undefined}
@@ -290,25 +328,51 @@ export default async function TradeReport({
             '/api/proxy' +
             base +
             '/excel?' +
-            qp({ ...q, group: p.group, rank: p.rank })
+            qp({ ...q, group: p.group, rank: p.rank, coverage: p.coverage, amountIssue: p.amountIssue })
           }
         >
           Excel ↓
         </a>
       </div>
-      {(summary.missingRateLines > 0 ||
-        summary.unknownAmountLines > 0 ||
+      <p className="text-sm text-text-2">
+        {tr(
+          'Курс на дату операции, иначе последний предыдущий. Суммы в ILS не пересчитываются.',
+          'Uses the rate on the reporting date or the latest prior rate. Amounts in ILS stay as recorded.',
+          'נעשה שימוש בשער בתאריך הדיווח או בשער האחרון לפניו. סכומים בש״ח מוצגים כפי שנרשמו.',
+        )}
+      </p>
+      {(coverage.missingRateLines > 0 ||
+        coverage.missingCurrencyLines > 0 ||
+        coverage.unknownAmountLines > 0 ||
         summary.missingDateDocuments > 0 ||
         summary.unassignedSaleCurrencyDocuments > 0 ||
-        summary.possibleDuplicateDocuments > 0) && (
+        coverage.possibleDuplicateDocuments > 0) && (
         <div
           role="status"
           className="rounded-input border border-border-2 p-3 text-sm"
         >
-          {tr('Строк без курса', 'Lines without FX', 'שורות ללא שער')}:{' '}
-          {summary.missingRateLines} ·{' '}
-          {tr('Без суммы', 'Unknown amount', 'ללא סכום')}:{' '}
-          {summary.unknownAmountLines} ·{' '}
+          <div className="flex flex-wrap gap-x-4 gap-y-1">
+            {([
+              ['missing_rate', missingRate, coverage.missingRateLines],
+              ['missing_currency', missingCurrency, coverage.missingCurrencyLines],
+              ['missing_amount', missingAmount, coverage.unknownAmountLines],
+            ] as const).map(([coverage, label, count]) => (
+              <span key={coverage}>{count > 0 ? (
+                <Link className="text-accent underline" href={href({ coverage, amountIssue: undefined, offset: undefined }) + '#facts'}>
+                  {label} · {count}
+                </Link>
+              ) : <>{label} · 0</>}</span>
+            ))}
+          </div>
+          {!!coverage.missingAmountReasons?.length && (
+            <ul className="my-2 flex flex-wrap gap-x-4 gap-y-1">
+              {coverage.missingAmountReasons.map(({ reason, lines }) => (
+                <li key={reason}><Link className="text-accent underline" href={href({ coverage: 'missing_amount', amountIssue: reason, offset: undefined }) + '#facts'}>
+                  {amountIssueLabel[reason]} · {lines}
+                </Link></li>
+              ))}
+            </ul>
+          )}
           {tr('Документов без даты', 'Undated documents', 'מסמכים ללא תאריך')}:{' '}
           {summary.missingDateDocuments} ·{' '}
           {tr(
@@ -316,8 +380,8 @@ export default async function TradeReport({
             'Possible duplicates included',
             'כפילויות אפשריות במחזור',
           )}
-          : {summary.possibleDuplicateDocuments} (
-          {fmt(summary.possibleDuplicateBaseAmount)} ₪)
+          : {coverage.possibleDuplicateDocuments} (
+          {fmt(coverage.possibleDuplicateBaseAmount)} ₪)
           {summary.unassignedSaleCurrencyDocuments > 0 && (
             <p className="mt-2" data-testid="unassigned-sale-currency-documents">
               {tr(
@@ -443,31 +507,52 @@ export default async function TradeReport({
             {tr('Исходные документы', 'Source documents', 'מסמכי מקור')} ·{' '}
             {detail.total}
           </h2>
+          {p.coverage && <Link className="text-accent underline" href={href({ coverage: undefined, amountIssue: undefined, offset: undefined })}>
+            {tr('Сбросить фильтр полноты', 'Clear coverage filter', 'איפוס מסנן הכיסוי')}
+          </Link>}
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
-              {detail.rows.map((r, i) => (
-                <tbody key={i}>
-                  <tr>
-                    {[
-                      r.dateSource === 'record_created_at' ? (
-                        <span key="date">{r.date}<span className="block text-xs text-text-2">{tr('Создание сделки (UTC)', 'Trade created (UTC)', 'יצירת העסקה (UTC)')}</span></span>
-                      ) : r.date,
-                      <Link key="link" className="text-accent" href={r.href}>
-                        {r.number}
-                      </Link>,
-                      r.company,
-                      r.product,
-                      fmt(r.amount) + ' ' + r.currency,
-                      fmt(r.baseAmount) + ' ₪',
-                      r.possibleDuplicate ? '⚑' : '',
-                    ].map((v, j) => (
-                      <td key={j} className={cell}>
-                        {v}
-                      </td>
-                    ))}
+              <thead><tr>
+                {[
+                  tr('Дата отчёта', 'Reporting date', 'תאריך דיווח'),
+                  tr('Документ', 'Document', 'מסמך'),
+                  dimensionNames[locale][0],
+                  tr('Товар', 'Item', 'פריט'),
+                  tr('Сумма', 'Native amount', 'סכום מקורי'),
+                  'ILS',
+                  tr('Курс в ILS', 'FX to ILS', 'שער לש״ח'),
+                  tr('Примечание', 'Issue', 'הערה'),
+                ].map(label => <th key={label} scope="col" className={cell}>{label}</th>)}
+              </tr></thead>
+              <tbody>
+                {detail.rows.map((r, i) => (
+                  <tr key={i}>
+                    <td className={cell}>
+                      {r.date}
+                      {r.dateSource === 'record_created_at' && <span className="block text-xs text-text-2">{tr('Создание сделки (UTC)', 'Trade created (UTC)', 'יצירת העסקה (UTC)')}</span>}
+                    </td>
+                    <td className={cell}><Link className="text-accent" href={r.href}>{r.number}</Link></td>
+                    <td className={cell}>{r.company}</td>
+                    <td className={cell}>{r.product}</td>
+                    <td className={cell}>{fmt(r.amount)} {r.currency}</td>
+                    <td className={cell}>{fmt(r.baseAmount)} ₪</td>
+                    <td className={cell}>
+                      {r.rate && r.rateBasis ? <>
+                        <span>{r.rate} · {r.rateDate}</span>
+                        <span className="block text-xs text-text-2">
+                          {rateBasisLabel[r.rateBasis]}
+                          {r.rateSource && r.rateSource !== 'identity' && ' · ' + (rateSourceLabel[r.rateSource] ?? r.rateSource)}
+                        </span>
+                      </> : r.baseAmount === '0' ? tr('Для нуля курс не нужен', 'Zero needs no FX rate', 'לאפס אין צורך בשער חליפין') : '—'}
+                    </td>
+                    <td className={cell}>
+                      {r.amountIssue && <span className="block">{amountIssueLabel[r.amountIssue]}</span>}
+                      {r.fxIssue && <span className="block">{r.fxIssue === 'missing_rate' ? missingRate : missingCurrency}</span>}
+                      {r.possibleDuplicate && <span className="block">{tr('Возможный дубль', 'Possible duplicate', 'כפילות אפשרית')}</span>}
+                    </td>
                   </tr>
-                </tbody>
-              ))}
+                ))}
+              </tbody>
             </table>
           </div>
           <nav>

@@ -1,6 +1,6 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
-import type { Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service';
 import { AuditService } from '../users/audit.service';
 import { TenantContextService } from '../common/tenant-context.service';
@@ -14,7 +14,10 @@ import type {
 
 const SOURCE_PRIORITY: Record<string, number> = {
   open_exchange_rates: 1,
+  open_exchange_rates_published: 1.5,
   bank_of_israel: 2,
+  bank_of_israel_observed: 2,
+  bank_of_israel_published: 2.5,
   central_bank_local: 3,  // reserved for phase 1.5
   manual: 4,
 };
@@ -27,6 +30,28 @@ const AVAILABLE_CURRENCIES = [
   'AUD', 'SEK', 'NOK', 'DKK', 'ZAR', 'JOD', 'LBP', 'EGP',
 ];
 const BASE_CURRENCY = 'ILS';
+const SHARED_ILS_RATE_SOURCES = [
+  'bank_of_israel', 'bank_of_israel_published', 'bank_of_israel_observed',
+  'open_exchange_rates_published',
+];
+const SHARED_DISPLAY_RATE_SOURCES = new Set([...SHARED_ILS_RATE_SOURCES, 'central_bank_rf']);
+const UNVERIFIED_SHARED_RATE = { tenantId: 'default', source: 'open_exchange_rates' } as const;
+type StoredExchangeRate = ExchangeRateRecord & { tenantId?: string };
+
+function calendarDay(value: string): string | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+  const date = new Date(value + 'T00:00:00Z');
+  return Number.isFinite(+date) && date.toISOString().slice(0, 10) === value ? value : null;
+}
+
+function bankPublicationDay(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const day = calendarDay(value.slice(0, 10));
+  return day && (value === day || (value[10] === 'T' && Number.isFinite(Date.parse(value)))) ? day : null;
+}
+
+export type ReportRateBasis = 'identity' | 'same_day' | 'prior_day';
+export type ReportRate = { rate: string; rateDate: string; source: string; basis: ReportRateBasis };
 
 const SEED_RATES: Array<{ fromCurrency: string; rate: string }> = [
   { fromCurrency: 'USD', rate: '3.680000' },
@@ -38,7 +63,7 @@ const SEED_RATES: Array<{ fromCurrency: string; rate: string }> = [
 @Injectable()
 export class CurrenciesService implements OnModuleInit {
   private readonly logger = new Logger(CurrenciesService.name);
-  private rates: ExchangeRateRecord[] = [];
+  private rates: StoredExchangeRate[] = [];
   private cachedTenantId: string | null = null;
 
   constructor(
@@ -157,7 +182,12 @@ export class CurrenciesService implements OnModuleInit {
     // an older manual entry with the same rateDate. Without this, a
     // user-entered manual rate stays "stuck" in the UI even after the
     // automatic fetch runs (BUG-101).
-    for (const record of this.rates) {
+    const tenantId = this.tenantContext.getTenantId();
+    for (const rate of this.rates) {
+      const { tenantId: owner, ...record } = rate;
+      if (owner === UNVERIFIED_SHARED_RATE.tenantId && record.source === UNVERIFIED_SHARED_RATE.source) continue;
+      if (owner && owner !== tenantId && (owner !== 'default' || !SHARED_DISPLAY_RATE_SOURCES.has(record.source))) continue;
+      if (!Number.isFinite(Number(record.rate)) || Number(record.rate) <= 0) continue;
       const key = `${record.fromCurrency}:${record.toCurrency}`;
       const existing = latestByPair.get(key);
       if (!existing) {
@@ -178,6 +208,22 @@ export class CurrenciesService implements OnModuleInit {
       latestRates: Array.from(latestByPair.values()),
       availableCurrencies: AVAILABLE_CURRENCIES,
     };
+  }
+
+  async getWorkspaceRateForDate(from: string, to: string, date: string): Promise<string | null> {
+    if (typeof from !== 'string' || typeof to !== 'string' || typeof date !== 'string' || !calendarDay(date))
+      return null;
+    const source = from.trim().toUpperCase();
+    const target = to.trim().toUpperCase();
+    if (!/^[A-Z]{3}$/.test(source) || !/^[A-Z]{3}$/.test(target)) return null;
+    if (source === target) return '1';
+    if (!this.prismaService.connectionEnabled) return null;
+
+    const rateFor = await this.reportRatesToIls([source, target], date);
+    const sourceRate = rateFor(source, date);
+    const targetRate = rateFor(target, date);
+    if (!sourceRate || !targetRate) return null;
+    return new Prisma.Decimal(sourceRate.rate).div(targetRate.rate).toFixed();
   }
 
   async getRateForDate(from: string, to: string, date: string, transaction?: Prisma.TransactionClient): Promise<string | null> {
@@ -223,36 +269,65 @@ export class CurrenciesService implements OnModuleInit {
       : null;
   }
 
-  /** Historical report rates use the tenant's dated register and the same
-   * source priority as single-document conversion. Load it once per report. */
+  /** Load the persisted reporting register once. Only the native shared
+   * automatic ILS feeds cross tenant boundaries. */
   async reportRatesToIls(currencies: string[], through: string) {
-    const rates = await this.prismaService.exchangeRate.findMany({
-      where: { tenantId: this.tenantContext.getTenantId(), fromCurrency: { in: currencies }, toCurrency: 'ILS', rateDate: { lte: new Date(through + 'T00:00:00Z') } },
-      select: { fromCurrency: true, rateDate: true, rate: true, source: true },
-      orderBy: { rateDate: 'asc' },
-    });
-    const index = new Map<string, { rateDate: string; rate: string; source: string }[]>();
-    for (const rate of rates) {
-      const day = rate.rateDate.toISOString().slice(0, 10);
-      const entries = index.get(rate.fromCurrency) ?? [];
-      const prev = entries[entries.length - 1];
-      if (prev?.rateDate === day) {
-        if ((SOURCE_PRIORITY[prev.source] ?? 0) >= (SOURCE_PRIORITY[rate.source] ?? 0)) continue;
+    const tenantId = this.tenantContext.getTenantId();
+    const codes = [...new Set(currencies.map(c => c.trim().toUpperCase()))]
+      .filter(c => /^[A-Z]{3}$/.test(c) && c !== BASE_CURRENCY);
+    const nextDay = new Date(through + 'T00:00:00Z');
+    nextDay.setUTCDate(nextDay.getUTCDate() + 1);
+    const rates = codes.length ? await this.prismaService.exchangeRate.findMany({
+      where: {
+        // Tell the global Prisma guard the intentional query scope. The OR
+        // below still limits shared rows to the approved automatic feeds.
+        tenantId: { in: [tenantId, 'default'] },
+        NOT: UNVERIFIED_SHARED_RATE,
+        OR: [
+          { tenantId },
+          { tenantId: 'default', source: { in: SHARED_ILS_RATE_SOURCES } },
+        ],
+        fromCurrency: { in: codes },
+        toCurrency: BASE_CURRENCY,
+        rate: { gt: 0 },
+        rateDate: { lt: nextDay },
+      },
+      select: { tenantId: true, fromCurrency: true, rateDate: true, rate: true, source: true, createdAt: true },
+      orderBy: [{ rateDate: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
+    }) : [];
+    type Candidate = Omit<ReportRate, 'basis'> & { priority: number; createdAt: number };
+    const index = new Map<string, Candidate[]>();
+    for (const stored of rates) {
+      if (!stored.rate.isFinite() || !stored.rate.gt(0)) continue;
+      const rateDate = stored.rateDate.toISOString().slice(0, 10);
+      const entries = index.get(stored.fromCurrency) ?? [];
+      const previous = entries.at(-1);
+      const priority = 2 * (SOURCE_PRIORITY[stored.source] ?? 0) + Number(stored.tenantId === tenantId);
+      const createdAt = stored.createdAt.getTime();
+      if (previous?.rateDate === rateDate) {
+        if (previous.priority > priority || (previous.priority === priority && previous.createdAt > createdAt)) continue;
         entries.pop();
       }
-      entries.push({rateDate:day, rate:rate.rate.toFixed(), source:rate.source});
-      index.set(rate.fromCurrency, entries);
+      entries.push({ rateDate, rate: stored.rate.toFixed(), source: stored.source, priority, createdAt });
+      index.set(stored.fromCurrency, entries);
     }
-    return (currency: string, day: string) => {
-      if (currency === 'ILS') return {rate:'1',rateDate:day,source:'identity'};
-      const entries = index.get(currency) ?? [];
-      let lo = 0, hi = entries.length;
+    return (currency: string, day: string): ReportRate | null => {
+      const code = currency.trim().toUpperCase();
+      if (code === BASE_CURRENCY) return { rate: '1', rateDate: day, source: 'identity', basis: 'identity' };
+      const entries = index.get(code) ?? [];
+      let lo = 0;
+      let hi = entries.length;
       while (lo < hi) {
         const mid = (lo + hi) >>> 1;
         if (entries[mid]!.rateDate <= day) lo = mid + 1;
         else hi = mid;
       }
-      return entries[lo - 1] ?? null;
+      const found = entries[lo - 1];
+      if (!found) return null;
+      return {
+        rate: found.rate, rateDate: found.rateDate, source: found.source,
+        basis: found.rateDate === day ? 'same_day' : 'prior_day',
+      };
     };
   }
 
@@ -346,18 +421,32 @@ export class CurrenciesService implements OnModuleInit {
       for (const row of rows) {
         if (!row?.key || typeof row.key !== 'string') continue;
         try {
-          if (typeof row.currentExchangeRate !== 'number' || !isFinite(row.currentExchangeRate)) {
+          if (typeof row.currentExchangeRate !== 'number' || !Number.isFinite(row.currentExchangeRate) || row.currentExchangeRate <= 0) {
             warnings.push(`${row.key}: invalid rate value`);
             continue;
           }
-          const unit = row.unit && row.unit > 0 ? row.unit : 1;
-          const ratePerUnit = row.currentExchangeRate / unit;
+          const publicationSupplied = row.lastUpdate !== undefined && row.lastUpdate !== null && row.lastUpdate !== '';
+          const published = bankPublicationDay(row.lastUpdate);
+          if (publicationSupplied && (!published || published > today)) {
+            warnings.push(`${row.key}: invalid or future publication date`);
+            continue;
+          }
+          const unit = row.unit ?? 1;
+          if (typeof unit !== 'number' || !Number.isFinite(unit) || unit <= 0) {
+            warnings.push(`${row.key}: invalid rate unit`);
+            continue;
+          }
+          const rate = (row.currentExchangeRate / unit).toFixed(6);
+          if (Number(rate) <= 0) {
+            warnings.push(`${row.key}: invalid per-unit rate`);
+            continue;
+          }
           const record = await this.persistRate({
             fromCurrency: row.key,
             toCurrency: BASE_CURRENCY,
-            rate: ratePerUnit.toFixed(6),
-            rateDate: today,
-            source: 'bank_of_israel',
+            rate,
+            rateDate: published ?? today,
+            source: published ? 'bank_of_israel_published' : 'bank_of_israel_observed',
           });
           this.upsertInMemory(record);
           persisted++;
@@ -382,15 +471,6 @@ export class CurrenciesService implements OnModuleInit {
   }
 
   async fetchOpenExchangeRates(): Promise<void> {
-    // Get USD→ILS anchor from current in-memory rates (BOI is authoritative)
-    const usdToIls = await this.convertToIls(1, 'USD');
-    // BUG-154: convertToIls now returns null (not the silent 1.0) when there is
-    // no USD→ILS rate — without an anchor we can't derive cross rates.
-    if (usdToIls === null) {
-      this.logger.warn('USD→ILS rate not available, skipping open.er-api fetch');
-      return;
-    }
-
     let json: unknown;
     try {
       const res = await fetch('https://open.er-api.com/v6/latest/USD', {
@@ -407,29 +487,43 @@ export class CurrenciesService implements OnModuleInit {
     }
 
     try {
-      const parsed = json as { result?: string; rates?: Record<string, number> };
-      if (parsed.result !== 'success' || !parsed.rates) {
-        this.logger.warn('open.er-api: unexpected response shape');
+      const parsed = json as {
+        result?: string;
+        base_code?: string;
+        time_last_update_unix?: number;
+        rates?: Record<string, number>;
+      };
+      if (parsed.result !== 'success' || parsed.base_code !== 'USD' || !parsed.rates
+        || (parsed.rates.USD !== undefined && parsed.rates.USD !== 1)) {
+        this.logger.warn('open.er-api: unexpected USD response shape');
         return;
       }
-
-      const today = new Date().toISOString().slice(0, 10);
+      const usdToIls = parsed.rates.ILS;
+      const publishedAt = parsed.time_last_update_unix;
+      if (typeof usdToIls !== 'number' || !Number.isFinite(usdToIls) || usdToIls <= 0
+        || typeof publishedAt !== 'number' || !Number.isSafeInteger(publishedAt)
+        || publishedAt <= 0 || publishedAt * 1000 > Date.now()) {
+        this.logger.warn('open.er-api: missing or invalid published date or USD to ILS rate');
+        return;
+      }
+      const rateDate = new Date(publishedAt * 1000).toISOString().slice(0, 10);
+      const anchor = new Prisma.Decimal(usdToIls);
       let persisted = 0;
 
-      for (const [currency, rateVsUsd] of Object.entries(parsed.rates)) {
-        if (currency === 'USD' || currency === 'ILS') continue;
+      for (const [currency, rateVsUsd] of Object.entries({ ...parsed.rates, USD: 1 })) {
+        if (currency === BASE_CURRENCY || !/^[A-Z]{3}$/.test(currency)) continue;
         if (!Number.isFinite(rateVsUsd) || rateVsUsd <= 0) continue;
 
-        // rate: 1 unit of `currency` = ? ILS
-        const rateToIls = usdToIls / rateVsUsd;
-        if (!Number.isFinite(rateToIls) || Number(rateToIls.toFixed(6)) <= 0) continue;
-
+        // Both quotes come from this published USD snapshot. Tenant overrides
+        // must never influence an automatically shared derived rate.
+        const rate = anchor.div(rateVsUsd).toFixed(6);
+        if (Number(rate) <= 0) continue;
         const record = await this.persistRate({
           fromCurrency: currency,
-          toCurrency: 'ILS',
-          rate: rateToIls.toFixed(6),
-          rateDate: today,
-          source: 'open_exchange_rates',
+          toCurrency: BASE_CURRENCY,
+          rate,
+          rateDate,
+          source: 'open_exchange_rates_published',
         });
         this.upsertInMemory(record);
         persisted++;
@@ -567,9 +661,10 @@ export class CurrenciesService implements OnModuleInit {
     return { persisted, warnings };
   }
 
-  private upsertInMemory(record: ExchangeRateRecord): void {
+  private upsertInMemory(record: StoredExchangeRate): void {
     const idx = this.rates.findIndex(
       (r) =>
+        r.tenantId === record.tenantId &&
         r.fromCurrency === record.fromCurrency &&
         r.toCurrency === record.toCurrency &&
         r.rateDate === record.rateDate &&
@@ -588,7 +683,7 @@ export class CurrenciesService implements OnModuleInit {
     rate: string;
     rateDate: string;
     source: RateSource;
-  }): Promise<ExchangeRateRecord> {
+  }): Promise<StoredExchangeRate> {
     if (!this.prismaService.connectionEnabled) {
       return {
         id: Math.random().toString(36).slice(2),
@@ -670,7 +765,7 @@ export class CurrenciesService implements OnModuleInit {
     });
   }
 
-  private async loadFromPrisma(transaction?: Prisma.TransactionClient): Promise<ExchangeRateRecord[]> {
+  private async loadFromPrisma(transaction?: Prisma.TransactionClient): Promise<StoredExchangeRate[]> {
     // Auto-fetched rates (BOI/CBR/open.er-api) live under the literal
     // 'default' tenantId — they're shared infrastructure, not per-tenant
     // data. Manual rates entered via the UI live under the actual tenantId
@@ -686,15 +781,17 @@ export class CurrenciesService implements OnModuleInit {
 
   private mapRecord(r: {
     id: string;
+    tenantId?: string;
     fromCurrency: string;
     toCurrency: string;
     rate: { toString(): string };
     rateDate: Date;
     source: string;
     createdAt: Date;
-  }): ExchangeRateRecord {
+  }): StoredExchangeRate {
     return {
       id: r.id,
+      tenantId: r.tenantId,
       fromCurrency: r.fromCurrency,
       toCurrency: r.toCurrency,
       rate: r.rate.toString(),

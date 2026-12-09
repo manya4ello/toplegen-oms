@@ -19,6 +19,7 @@ import {
   countUndatedSales,
   groupedFacts,
   sliceFacts,
+  tradeMoneyCoverage,
   type Dimension,
 } from './analytics-slice';
 import {
@@ -109,8 +110,7 @@ export class TradeAnalyticsController {
     const knownPossible = possible.filter((row) => row.baseAmount !== null);
     const coverage = {
       undatedSaleDocuments: countUndatedSales(filtered),
-      missingRateLines: filtered.filter((row) => row.rate === null).length,
-      unknownAmountLines: filtered.filter((row) => row.amount === null).length,
+      ...tradeMoneyCoverage(filtered),
       possibleDuplicateDocuments: new Set(possible.map((row) => row.documentId))
         .size,
       possibleDuplicateBaseAmount: knownPossible.length
@@ -148,7 +148,7 @@ export class TradeAnalyticsController {
       return {
         months,
         latest,
-        undatedSaleDocuments: coverage.undatedSaleDocuments,
+        ...coverage,
         products: groupedFacts(filtered, 'product'),
       };
     }
@@ -379,6 +379,12 @@ export class TradeAnalyticsController {
       'FX date',
       'Possible duplicate',
       ...(side === 'sales' ? ['Date source'] : []),
+      'ILS per native unit',
+      'FX basis',
+      'FX source',
+      'Amount issue',
+      'FX issue',
+      'Source record',
     ]);
     for (const row of rows)
       sheet.addRow([
@@ -402,13 +408,35 @@ export class TradeAnalyticsController {
                 : 'Source date',
             ]
           : []),
+        excelNumber(row.rate),
+        row.rateBasis ?? null,
+        row.rateSource ?? null,
+        row.amountIssue ?? null,
+        row.fxIssue ?? null,
+        row.href,
       ]);
-    if (report.unassignedSaleCurrencyDocuments > 0) {
+    const money = tradeMoneyCoverage(rows);
+    if (
+      report.unassignedSaleCurrencyDocuments ||
+      money.missingRateLines ||
+      money.missingCurrencyLines ||
+      money.unknownAmountLines
+    ) {
       const coverage = book.addWorksheet('Coverage');
+      if (report.unassignedSaleCurrencyDocuments > 0) {
+        coverage.addRow([
+          'Undated sales excluded for missing or invalid currency across all dates in the visible company scope',
+          report.unassignedSaleCurrencyDocuments,
+        ]);
+      }
+      coverage.addRow(['Priced lines without FX', money.missingRateLines]);
       coverage.addRow([
-        'Undated sales excluded for missing or invalid currency across all dates in the visible company scope',
-        report.unassignedSaleCurrencyDocuments,
+        'Priced lines without a valid currency',
+        money.missingCurrencyLines,
       ]);
+      coverage.addRow(['Lines without an amount', money.unknownAmountLines]);
+      for (const reason of money.missingAmountReasons)
+        coverage.addRow([reason.reason, reason.lines]);
     }
     res
       .type('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')

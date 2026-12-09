@@ -162,8 +162,49 @@ describe('CurrenciesService rate source failures', () => {
         ratesNow().map((r) => [`${r.fromCurrency}:${r.source}`, r.rate]),
       );
       expect(byPair['USD:bank_of_israel']).toBe('3.700000'); // old USD rate not replaced by the junk row
-      expect(byPair['EUR:bank_of_israel']).toBe('4.200000');
+      expect(byPair['EUR:bank_of_israel_observed']).toBe('4.200000');
     });
+  });
+
+  it('stores a dated bank publication on its published day and rejects malformed and future dates', async () => {
+    fetchMock.mockResolvedValue(
+      reply({
+        json: {
+          exchangeRates: [
+            {
+              key: 'JPY',
+              currentExchangeRate: 2.4,
+              unit: 100,
+              lastUpdate: '2020-01-02T15:30:00Z',
+            },
+            {
+              key: 'USD',
+              currentExchangeRate: 4,
+              lastUpdate: '2099-01-01T12:00:00Z',
+            },
+            { key: 'EUR', currentExchangeRate: 4, lastUpdate: '2020-02-31' },
+          ],
+        },
+      }),
+    );
+    const result = await service.fetchBankOfIsrael();
+    expect(result.persisted).toBe(1);
+    expect(result.warnings).toEqual(
+      expect.arrayContaining([
+        'USD: invalid or future publication date',
+        'EUR: invalid or future publication date',
+      ]),
+    );
+    expect(ratesNow()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          fromCurrency: 'JPY',
+          rate: '0.024000',
+          rateDate: '2020-01-02',
+          source: 'bank_of_israel_published',
+        }),
+      ]),
+    );
   });
 
   describe('open.er-api', () => {
@@ -210,16 +251,29 @@ describe('CurrenciesService rate source failures', () => {
         reply({
           json: {
             result: 'success',
-            rates: { USD: 1, ILS: 3.7, GBP: 0, JPY: -5, CAD: 'n/a', AUD: Infinity, CHF: 0.9 },
+            base_code: 'USD',
+            time_last_update_unix: 1577836800,
+            rates: {
+              USD: 1,
+              ILS: 3.7,
+              GBP: 0,
+              JPY: -5,
+              CAD: 'n/a',
+              AUD: Infinity,
+              CHF: 0.9,
+            },
           },
         }),
       );
       await service.fetchOpenExchangeRates();
       expect(
         ratesNow()
-          .map((r) => r.fromCurrency)
-          .sort(),
-      ).toEqual(['CHF', 'EUR', 'USD']);
+          .filter((r) => r.source === 'open_exchange_rates_published')
+          .map((r) => [r.fromCurrency, r.rate, r.rateDate]),
+      ).toEqual([
+        ['USD', '3.700000', '2020-01-01'],
+        ['CHF', '4.111111', '2020-01-01'],
+      ]);
     });
   });
 

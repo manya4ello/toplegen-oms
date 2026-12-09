@@ -20,12 +20,12 @@ export class CurrenciesController {
 
   @Get('rates/history')
   @RequirePermissions('settings.read')
-  getRateForDate(
+  async getRateForDate(
     @Query('from') from: string,
     @Query('to') to: string,
     @Query('date') date: string,
   ) {
-    const rate = this.currenciesService.getRateForDate(from, to, date);
+    const rate = await this.currenciesService.getWorkspaceRateForDate(from, to, date);
     return { from, to, date, rate: rate ?? null };
   }
 
@@ -42,7 +42,7 @@ export class CurrenciesController {
   @RequirePermissions('settings.manage')
   async fetchBankOfIsrael() {
     const result = await this.currenciesService.fetchBankOfIsrael();
-    const rates = this.currenciesService.getLatestRates();
+    const rates = await this.currenciesService.getLatestRates();
     return {
       persisted: result.persisted,
       warnings: result.warnings,

@@ -2960,7 +2960,9 @@ export interface TrialCasesWorkspace {
   items: TrialCaseListItem[];
 }
 
-export type RateSource = "manual" | "bank_of_israel" | "ecb";
+export type RateSource =
+  | "manual" | "bank_of_israel" | "bank_of_israel_published" | "bank_of_israel_observed"
+  | "ecb" | "open_exchange_rates" | "open_exchange_rates_published" | "central_bank_rf" | "central_bank_local";
 
 export interface ExchangeRateRecord {
   id: string;

@@ -227,7 +227,7 @@ describe("tool surface per connection mode", () => {
     "add_direct_trade_source_mail",
     "preview_customer_po_import", "get_customer_po_import", "apply_customer_po_import",
     "attach_customer_po_buyer_evidence", "resolve_customer_po_buyer",
-    "trade_analytics",
+    "trade_analytics", "get_meeting_report", "list_meeting_report_rows",
     // documents
     "document_artifact_sources", "document_artifact_candidates", "document_artifact_get", "document_artifact_prepare",
     "document_artifact_confirm", "document_artifact_unpublish",
@@ -275,6 +275,21 @@ describe("tool surface per connection mode", () => {
       assert.deepEqual(calls, ["sales", "purchases"].map(side => ({
         method: "GET", path: `/api/v1/analytics/trade/${side}`, options: { query },
       })));
+    });
+  });
+
+  it("reads meeting summaries and source rows using matching calendar filters", async () => {
+    await withSdk(async (caller, calls) => {
+      const query = { period: "month", anchor: "2026-11-30", includeUat: false };
+      const rows = { ...query, section: "funnel", comparison: "current", stage: "quote", issue: "missing_rate", offset: 5, limit: 10 };
+      for (const [name, args] of [["get_meeting_report", query], ["list_meeting_report_rows", rows]] as const) {
+        const result = await caller.callTool({ name, arguments: args });
+        assert.notEqual(result.isError, true);
+      }
+      assert.deepEqual(calls, [
+        { method: "GET", path: "/api/v1/analytics/meeting", options: { query } },
+        { method: "GET", path: "/api/v1/analytics/meeting/rows", options: { query: rows } },
+      ]);
     });
   });
 

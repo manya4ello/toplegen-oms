@@ -1,4 +1,5 @@
 import { documentArtifactPaths, documentArtifactSchemas } from './document-artifact-api-contract';
+import { meetingReportPaths, meetingReportSchemas } from './meeting-report-api-contract';
 import { servicePrincipalReadPaths } from './service-principal-read-api-contract';
 import { Controller, Get } from '@nestjs/common';
 import { inventoryAgentPaths } from './inventory-agent-api-contract';
@@ -40,6 +41,7 @@ export class ApiContractController {
       security: [{ bearerAuth: [] }],
       paths: {
         ...servicePrincipalReadPaths(),
+        ...meetingReportPaths(),
         ...inventoryAgentPaths(),
         ...participantApiPaths(),
         ...customerPoApiPaths(),
@@ -1459,6 +1461,7 @@ function schemas() {
   return {
     ...reviewSchemas(),
     ...inboxExtractionActionSchemas(),
+    ...meetingReportSchemas(),
     ...documentArtifactSchemas(),
     InboxExtractionRequest: {
       oneOf: [

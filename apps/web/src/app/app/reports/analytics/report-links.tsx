@@ -2,6 +2,11 @@ import Link from 'next/link';
 
 export const analyticsLinks = [
   {
+    id: 'meeting',
+    label: { ru: 'Планёрка', en: 'Meeting report', he: 'דוח לישיבת צוות' },
+    permissions: ['dashboard.read'],
+  },
+  {
     id: 'delivery-performance',
     label: { ru: 'Поставки вовремя и в полном объёме', en: 'On-time and in-full delivery', he: 'אספקה במועד ובמלואה' },
     permissions: ['dashboard.read', 'tasks.oversee', 'sales_order.read', 'shipment.read'],

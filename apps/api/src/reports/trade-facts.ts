@@ -1,7 +1,14 @@
 import { normalizeDisplayedMoney } from '../common/money';
 import { Prisma } from '@prisma/client';
 
+export type TradeDateSource = 'record_created_at' | 'purchase_date' | 'source_issued_at' | 'supplier_confirmed_at' | 'sent_at';
 export type TradeSide = 'sales' | 'purchases';
+export type TradeAmountIssue =
+  | 'missing_trd_price'
+  | 'missing_quantity'
+  | 'missing_line_amount'
+  | 'missing_document_amount';
+export type TradeFxIssue = 'missing_rate' | 'missing_currency';
 export interface TradeLine {
   productId: string | null;
   product: string | null;
@@ -9,6 +16,7 @@ export interface TradeLine {
   quantity: string | null;
   uom: string | null;
   amount: string | null;
+  amountIssue?: TradeAmountIssue;
 }
 export interface TradeDocument {
   side: TradeSide;
@@ -16,13 +24,16 @@ export interface TradeDocument {
   id: string;
   number: string;
   date: string;
-  dateSource?: 'record_created_at';
+  dateSource?: TradeDateSource;
   companyId: string | null;
   company: string;
   manager: string | null;
   currency: string;
   total: string | null;
   reference: string | null;
+  involvedCompanyIds?: string[];
+  reviewStatus?: string;
+  partyLabels?: (string | null)[];
   lines: TradeLine[];
 }
 export const decimal = (value: unknown): Prisma.Decimal | null => {
@@ -35,9 +46,14 @@ export const decimal = (value: unknown): Prisma.Decimal | null => {
   const raw = String(value).trim();
   const numeric = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/;
   if (numeric.test(raw)) return new Prisma.Decimal(raw);
-  if (!/^-?(?:[A-Z]{3}|[₪$€£])?\s*[\d.,\s]+(?:\s*(?:[A-Z]{3}|[₪$€£]))?$/.test(raw)) return null;
+  if (
+    !/^-?(?:[A-Z]{3}|[₪$€£])?\s*[\d.,\s]+(?:\s*(?:[A-Z]{3}|[₪$€£]))?$/.test(raw)
+  )
+    return null;
   const normalized = normalizeDisplayedMoney(raw);
-  return normalized && numeric.test(normalized) ? new Prisma.Decimal(normalized) : null;
+  return normalized && numeric.test(normalized)
+    ? new Prisma.Decimal(normalized)
+    : null;
 };
 const text = (v: unknown) =>
   typeof v === 'string' && v.trim() ? v.trim() : null;
@@ -73,6 +89,16 @@ export function tradeLines(
         quantity: quantity?.toFixed() ?? null,
         uom: text(line.uom),
         amount: amount?.toFixed() ?? null,
+        ...(!amount
+          ? {
+              amountIssue:
+                unitPrice && !quantity
+                  ? 'missing_quantity'
+                  : source === 'TRD'
+                    ? 'missing_trd_price'
+                    : 'missing_line_amount',
+            }
+          : {}),
       };
     });
 }
@@ -90,17 +116,22 @@ export function reconcileTradeLines(doc: TradeDocument): TradeLine[] {
   const total = decimal(doc.total);
   const lines = [...doc.lines];
   if (!lines.length)
-    return [{ ...emptyLine, amount: total?.toFixed() ?? null }];
+    return [
+      {
+        ...emptyLine,
+        amount: total?.toFixed() ?? null,
+        ...(!total ? { amountIssue: 'missing_document_amount' } : {}),
+      },
+    ];
   if (total) {
     const itemTotal = lines.reduce(
       (sum, l) => sum.add(decimal(l.amount) ?? 0),
       new Prisma.Decimal(0),
     );
     const remaining = total.minus(itemTotal);
-    const explicitZeroSaleWithUnpricedLines =
-      doc.source === 'TRD' && doc.side === 'sales' &&
-      total.isZero() && lines.every(line => line.amount === null);
-    if (!remaining.isZero() || explicitZeroSaleWithUnpricedLines)
+    const explicitZeroTotalWithUnpricedLines =
+      total.isZero() && lines.every((line) => line.amount === null);
+    if (!remaining.isZero() || explicitZeroTotalWithUnpricedLines)
       lines.push({ ...emptyLine, amount: remaining.toFixed() });
   }
   return lines;

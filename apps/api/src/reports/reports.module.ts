@@ -12,6 +12,11 @@ import { RfqsModule } from '../rfqs/rfqs.module';
 import { SalesOrdersModule } from '../sales-orders/sales-orders.module';
 import { VatModule } from '../vat/vat.module';
 import { WorkItemsModule } from '../work-items/work-items.module';
+import { MeetingReportController } from './meeting-report.controller';
+import { MeetingReportService } from './meeting-report.service';
+import { MeetingShipmentsService } from './meeting-shipments.service';
+import { MeetingClassificationService } from './meeting-classification.service';
+import { MeetingFunnelService } from './meeting-funnel.service';
 import { ReportsController } from './reports.controller';
 import { ManagementPictureService } from './management-picture.service';
 import { ReportsService } from './reports.service';
@@ -41,8 +46,12 @@ import { FunnelAnalyticsService } from './funnel-analytics.service';
     VatModule,
     WorkItemsModule,
   ],
-  controllers: [ReportsController, TradeAnalyticsController],
+  controllers: [ReportsController, TradeAnalyticsController, MeetingReportController],
   providers: [
+    MeetingReportService,
+    MeetingShipmentsService,
+    MeetingClassificationService,
+    MeetingFunnelService,
     FunnelAnalyticsService,
     StockAnalyticsService,
     CashAnalyticsService,

@@ -1,4 +1,13 @@
-export type RateSource = 'manual' | 'bank_of_israel' | 'central_bank_rf' | 'ecb' | 'open_exchange_rates' | 'central_bank_local';
+export type RateSource =
+  | 'manual'
+  | 'bank_of_israel'
+  | 'bank_of_israel_published'
+  | 'bank_of_israel_observed'
+  | 'central_bank_rf'
+  | 'ecb'
+  | 'open_exchange_rates'
+  | 'open_exchange_rates_published'
+  | 'central_bank_local';
 
 export interface ExchangeRateRecord {
   id: string;
