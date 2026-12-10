@@ -132,6 +132,7 @@ function makeService(
         ),
     },
     $executeRaw: jest.fn().mockResolvedValue(1),
+    $queryRaw: jest.fn().mockResolvedValue([]),
   };
   prisma.$transaction = jest.fn(async (operation) => operation(prisma));
   const audit = { recordEvent: jest.fn().mockResolvedValue(undefined) };
@@ -689,7 +690,7 @@ describe('AttachmentsService entity authorization', () => {
 
   it('allows portal RFQ creation permission only for an existing RFQ in the active tenant', async () => {
     const allowed = makeService({ rfq: { id: RFQ_ID } });
-    const portalActor = actor(['portal.rfq_create']);
+    const portalActor = { ...actor(['portal.rfq_create']), portalCompanyId: COMPANY_ID };
 
     await expect(
       allowed.service.registerAttachment(
@@ -704,9 +705,10 @@ describe('AttachmentsService entity authorization', () => {
       ),
     ).resolves.toMatchObject({ entityType: 'rfq', entityId: RFQ_ID });
     expect(allowed.prisma.salesRfq.findFirst).toHaveBeenCalledWith({
-      where: { id: RFQ_ID, tenantId: 'tenant-1' },
+      where: expect.objectContaining({ id: RFQ_ID, tenantId: 'tenant-1', requesterCompanyId: COMPANY_ID, portalRequesterBindingJson: expect.anything() }),
       select: { id: true },
     });
+    expect(allowed.prisma.$queryRaw).toHaveBeenCalledTimes(1);
 
     const missing = makeService({ rfq: null });
     await expect(

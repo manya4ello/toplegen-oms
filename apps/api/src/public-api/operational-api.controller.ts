@@ -81,11 +81,11 @@ type PublicTaskUpdateRequest = Pick<
   | 'staleAt'
 >;
 
-interface PublicCreateQuotationRequest extends CreateQuotationRequest {
+interface PublicCreateQuotationRequest extends Omit<CreateQuotationRequest, 'copyRfqLines'> {
   currencyCode: string;
   lines?: Array<{
     requestedText: string;
-    quantity: number;
+    quantity?: number | null;
     uom?: string;
     productName?: string | null;
     unitPrice: number;
@@ -677,6 +677,10 @@ export class OperationalApiController {
   private normalizeExplicitQuotationCreate(
     raw: PublicCreateQuotationRequest,
   ): PublicCreateQuotationRequest {
+    if (Object.hasOwn(raw, 'copyRfqLines')) throw new BadRequestException({
+      code: 'QUOTATION_EXPLICIT_PRICE_REQUIRED',
+      message: 'Public quotation creation requires explicit selling prices or a sourced total.',
+    });
     const linkedRfqId = normalizeLinkedRfqId(raw.linkedRfqId);
     const requesterCompanyName = raw.requesterCompanyName?.trim();
     const currencyCode = raw.currencyCode?.trim().toUpperCase();
@@ -695,23 +699,24 @@ export class OperationalApiController {
 
     const lines = raw.lines?.map((line, index) => {
       const requestedText = line.requestedText?.trim();
+      if (line.quantity != null && (!Number.isFinite(line.quantity) || line.quantity <= 0)) {
+        throw new BadRequestException({ code: 'QUOTATION_QUANTITY_INVALID', message: 'Supplied quantity must be positive and finite', lineIndex: index });
+      }
       if (
         !requestedText ||
-        !Number.isFinite(line.quantity) ||
-        line.quantity <= 0 ||
         !Number.isFinite(line.unitPrice) ||
         line.unitPrice <= 0
       ) {
         throw new BadRequestException({
           code: 'QUOTATION_EXPLICIT_PRICE_REQUIRED',
           message:
-            'Every quotation line must include requestedText, a positive quantity, and a positive explicit unitPrice. Toplegen will not estimate a customer price.',
+            'Every quotation line must include requestedText and a positive explicit unitPrice. Toplegen will not estimate a customer price.',
           lineIndex: index,
         });
       }
       return {
         requestedText,
-        quantity: line.quantity,
+        quantity: line.quantity ?? null,
         unitPrice: line.unitPrice,
         ...(line.uom?.trim() ? { uom: line.uom.trim() } : {}),
         ...(line.productName !== undefined

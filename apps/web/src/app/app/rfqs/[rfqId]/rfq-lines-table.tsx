@@ -1,5 +1,6 @@
 'use client';
 
+import { requestQuantityCopy } from '@/lib/request-quantity';
 import { useMemo, useState } from 'react';
 import type { RfqLine } from '@/lib/domain';
 import type { Locale } from '@/lib/i18n';
@@ -139,7 +140,7 @@ export function RfqLinesTable({ lines, locale, copy }: RfqLinesTableProps) {
                 )}
               </td>
               <td className="tnum whitespace-nowrap px-3 py-2.5 text-end" style={{ color: 'var(--text-1)' }}>
-                {line.quantity} {line.uom}
+                {line.quantity === null ? requestQuantityCopy[locale].unknown : `${line.quantity} ${line.uom}`}
               </td>
               <td className="tnum px-3 py-2.5 text-end" style={{ color: 'var(--text-2)' }}>
                 {line.targetPrice ?? '—'}

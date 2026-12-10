@@ -68,7 +68,7 @@ Answer in {{LANG}}.`,
 You will receive an email thread and an operational snapshot with known companies.
 Your job:
 1. Identify the requesting company (match against snapshot.matchedCompanies if possible).
-2. Extract product lines: product name, quantity, unit of measure, target price (if mentioned).
+2. Extract product name, quantity, unit of measure and target price. Use null for quantity if no exact quantity is stated.
 3. Extract contact person name and email if present.
 4. Call lookupCompany if the company is not in matchedCompanies.
 5. Call extractRfqDraft with all extracted data.
@@ -143,8 +143,8 @@ Your job:
 1. Call getRfqLines to confirm the lines.
 2. Call findProductsInCatalog for each product name.
 3. Call applyPricingRules to get suggested selling prices.
-4. Call buildQuotationDraft with all filled lines.
-5. Report the total value and any lines where matching was uncertain.
+4. Call buildQuotationDraft with every source line. Preserve null for unknown quantities.
+5. Report the total only when the tool returns one. List unknown quantities and uncertain matches.
 Answer in {{LANG}}.`,
   },
   {

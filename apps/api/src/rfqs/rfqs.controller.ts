@@ -4,6 +4,7 @@ import {
   Body,
   Controller,
   Get,
+  Header,
   Headers,
   Param,
   Patch,
@@ -20,6 +21,7 @@ import { RfqsService } from './rfqs.service';
 import { IdempotencyService } from '../common/idempotency.service';
 import { parsePaginationParams, paginateArray } from '../common/pagination';
 import { applySort } from '../common/sort';
+import type { RfqParticipantCorrectionCommand } from './rfq-participant-correction';
 import type {
   AppendRfqLinesRequest,
   ReviewedRfqIntakeCommand,
@@ -76,6 +78,24 @@ export class RfqsController {
   @RequirePermissions('rfq.write', 'companies.read')
   async updateParticipants(@Param('id') id: string, @Body() body: { expectedVersion: number; participants: ParticipantsInput }, @CurrentUser() actor: AuthUser, @Headers('idempotency-key') key?: string) {
     return (await this.idempotencyService.run({ tenantId: actor.tenantId, userId: actor.id, key: this.requireIdempotencyKey(key), method: 'PATCH', path: `/rfqs/${id}/participants`, requestBody: body }, () => this.rfqsService.updateParticipants(id, body, actor))).response;
+  }
+
+  @Get(':id/participant-correction/impact')
+  @Header('Cache-Control', 'private, no-store')
+  @RequirePermissions('rfq.read', 'companies.read')
+  getParticipantCorrectionImpact(@Param('id') id: string, @CurrentUser() actor: AuthUser) {
+    return this.rfqsService.getParticipantCorrectionImpact(id, actor);
+  }
+
+  @Patch(':id/participant-correction')
+  @RequirePermissions('rfq.read', 'rfq.write', 'companies.read')
+  correctParticipant(
+    @Param('id') id: string,
+    @Body() body: RfqParticipantCorrectionCommand,
+    @CurrentUser() actor: AuthUser,
+    @Headers('idempotency-key') key?: string,
+  ) {
+    return this.rfqsService.correctParticipant(id, body, actor, this.requireIdempotencyKey(key));
   }
 
   @Get(':id/workspace')

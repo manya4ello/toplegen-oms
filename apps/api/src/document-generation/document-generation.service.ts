@@ -1,3 +1,4 @@
+import { assertQuotationReadyForIssue } from '../quotations/quotation-quantity';
 import { assertShipmentDocumentBuyer, shipmentBuyerFields } from '../sales-orders/shipment-buyer';
 import { participantDocumentDetails } from './participant-document-details';
 import { assertSalesOrderCustomerResolved, assertOperationalSalesOrder } from '../sales-orders/sales-order-history';
@@ -771,6 +772,7 @@ export class DocumentGenerationService implements OnModuleInit {
       currentRevisionSnapshotHash,
       quotation,
     } = workspace;
+    assertQuotationReadyForIssue(revision.lines);
 
     const counterpartyCompanyId = revision.participants?.quoteRecipient.companyId ?? quotation.requesterCompanyId ?? null;
     const resolved = await this.languagePolicyService.resolveDocumentLanguage({

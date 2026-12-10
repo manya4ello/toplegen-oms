@@ -1628,6 +1628,7 @@ function schemas() {
       properties: {
         requesterCompanyName: { type: 'string', minLength: 1 },
         requesterCompanyId: { type: 'string' },
+        linkedRfqId: { type: 'string', minLength: 1 },
         responsibleUser: { type: 'string' },
         currencyCode: {
           type: 'string',
@@ -1646,12 +1647,12 @@ function schemas() {
             additionalProperties: false,
             properties: {
               requestedText: { type: 'string', minLength: 1 },
-              quantity: { type: 'number', exclusiveMinimum: 0 },
+              quantity: { type: ['number', 'null'], exclusiveMinimum: 0, maximum: 1000000000, multipleOf: 0.000001, description: 'Unknown quantity remains pending on the draft. Enter it in the authorized quotation editor before issue.' },
               uom: { type: 'string' },
               productName: { type: ['string', 'null'] },
               unitPrice: { type: 'number', exclusiveMinimum: 0 },
             },
-            required: ['requestedText', 'quantity', 'unitPrice'],
+            required: ['requestedText', 'unitPrice'],
           },
         },
         totalAmount: { type: 'number', exclusiveMinimum: 0 },
@@ -2168,7 +2169,7 @@ function schemas() {
         requestedText: { type: 'string' },
         productId: { type: ['string', 'null'] },
         productName: { type: ['string', 'null'] },
-        quantity: { type: 'number' },
+        quantity: { type: ['number', 'null'] },
         uom: { type: 'string' },
         targetPrice: { type: ['string', 'null'] },
         requestedDueDate: { type: ['string', 'null'] },
@@ -2183,6 +2184,11 @@ function schemas() {
             {
               type: 'object',
               additionalProperties: true,
+              properties: {
+                endCustomerCompanyId: { type: ['string', 'null'], format: 'uuid' },
+                endCustomerCompanyName: { type: ['string', 'null'] },
+                participantsVersion: { type: 'integer', minimum: 0 },
+              },
             },
           ],
         },
@@ -2229,7 +2235,12 @@ function schemas() {
     },
     UpdateRfqRequest: {
       type: 'object',
+      description: 'Display metadata only. Use participant-correction with a reason and exact company identity to change a linked requester or end customer.',
       properties: {
+        dealerCompanyName: { type: ['string', 'null'] },
+        endCustomerCompanyName: { type: ['string', 'null'] },
+        incotermCode: { type: ['string', 'null'] },
+        incotermPlace: { type: ['string', 'null'] },
         responsibleUser: { type: 'string' },
         assignedPurchaser: { type: 'string' },
         targetResponseAt: { type: 'string', format: 'date-time' },
@@ -2371,7 +2382,7 @@ function schemas() {
       type: 'object',
       properties: {
         requestedText: { type: 'string' },
-        quantity: { type: 'number', default: 1 },
+        quantity: { type: ['number', 'null'], exclusiveMinimum: 0, maximum: 1000000000, multipleOf: 0.0001 },
         uom: { type: 'string', default: 'pcs' },
         targetPrice: { type: ['string', 'number', 'null'] },
       },
@@ -2391,10 +2402,10 @@ function schemas() {
             type: 'object',
             properties: {
               requestedText: { type: 'string' },
-              quantity: { type: 'number', minimum: 0 },
+              quantity: { type: ['number', 'null'], exclusiveMinimum: 0, maximum: 1000000000, multipleOf: 0.0001 },
               uomCode: { type: 'string', default: 'pcs' },
             },
-            required: ['requestedText', 'quantity', 'uomCode'],
+            required: ['requestedText'],
             additionalProperties: false,
           },
         },
@@ -2448,7 +2459,7 @@ function schemas() {
             properties: {
               requestedText: { type: 'string' },
               productId: { type: 'string' },
-              quantity: { type: 'number' },
+              quantity: { type: ['number', 'null'] },
               uom: { type: 'string' },
               targetPrice: { type: 'string' },
               requestedDueDate: { type: 'string', format: 'date' },

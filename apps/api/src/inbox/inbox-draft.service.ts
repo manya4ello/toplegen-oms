@@ -218,7 +218,7 @@ export class InboxDraftService {
               return {
                 lineNo: line.lineNo,
                 requestedText: requestedText.text,
-                quantity: line.quantity.toString(),
+                quantity: line.quantity?.toString() ?? null,
                 unit: unit.text,
                 requestedDueDate: line.requestedDueDate?.toISOString() ?? null,
               };

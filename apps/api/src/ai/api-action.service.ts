@@ -11,6 +11,7 @@ import {
   type ExactContactResolution,
 } from '../companies/contact-resolution';
 import { IdempotencyService } from '../common/idempotency.service';
+import { normalizeRfqLineQuantity } from '../rfqs/rfq-line-defaults';
 import { RfqsService } from '../rfqs/rfqs.service';
 import type { ReviewedRfqIntakeLine } from '../rfqs/rfqs.types';
 import { EntityResolverService } from './entity-resolver.service';
@@ -374,14 +375,18 @@ export class ApiActionService {
     lines: ApiActionRfqLineInput[] | undefined,
   ): ReviewedRfqIntakeLine[] {
     return (lines ?? [])
-      .map((line) => ({
-        requestedText: line.requestedText?.trim() ?? '',
-        productId: line.productId?.trim() || undefined,
-        quantity: line.quantity ?? 1,
-        uom: line.uom?.trim() || 'pcs',
-        targetPrice: line.targetPrice,
-        requestedDueDate: line.requestedDueDate,
-      }))
+      .map((line, index) => {
+        const quantity = normalizeRfqLineQuantity(line.quantity);
+        if (!quantity.ok) throw new BadRequestException(`lines[${index}]: ${quantity.reason}`);
+        return {
+          requestedText: line.requestedText?.trim() ?? '',
+          productId: line.productId?.trim() || undefined,
+          quantity: quantity.value,
+          uom: line.uom?.trim() || 'pcs',
+          targetPrice: line.targetPrice,
+          requestedDueDate: line.requestedDueDate,
+        };
+      })
       .filter((line) => line.requestedText.length > 0)
       .slice(0, 100);
   }

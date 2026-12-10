@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { useLocale } from '@/components/providers';
 import type { PortalRfqDetail } from '@/lib/domain';
 import { dict } from '@/lib/i18n';
+import { requestQuantityCopy } from '@/lib/request-quantity';
 
 export function RfqDetail({ rfq }: { rfq: PortalRfqDetail }) {
   const { locale } = useLocale();
@@ -22,7 +23,7 @@ export function RfqDetail({ rfq }: { rfq: PortalRfqDetail }) {
     </dl>
     <h2 style={{ fontSize: 16 }}>{text.lines}</h2>
     {!rfq.lines.length ? <p>{text.empty}</p> : <ol style={{ paddingInlineStart: 24 }}>{rfq.lines.map(line => <li key={line.id} style={{ paddingBlock: 10, borderBottom: '1px solid var(--border-1)', overflowWrap: 'anywhere' }}>
-      <span>{line.requestedText}</span><div dir="auto" style={{ marginTop: 4 }}>{line.quantity} {line.uomCode}{line.requestedDueDate ? ` · ${date(line.requestedDueDate)}` : ''}</div>
+      <span>{line.requestedText}</span><div dir="auto" style={{ marginTop: 4 }}>{line.quantity === null ? requestQuantityCopy[locale].unknown : `${line.quantity} ${line.uomCode}`}{line.requestedDueDate ? ` · ${date(line.requestedDueDate)}` : ''}</div>
     </li>)}</ol>}
     <h2 style={{ fontSize: 16 }}>{text.quotes}</h2>
     {!rfq.quotations.length ? <p>{text.noQuotes}</p> : <ul>{rfq.quotations.map(q => <li key={q.id}><Link style={{ color: 'var(--accent)' }} href={`/portal/quotations/${q.id}`}>{q.quotationNo}</Link> · {quotationStatuses[q.status] ?? q.status}</li>)}</ul>}

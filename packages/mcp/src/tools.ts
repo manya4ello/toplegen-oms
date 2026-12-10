@@ -721,7 +721,7 @@ function registerTenantTools(server: McpServer, client: ToplegenClient): void {
       title: "Create quotation with explicit prices",
       description:
         "Persistent mutation. Call only after explicit user confirmation. Every structured line must contain the customer-facing unitPrice and currency from source evidence; alternatively provide a document-mode totalAmount. Toplegen never estimates missing prices.",
-      inputSchema: {
+      inputSchema: z.strictObject({
         confirmed: z.literal(true),
         requesterCompanyName: z.string().min(1),
         requesterCompanyId: z.string().optional(),
@@ -734,9 +734,9 @@ function registerTenantTools(server: McpServer, client: ToplegenClient): void {
         paymentTerms: z.string().optional(),
         lines: z
           .array(
-            z.object({
+            z.strictObject({
               requestedText: z.string().min(1),
-              quantity: z.number().positive(),
+              quantity: z.number().min(0.000001).max(1_000_000_000).multipleOf(0.000001).nullish(),
               uom: z.string().optional(),
               productName: z.string().nullable().optional(),
               unitPrice: z.number().positive(),
@@ -746,7 +746,7 @@ function registerTenantTools(server: McpServer, client: ToplegenClient): void {
           .optional(),
         totalAmount: z.number().positive().optional(),
         idempotencyKey: z.string().max(160).optional(),
-      },
+      }),
     },
     async ({ confirmed: _confirmed, idempotencyKey, ...body }) =>
       call(() =>
@@ -1369,7 +1369,7 @@ function registerPortalTools(server: McpServer, client: ToplegenClient): void {
           .array(
             z.object({
               requestedText: z.string(),
-              quantity: z.number(),
+              quantity: rfqQuantitySchema(),
               uomCode: z.string().default("pcs"),
             }),
           )
@@ -1456,6 +1456,20 @@ function registerParticipantTools(server: McpServer, client: ToplegenClient): vo
   });
   const common = { confirmed: z.literal(true), id: z.string().min(1), idempotencyKey: z.string().min(1).max(160) };
   const recovery = ' Only after explicit user confirmation of all roles. Unknown legacy roles must not be guessed. On uncertain acknowledgement read current state, then explicitly replay only the identical body/key. No automatic retry or new key.';
+  server.registerTool('get_rfq_participant_correction_impact', {
+    title: 'Review linked RFQ documents before correcting the customer',
+    description: 'Show current version and authorized counts of linked quotations and sales orders. Requires a staff user with rfq.read and companies.read.',
+    inputSchema: z.strictObject({ id: z.string().uuid() }),
+  }, async ({ id }) => call(() => client.get(`/api/v1/rfqs/${encodeURIComponent(id)}/participant-correction/impact`)));
+  server.registerTool('confirm_rfq_participant_correction', {
+    title: 'Correct one RFQ customer',
+    description: 'After reviewing impact and receiving user confirmation, bind the requester or end customer to an existing active company using its exact tax ID and card UUID. Changing requester permanently hides the live RFQ from portal users. Requires rfq.read, rfq.write and companies.read. Read current state after uncertain acknowledgement and reuse the original body and key.',
+    inputSchema: z.strictObject({ ...common, id: z.string().uuid(), idempotencyKey: z.string().trim().min(1).max(160), role: z.enum(['requester', 'endCustomer']),
+      companyId: z.string().uuid(), taxId: z.string().trim().min(1).max(150), reason: z.string().trim().min(1).max(2000),
+      expectedVersion: z.number().int().min(0).max(2147483646) }),
+  }, async ({ confirmed: _confirmed, id, idempotencyKey, ...body }) => call(() => client.patch(
+    `/api/v1/rfqs/${encodeURIComponent(id)}/participant-correction`, body, { idempotencyKey, timeoutMs: 35_000 },
+  )));
   server.registerTool('confirm_rfq_participants', {
     title: 'Confirm RFQ transaction participants',
     description: 'Set explicit company IDs and scheme using rfq.write and companies.read; expectedVersion comes from get_rfq.' + recovery,
@@ -1478,10 +1492,14 @@ function registerParticipantTools(server: McpServer, client: ToplegenClient): vo
   }, async ({ confirmed: _confirmed, id, idempotencyKey, ...body }) => call(() => client.post(`/api/v1/sales-orders/from-quotation/${encodeURIComponent(id)}`, body, { idempotencyKey, timeoutMs: 35_000 })));
 }
 
+function rfqQuantitySchema() {
+  return z.number().min(0.0001).max(1_000_000_000).multipleOf(0.0001).nullish();
+}
+
 function rfqActionLineSchema() {
   return z.object({
     requestedText: z.string(),
-    quantity: z.number(),
+    quantity: rfqQuantitySchema(),
     uom: z.string().optional(),
     uomCode: z.string().optional(),
     productId: z.string().optional(),

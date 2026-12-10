@@ -30,7 +30,7 @@ export async function loadEmailDraftContext(db: Prisma.TransactionClient, actor:
   if (input.entityType === 'rfq') {
     const row = await db.salesRfq.findFirst({ where, select: { rfqNo: true, status: true, targetResponseAt: true, updatedAt: true, lines: { orderBy: { lineNo: 'asc' }, take: 13, select: { requestedText: true, quantity: true, uomCode: true, requestedDueDate: true } } } });
     if (!row) throw new NotFoundException('RFQ not found'); raw = row; ref = row.rfqNo;
-    facts = { number: ref, status: row.status, targetResponseAt: row.targetResponseAt, lines: row.lines.map(l => ({ description: l.requestedText, quantity: l.quantity.toString(), unit: l.uomCode, requestedDueDate: l.requestedDueDate })) };
+    facts = { number: ref, status: row.status, targetResponseAt: row.targetResponseAt, lines: row.lines.map(l => ({ description: l.requestedText, quantity: l.quantity?.toString() ?? null, unit: l.uomCode, requestedDueDate: l.requestedDueDate })) };
   } else if (input.entityType === 'supplier_inquiry') {
     const row = await db.procSupplierInquiry.findFirst({ where, select: { inquiryNo: true, status: true, supplierCompanyName: true, updatedAt: true, lines: { orderBy: { lineNo: 'asc' }, take: 13, select: { requestedText: true, quantity: true, uom: true, requestedDueDate: true } } } });
     if (!row) throw new NotFoundException('Supplier inquiry not found'); raw = row; ref = row.inquiryNo;

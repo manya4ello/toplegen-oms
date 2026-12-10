@@ -8,7 +8,7 @@ const actor = {
   roles: ['sales'],
 } as never;
 
-function createHarness() {
+function createHarness(bodyText = '10 widgets') {
   const thread = {
     thread: {
       id: 'dd000001-0000-0000-0000-000000000099',
@@ -21,7 +21,7 @@ function createHarness() {
     },
     requesterCompanyId: 'company-1',
     linkedRfqId: null,
-    messages: [{ bodyText: '10 widgets' }],
+    messages: [{ bodyText }],
   };
   const inbox = {
     requireThreadCapabilities: jest.fn().mockResolvedValue(undefined),
@@ -51,6 +51,35 @@ function createHarness() {
 }
 
 describe('RfqsService createFromThread retry safety', () => {
+  it.each([
+    ['Request tubing 3/4 m', null],
+    ['Request tubing 3 / 4 m', null],
+    ['Request tubing 3⁄4 m', null],
+    ['Dimension 3 × 4 m', null],
+    ['Dimension 3 x 4 m', null],
+    ['Can you supply 2–5 pcs?', null],
+    ['Can you supply 2 to 5 pcs?', null],
+    ['Need 1,000 pcs', null],
+    ['Need 1 250 pcs', null],
+    ['Maybe about 10 pcs', null],
+    ['Нужно до 5 шт', null],
+    ['Нужно около 5 шт', null],
+    ['Нужно от 5 шт', null],
+    ['Нужно не менее 5 шт', null],
+    ['צריך עד 5 pcs', null],
+    ['Request 3 m tubing and 5 pcs connectors', null],
+    ['Stock code XYZ-12m', null],
+    ['Need 12 pcs', 12],
+    ['Нужно 5 шт', 5],
+    ['Need 2.5 m tubing', 2.5],
+    ['Need 2,5 kg', 2.5],
+    ['Need 0.001 kg', 0.001],
+  ])('preserves a quantity only if the mail gives one unambiguous value (%s)', async (bodyText, quantity) => {
+    const { createFromThread } = createHarness(bodyText);
+    const workspace = await createFromThread('dd000001-0000-0000-0000-000000000099', actor);
+    expect(workspace.lines[0]?.quantity).toBe(quantity);
+  });
+
   it('coalesces concurrent conversions into one RFQ creation', async () => {
     const { inbox, createFromThread } = createHarness();
 

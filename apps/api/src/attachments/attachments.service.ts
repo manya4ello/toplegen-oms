@@ -1,3 +1,4 @@
+import { livePortalRfqWhere } from '../rfqs/rfq-portal-access';
 import { assertOperationalSalesOrder } from '../sales-orders/sales-order-history';
 import { assertOperationalPurchaseOrder } from '../procurement/purchase-order-origin';
 import { createHash, randomUUID } from 'node:crypto';
@@ -329,7 +330,7 @@ export class AttachmentsService implements OnModuleInit {
       storageKey: null,
     };
 
-    await this.persistAttachmentAndReserveQuota(record);
+    await this.persistAttachmentAndReserveQuota(record, undefined, undefined, undefined, actor.portalCompanyId);
     await this.notifyStorageQuotaThreshold();
     this.attachments.push(record);
     void this.auditService.recordEvent({
@@ -461,7 +462,8 @@ export class AttachmentsService implements OnModuleInit {
       fs.mkdirSync(dir, { recursive: true });
       this.writeFileAtomically(dir, storagePath, file.buffer);
       fileCommitted = true;
-      await this.persistAttachmentAndReserveQuota(record, undefined, undefined, createHash('sha256').update(file.buffer).digest('hex'));
+      await this.persistAttachmentAndReserveQuota(record, undefined, undefined,
+        createHash('sha256').update(file.buffer).digest('hex'), actor.portalCompanyId);
       await this.notifyStorageQuotaThreshold();
     } catch (err) {
       if (fileCommitted) this.unlinkAfterFailedCreate(storagePath, id);
@@ -1373,6 +1375,7 @@ export class AttachmentsService implements OnModuleInit {
     const portalCanWriteRfq =
       entityType === 'rfq' &&
       access === 'write' &&
+      !!actor.portalCompanyId &&
       actor.permissions.includes('portal.rfq_create');
     if (!actor.permissions.includes(permission) && !portalCanWriteRfq) {
       throw new ForbiddenException(`Missing permission: ${permission}`);
@@ -1403,9 +1406,13 @@ export class AttachmentsService implements OnModuleInit {
     };
     let parent: { id: string } | null;
     switch (entityType) {
-      case 'rfq':
-        parent = await db.salesRfq.findFirst(query);
+      case 'rfq': {
+        const where: Prisma.SalesRfqWhereInput = actor.portalCompanyId
+          ? { ...query.where, ...livePortalRfqWhere(query.where.tenantId, actor.portalCompanyId) }
+          : query.where;
+        parent = await db.salesRfq.findFirst({ where, select: query.select });
         break;
+      }
       case 'quotation':
         parent = await db.salesQuotation.findFirst(query);
         break;
@@ -1842,10 +1849,21 @@ export class AttachmentsService implements OnModuleInit {
     operation?: AttachmentUploadOperation,
     leaseToken?: string,
     ordinaryContentHash?: string,
+    portalCompanyId?: string | null,
   ): Promise<void> {
     const tenantId = this.tenantContext.getTenantId();
     await this.prismaService.$transaction(async (tx) => {
       await operation?.authorizeInTransaction?.(tx);
+      if (record.entityType === 'rfq' && portalCompanyId) {
+        // Same RFQ row fence as participant correction. If a correction wins,
+        // rollback quota/metadata and let the normal upload failure remove bytes.
+        await tx.$queryRaw`SELECT id FROM sales_rfqs WHERE id = ${record.entityId}::uuid AND "tenantId" = ${tenantId} FOR SHARE`;
+        const authorized = await tx.salesRfq.findFirst({
+          where: { id: record.entityId, ...livePortalRfqWhere(tenantId, portalCompanyId) },
+          select: { id: true },
+        });
+        if (!authorized) throw new NotFoundException('RFQ not found');
+      }
       if (record.storageKey) {
         // Keep the parent-before-storage lock order used by erasure/row guards.
         if (record.entityType === 'activity') {

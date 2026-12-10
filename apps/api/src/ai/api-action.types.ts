@@ -5,7 +5,7 @@ import type { ReviewedRfqIntakeLine } from '../rfqs/rfqs.types';
 export interface ApiActionRfqLineInput {
   requestedText: string;
   productId?: string;
-  quantity?: number;
+  quantity?: number | null;
   uom?: string;
   targetPrice?: string;
   requestedDueDate?: string;

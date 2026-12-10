@@ -320,13 +320,23 @@ An RFQ (Request for Quotation) is a customer's request to supply goods.
 - From an inbox thread: click **Review and create RFQ**, resolve every clarification, then **Confirm and create RFQ**
 - From a phone call: click **New RFQ** on the list page, keep Source set to Phone, and record the factual source note
 
-Both paths require the customer company and contact, normalized lines with a positive quantity and unit, owner, responsible role, and next action. Add a due date, waiting context, prices, requested delivery, and attachments when applicable. The system creates the RFQ together with one controlled task and a durable source trace.
+Both paths require the customer company and contact, line descriptions and units, owner, responsible role, and next action. Add a due date, waiting context, prices, requested delivery, and attachments when applicable. The system creates the RFQ together with one controlled task and a durable source trace.
 
 The draft and submission identity remain in the browser until the RFQ and attachments finish. After a validation, attachment, or network error, correct or retry the same draft; do not start a second submission. Email-origin RFQs expose **Open source thread**. An RFQ created through MCP displays **Source: MCP connection** instead of linking to an unrelated Inbox view.
 
 ### RFQ Record
 
 Contains the requested line items (product name, quantity, target price). Each line can be enriched by linking it to a catalog product and specifying a supplier.
+
+### Correcting the RFQ customer
+
+Choose either the requester or the end customer in the RFQ correction action. Find the active CRM card by exact tax ID and check the selected company. A name without a CRM link is shown as unlinked. Review the impact on visible quotations and orders, enter the reason and confirm. The RFQ history records the correction. Changing the requester permanently closes portal access to the live RFQ, even if the original requester is later restored. Changing only the end customer leaves portal access as it was.
+
+Existing documents retain their own details. The separate commercial routing command takes six company roles: `dealer` (intermediary), `endCustomer` (end user), `quoteRecipient` (company receiving the quotation), `buyerPayer` (buyer and payer), `shipTo` (delivery recipient), and `pricingParty` (company whose pricing terms apply). In a direct sale, the end customer receives the quote and pays. In a dealer sale the dealer does both. In the customer-quote/dealer-order scheme, the end customer receives the quote and the dealer pays.
+
+### When the RFQ quantity is unknown
+
+Leave the quantity blank when the buyer only asks for a price. The RFQ retains an unknown quantity, and an omitted unit defaults to `pcs`. A supplied quantity must be positive, at most 1,000,000,000, with up to four decimal places. Reports exclude unknown quantities from volume totals. A draft quotation can carry the unit price while its line amount and overall total are undetermined. Enter the confirmed quantity in the draft quotation row editor before issuing it to the customer.
 
 ### Creating a Quotation from an RFQ
 

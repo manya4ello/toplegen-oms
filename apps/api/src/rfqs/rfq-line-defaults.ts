@@ -1,26 +1,5 @@
-/**
- * What an RFQ line means when the sender left something out (FEAT-139).
- *
- * The owner's rule: no quantity means one. That is how a person reads a request
- * that says "send me a price for this" without a number next to it.
- *
- * Absence and a wrong value are treated differently on purpose. An omitted
- * quantity gets the default, because omission has an obvious reading. A
- * quantity that is present but is not a positive number — `0`, `-5`, `"many"` —
- * is a statement we cannot act on, and turning it into 1 would be inventing
- * demand nobody asked for. That is refused, and the sender is told why.
- *
- * The unit is the same shape of problem with a worse history: `'pcs'` was
- * hard-coded independently in eight places across the API, the MCP package and
- * two web forms, with no single source of truth and no reference table behind
- * it. This is that source of truth now.
- */
-
 /** Used when a request names no unit. */
 export const DEFAULT_UOM_CODE = 'pcs';
-
-/** Used when a request names no quantity. */
-export const DEFAULT_LINE_QUANTITY = 1;
 
 /** How long a free-text request line may be before it is refused. */
 export const MAX_REQUESTED_TEXT_LENGTH = 2000;
@@ -31,9 +10,9 @@ export type RfqLineFieldResult<T> =
 
 export function normalizeRfqLineQuantity(
   raw: unknown,
-): RfqLineFieldResult<number> {
+): RfqLineFieldResult<number | null> {
   if (raw === undefined || raw === null || raw === '') {
-    return { ok: true, value: DEFAULT_LINE_QUANTITY };
+    return { ok: true, value: null };
   }
 
   if (typeof raw !== 'number' && typeof raw !== 'string') {
@@ -92,7 +71,7 @@ export function normalizeRfqLineText(raw: unknown): RfqLineFieldResult<string> {
 
 export interface NormalizedRfqLine {
   requestedText: string;
-  quantity: number;
+  quantity: number | null;
   uomCode: string;
 }
 

@@ -1,3 +1,4 @@
+import { revalidatePath } from 'next/cache';
 import { cookies } from 'next/headers';
 import { NextResponse } from 'next/server';
 import { ApiError, apiFetch } from '@/lib/api';
@@ -10,7 +11,7 @@ type ProductRow = {
   lineId?: string;
   productId?: string;
   requestedText: string;
-  quantity: number;
+  quantity: number | null;
   uom: string;
   priceOverride?: { unitPrice: number; reason: string };
 };
@@ -61,11 +62,13 @@ function normalizedRow(value: unknown): UpdateRow | null {
       row.requestedText.trim().length > 2000 ||
       CONTROL_CHARS.test(row.requestedText) ||
       HTML_ANGLE_BRACKETS.test(row.requestedText) ||
-      typeof row.quantity !== 'number' ||
-      !Number.isFinite(row.quantity) ||
-      row.quantity <= 0 ||
-      row.quantity > 1_000_000_000 ||
-      Math.abs(row.quantity * 1_000_000 - Math.round(row.quantity * 1_000_000)) > 0.000001 ||
+      (row.quantity !== null && (
+        typeof row.quantity !== 'number' ||
+        !Number.isFinite(row.quantity) ||
+        row.quantity <= 0 ||
+        row.quantity > 1_000_000_000 ||
+        Math.abs(row.quantity * 1_000_000 - Math.round(row.quantity * 1_000_000)) > 0.000001
+      )) ||
       typeof row.uom !== 'string' ||
       row.uom.trim().length === 0 ||
       row.uom.trim().length > 32 ||
@@ -212,6 +215,7 @@ export async function forwardQuotationLines(request: Request, context: RouteCont
         rows: normalizedRows,
       }),
     });
+    revalidatePath(`/app/quotations/${encodeURIComponent(quotationId)}`);
     return NextResponse.json(result);
   } catch (error) {
     if (error instanceof ApiError) {

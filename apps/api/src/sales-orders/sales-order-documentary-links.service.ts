@@ -57,7 +57,7 @@ type LinkChoice = { rfqId: string | null; quotationId: string | null };
 type LinkCommand = LinkChoice & { expectedRevision: number; reason: string };
 type MatchLine = {
   productId?: string | null;
-  quantity: number | Prisma.Decimal;
+  quantity: number | Prisma.Decimal | null;
   uom?: string | null;
   uomCode?: string | null;
 };
@@ -88,14 +88,14 @@ function requiredId(value: unknown): string {
 function lineFingerprint(lines: MatchLine[]): string | null {
   if (
     !lines.length ||
-    lines.some((line) => !line.productId || !(line.uom ?? line.uomCode)?.trim())
+    lines.some((line) => line.quantity === null || !line.productId || !(line.uom ?? line.uomCode)?.trim())
   )
     return null;
   return lines
     .map((line) =>
       JSON.stringify([
         line.productId,
-        new Prisma.Decimal(line.quantity).toString(),
+        new Prisma.Decimal(line.quantity!).toString(),
         (line.uom ?? line.uomCode)!.trim().toLowerCase(),
       ]),
     )

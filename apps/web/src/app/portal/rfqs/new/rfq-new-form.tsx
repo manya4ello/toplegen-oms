@@ -1,6 +1,8 @@
 'use client';
 
 import { useRouter } from 'next/navigation';
+import { useLocale } from '@/components/providers';
+import { requestQuantityCopy } from '@/lib/request-quantity';
 import { FormEvent, useEffect, useRef, useState } from 'react';
 
 interface RfqLine {
@@ -20,11 +22,13 @@ function formatSize(bytes: number): string {
 
 export function RfqNewForm({ draftScope }: { draftScope: string }) {
   const router = useRouter();
+  const { locale } = useLocale();
+  const quantityCopy = requestQuantityCopy[locale];
   const draftKey = `toplegen:portal-rfq-draft:v1:${draftScope}`;
   const fileInputRef = useRef<HTMLInputElement>(null);
   const submissionIdRef = useRef<string | null>(null);
   const [lines, setLines] = useState<RfqLine[]>([
-    { requestedText: '', quantity: '1', uomCode: 'pcs' },
+    { requestedText: '', quantity: '', uomCode: 'pcs' },
   ]);
   const [desiredDate, setDesiredDate] = useState('');
   const [notes, setNotes] = useState('');
@@ -67,7 +71,7 @@ export function RfqNewForm({ draftScope }: { draftScope: string }) {
   }, [draftKey, draftLoaded, lines, desiredDate, notes]);
 
   function addLine() {
-    setLines((prev) => [...prev, { requestedText: '', quantity: '1', uomCode: 'pcs' }]);
+    setLines((prev) => [...prev, { requestedText: '', quantity: '', uomCode: 'pcs' }]);
   }
 
   function removeLine(index: number) {
@@ -107,7 +111,7 @@ export function RfqNewForm({ draftScope }: { draftScope: string }) {
         requestedText: line.requestedText,
         // Keep absence distinct from an explicit zero/invalid value. The API
         // owns defaulting and validation; do not invent demand in the browser.
-        quantity: line.quantity,
+        quantity: line.quantity.trim() ? line.quantity : null,
         uomCode: line.uomCode || 'pcs',
       })),
       desiredDate: desiredDate || undefined,
@@ -217,12 +221,13 @@ export function RfqNewForm({ draftScope }: { draftScope: string }) {
             </label>
             <div className="grid grid-cols-2 gap-3">
               <label className="grid gap-1 text-sm">
-                <span className="text-xs text-slate-500">Quantity (blank = 1)</span>
+                <span className="text-xs text-slate-500">{quantityCopy.label}</span>
                 <input
                   type="number"
                   min="0.0001"
                   max="1000000000"
                   step="0.0001"
+                  placeholder={quantityCopy.optional}
                   value={line.quantity}
                   onChange={(e) => updateLine(index, 'quantity', e.target.value)}
                   className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-blue-500"

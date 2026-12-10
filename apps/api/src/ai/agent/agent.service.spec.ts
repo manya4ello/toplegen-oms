@@ -192,6 +192,29 @@ describe('AgentService bounded execution', () => {
     }));
   });
 
+  it('does not estimate a quote total if the source RFQ quantity is unknown', async () => {
+    const { service, snapshotService, skillCatalog, aiEmployees } = setup();
+    skillCatalog.getById.mockReturnValue({ id: 'quotation_draft' });
+    const baseContext = await aiEmployees.resolveExecutionContext();
+    aiEmployees.resolveExecutionContext.mockResolvedValueOnce({ ...baseContext, allowedActions: ['quotation_draft'] });
+    snapshotService.getRfqLines.mockResolvedValue([{ productName: 'Bearing', qty: null, uom: 'pcs' }]);
+    generateTextMock.mockImplementation(async (options) => {
+      const tools = options.tools as Record<string, { execute?: (args: Record<string, unknown>) => Promise<unknown> }>;
+      const result = await tools.buildQuotationDraft?.execute?.({
+        rfqId: 'RFQ-1', lines: [{ productName: 'Bearing', qty: 1, unitPrice: 20, uom: 'pcs' }], totalAmount: 20,
+      });
+      expect(result).toMatchObject({ estimatedTotal: null });
+      return { text: 'Quantity unknown.', usage: { inputTokens: 20, outputTokens: 8 } } as never;
+    });
+
+    const response = await service.invokeSkill({
+      skillId: 'quotation_draft', lang: 'en', userMessage: 'Draft a quotation for RFQ-1.',
+    }, human);
+    expect(response.draftCards).toEqual([
+      expect.objectContaining({ description: '1 line(s). Confirm quantities before calculating the total.' }),
+    ]);
+  });
+
   it('fails safely before generation when the routed model does not support required tools', async () => {
     const { service, auditService } = setup({ supportsTools: false });
     const response = await service.invokeSkill({

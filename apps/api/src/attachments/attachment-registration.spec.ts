@@ -1,6 +1,7 @@
 import { BadRequestException, ForbiddenException, INestApplication, NotFoundException, ValidationPipe } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
+import { Prisma } from '@prisma/client';
 import request from 'supertest';
 import { AuthGuard } from '../auth/auth.guard';
 import { AuthService } from '../auth/auth.service';
@@ -66,10 +67,15 @@ type Where = Record<string, unknown>;
 function graph(context: TenantContextService) {
   const rows: Array<Record<string, unknown>> = [];
   const quota = new Map([[TENANT, 100n], [FOREIGN, 200n]]);
-  const ownParent = { id: ENTITY, tenantId: TENANT, managerUserId: writer.id, companyId: ENTITY, status: 'active', company: { tenantId: TENANT, managerUserId: writer.id } };
-  const foreignParent = { ...ownParent, id: FOREIGN_ENTITY, tenantId: FOREIGN, companyId: FOREIGN_ENTITY };
-  const match = (row: Record<string, unknown>, where: Where): boolean => Object.entries(where).every(([key, value]) =>
-    value && typeof value === 'object' ? Boolean(row[key] && match(row[key] as Record<string, unknown>, value as Where)) : row[key] === value);
+  const ownParent = { id: ENTITY, tenantId: TENANT, managerUserId: writer.id, companyId: ENTITY, status: 'active',
+    company: { tenantId: TENANT, managerUserId: writer.id }, requesterCompanyId: ENTITY, portalRequesterBindingJson: null };
+  const foreignParent = { ...ownParent, id: FOREIGN_ENTITY, tenantId: FOREIGN, companyId: FOREIGN_ENTITY, requesterCompanyId: FOREIGN_ENTITY };
+  const match = (row: Record<string, unknown>, where: Where): boolean => Object.entries(where).every(([key, value]) => {
+    if (key === 'portalRequesterBindingJson' && (value as { equals?: unknown })?.equals === Prisma.DbNull)
+      return row.portalRequesterBindingJson === null;
+    if (value && typeof value === 'object') return Boolean(row[key] && match(row[key] as Record<string, unknown>, value as Where));
+    return row[key] === value;
+  });
   const parents = Object.fromEntries(writePolicies.map(([, , delegate]) => [delegate, {
     findFirst: jest.fn(async ({ where }: { where: Where }) => [ownParent, foreignParent].find((item) => match(item, where)) ?? null),
   }]));
@@ -93,6 +99,10 @@ function graph(context: TenantContextService) {
       create: jest.fn(async ({ data }: { data: Record<string, unknown> }) => { const row = { ...data, uploadedAt: new Date() }; rows.push(row); return row; }),
     },
     tenant: { findUniqueOrThrow: jest.fn(async ({ where }: { where: { id: string } }) => ({ name: 'Registration fixture', storageUsedBytes: quota.get(where.id), storageQuotaBytes: 50_000_000n })) },
+    $queryRaw: jest.fn(async (sql: TemplateStringsArray, id: string, tenantId: string) => {
+      expect(sql.join(' ')).toMatch(/FROM sales_rfqs.*FOR SHARE/);
+      return [ownParent, foreignParent].filter(row => row.id === id && row.tenantId === tenantId).map(row => ({ id: row.id }));
+    }),
     $executeRaw: jest.fn(async (_sql: TemplateStringsArray, ...values: unknown[]) => {
       const size = BigInt(values[0] as bigint); const tenant = values[1] as string;
       const used = quota.get(tenant)!; if (used + size > 50_000_000n) return 0;
@@ -168,8 +178,15 @@ describe('Attachment metadata direct-service admission and existing write ACL', 
     noEffects(fixture);
     await expect(context.run(TENANT, () => fixture.service.registerAttachment(body, { ...manager, roles: ['director', 'sales_manager'] }))).resolves.toMatchObject({ entityType: 'company' });
   });
-  it('retains portal RFQ-create write exception', async () => {
-    await expect(context.run(TENANT, () => fixture.service.registerAttachment({ ...body, entityType: 'rfq' }, actor('portal', ['portal.rfq_create'], [])))).resolves.toMatchObject({ entityType: 'rfq' });
+  it('retains portal RFQ-create registration for the current company under the parent fence', async () => {
+    const portal = { ...actor('portal', ['portal.rfq_create'], ['portal_user']), portalCompanyId: ENTITY };
+    await expect(context.run(TENANT, () => fixture.service.registerAttachment({ ...body, entityType: 'rfq' }, portal)))
+      .resolves.toMatchObject({ entityType: 'rfq', storageKey: null });
+    const where = { id: ENTITY, tenantId: TENANT, requesterCompanyId: ENTITY, portalRequesterBindingJson: { equals: Prisma.DbNull } };
+    expect(fixture.parents.salesRfq.findFirst).toHaveBeenNthCalledWith(2, { where, select: { id: true } });
+    expect(fixture.prisma.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(fixture.parents.salesRfq.findFirst.mock.invocationCallOrder[1]!);
+    expect(fixture.parents.salesRfq.findFirst.mock.invocationCallOrder[1]).toBeLessThan(fixture.prisma.attachment.create.mock.invocationCallOrder[0]!);
+    expect(fixture.quota.get(TENANT)).toBe(110n);
   });
 });
 

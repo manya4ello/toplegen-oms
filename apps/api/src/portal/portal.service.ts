@@ -5,6 +5,7 @@ import { portalQuotationRevision, portalQuotationCanAct } from './portal-quotati
 import { quotationRevisionSnapshotHash } from '../quotations/quotation-revision-snapshot';
 import { isHistoricalSalesOrder } from '../sales-orders/sales-order-history';
 import { createHash, randomUUID } from 'crypto';
+import { Prisma } from '@prisma/client';
 import {
   BadRequestException,
   ForbiddenException,
@@ -19,6 +20,7 @@ import { PrismaService } from '../database/prisma.service';
 import { normalizeRfqLines } from '../rfqs/rfq-line-defaults';
 import { QuotationsService } from '../quotations/quotations.service';
 import { AttachmentsService } from '../attachments/attachments.service';
+import { livePortalRfqWhere } from '../rfqs/rfq-portal-access';
 import { DocumentArtifactService } from '../documents/document-artifact.service';
 import { TenantContextService } from '../common/tenant-context.service';
 import type { AuthUser } from '../auth/auth.types';
@@ -234,12 +236,12 @@ export class PortalService {
 
   async getMyRfq(id: string, p: PortalPrincipal) {
     if (!this.prismaService.connectionEnabled || !p.companyId) throw new NotFoundException('RFQ not found');
-    const rfq = await this.prismaService.salesRfq.findFirst({ where: { id, tenantId: p.activeTenantId, requesterCompanyId: p.companyId },
+    const rfq = await this.prismaService.salesRfq.findFirst({ where: { id, ...livePortalRfqWhere(p.activeTenantId, p.companyId) },
       select: { id: true, rfqNo: true, status: true, receivedAt: true, targetResponseAt: true,
         lines: { orderBy: { lineNo: 'asc' }, select: { id: true, lineNo: true, requestedText: true, quantity: true, uomCode: true, requestedDueDate: true } } } });
     if (!rfq) throw new NotFoundException('RFQ not found');
     const quotations = (await this.portalQuotationRows(p)).filter(q => q.linkedRfqId === id).map(q => ({ id: q.id, quotationNo: q.quotationNo, status: q.status }));
-    return { ...rfq, lines: rfq.lines.map(line => ({ ...line, quantity: line.quantity.toString() })), quotations };
+    return { ...rfq, lines: rfq.lines.map(line => ({ ...line, quantity: line.quantity?.toString() ?? null })), quotations };
   }
 
   async getMyTrials(p: PortalPrincipal) {
@@ -412,7 +414,7 @@ export class PortalService {
     }
 
     const rfqs = await this.prismaService.salesRfq.findMany({
-      where: { tenantId: p.activeTenantId, requesterCompanyId: p.companyId },
+      where: livePortalRfqWhere(p.activeTenantId, p.companyId),
       include: { lines: true },
       orderBy: { receivedAt: 'desc' },
     });
@@ -467,6 +469,7 @@ export class PortalService {
     submissionId: string,
     source: 'portal' | 'mcp',
   ) {
+    const companyId = p.companyId ?? null;
     if (!p.canPlaceOrders) {
       throw noIdempotencyEffect(new ForbiddenException(
         'Order placement not enabled for your account. Contact your supplier.',
@@ -494,38 +497,54 @@ export class PortalService {
       actorRoleCode: 'portal_customer',
     };
     const fingerprint = JSON.stringify(input);
+    const sourceChannel = source === 'mcp' ? 'mcp:portal-api' : 'portal:rfq';
     const capture = await this.captureService.receive(
       {
         sourceType: source,
-        sourceChannel: source === 'mcp' ? 'mcp:portal-api' : 'portal:rfq',
+        sourceChannel,
         deduplicationKey: submissionId,
         requestFingerprint: fingerprint,
         externalRef: submissionId,
       },
       actor,
     );
-    if (
-      capture.duplicate &&
-      capture.capture.primaryEntityType === 'rfq' &&
-      capture.capture.primaryEntityId
-    ) {
+    if (capture.duplicate && (capture.capture.primaryEntityType || capture.capture.primaryEntityId)) {
+      const { id: captureId, primaryEntityType, primaryEntityId } = capture.capture;
+      if (primaryEntityType !== 'rfq' || !primaryEntityId) throw new NotFoundException('RFQ not found');
+      // CaptureService matches tenant, channel, actor, key and request fingerprint.
+      // A nullable company does not make every unbound RFQ visible. Require the
+      // caller's own immutable receipt and original primary link before reading it.
+      if (!companyId) {
+        const ownedReceipt = await this.prismaService.captureRecord.findFirst({
+          where: {
+            id: captureId, tenantId: p.activeTenantId, sourceType: source, sourceChannel,
+            dedupNamespace: `${sourceChannel}|human:${p.portalUserId}`,
+            requestHash: createHash('sha256').update(fingerprint).digest('hex'),
+            primaryEntityType, primaryEntityId,
+            AND: [
+              { events: { some: { tenantId: p.activeTenantId, eventType: 'received',
+                actorType: 'human', actorId: p.portalUserId, actorRoleCode: 'portal_customer' } } },
+              { events: { some: { tenantId: p.activeTenantId, eventType: 'operational_linked',
+                actorType: 'human', actorId: p.portalUserId, actorRoleCode: 'portal_customer',
+                detailJson: { equals: { entityType: 'rfq', entityId: primaryEntityId, role: 'primary' } } } } },
+            ],
+          },
+          select: { id: true },
+        });
+        if (!ownedReceipt) throw new NotFoundException('RFQ not found');
+      }
       const existing = await this.prismaService.salesRfq.findFirst({
         where: {
-          id: capture.capture.primaryEntityId,
-          tenantId: p.activeTenantId,
-          requesterCompanyId: p.companyId,
+          id: primaryEntityId,
+          ...(companyId ? livePortalRfqWhere(p.activeTenantId, companyId) : {
+            tenantId: p.activeTenantId, requesterCompanyId: null, portalRequesterBindingJson: { equals: Prisma.DbNull },
+          }),
         },
         select: { id: true, rfqNo: true },
       });
-      if (existing) {
-        await this.ensurePortalRfqControlled(
-          capture.capture,
-          existing,
-          input,
-          actor,
-        );
-        return existing;
-      }
+      if (!existing) throw new NotFoundException('RFQ not found');
+      await this.ensurePortalRfqControlled(capture.capture, existing, input, actor);
+      return existing;
     }
     if (capture.duplicate && !capture.requiresProcessing) {
       throw new BadRequestException(
@@ -540,7 +559,7 @@ export class PortalService {
         data: {
           tenantId: p.activeTenantId,
           rfqNo,
-          requesterCompanyId: p.companyId ?? undefined,
+          requesterCompanyId: companyId,
           requesterCompanyName: p.companyName,
           responsibleUserName: 'portal',
           status: 'new',
@@ -635,14 +654,14 @@ export class PortalService {
     if (!file) {
       throw new BadRequestException('No file uploaded');
     }
+    if (!p.companyId) throw new NotFoundException('RFQ not found');
 
     // Only attach to an RFQ owned by this customer (tenant + company) — never an
     // arbitrary id.
     const rfq = await this.prismaService.salesRfq.findFirst({
       where: {
         id: rfqId,
-        tenantId: p.activeTenantId,
-        requesterCompanyId: p.companyId,
+        ...livePortalRfqWhere(p.activeTenantId, p.companyId),
       },
       select: { id: true, rfqNo: true },
     });
@@ -656,6 +675,7 @@ export class PortalService {
       displayName: p.name,
       tenantId: p.activeTenantId,
       roles: ['portal_user'],
+      portalCompanyId: p.companyId,
       permissions: ['portal.rfq_create'],
     } as unknown as AuthUser;
 
@@ -1059,7 +1079,7 @@ export class PortalService {
 
     const [rfqs, quotations, orders, settlementEvents, trials] = await Promise.all([
       this.prismaService.salesRfq.findMany({
-        where: { tenantId, requesterCompanyId: companyId },
+        where: livePortalRfqWhere(tenantId, companyId),
         orderBy: { receivedAt: 'desc' },
       }),
       this.portalQuotationRows(p),

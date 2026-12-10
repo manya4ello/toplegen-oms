@@ -632,7 +632,7 @@ Keep the original operation UUID and exact body after an unknown response. Read 
 
 ### Step 2 — Create an RFQ
 
-For email, choose **Review and create RFQ**. The preview has no RFQ side effect: resolve the company, contact, product/request text, positive quantity, unit, owner, responsible role, and next action before confirmation. Unresolved or ambiguous input remains a visible clarification and does not create a partial RFQ.
+For email, choose **Review and create RFQ**. The preview has no RFQ side effect: resolve the company, contact, product/request text, unit, owner, responsible role, and next action before confirmation. Unresolved or ambiguous input remains a visible clarification and does not create a partial RFQ.
 
 For phone, record the source note in **New RFQ** and complete the same normalized contract. Add due date, waiting context, target price, requested delivery, and attachments when they apply. **Create controlled RFQ** creates one source-linked Capture, one controlled Task, and one RFQ. The browser keeps the draft and submission identity until the RFQ and all attachments finish; retry the same draft after validation, attachment, or network failure instead of starting over.
 
@@ -702,11 +702,9 @@ Toplegen assigns its `SO-YYYY-NNNN` number inside the same database transaction 
 
 ### What an RFQ line means when a field is missing
 
-A request with no quantity is read as a quantity of **one**, and a line with no unit as **pcs**. That is how a person reads "send me a price for this" with no number beside it.
+A buyer may request a unit price before confirming the quantity. Leave the RFQ quantity blank. The saved quantity is unknown and an omitted unit defaults to `pcs`. The same rule applies in staff intake, portal submissions and public API requests. A supplied RFQ quantity must be positive, up to 1,000,000,000 and at most four decimal places. Unknown quantities contribute no units to reporting. Enter the confirmed quantity in the editable quotation rows before approval or issue. Incomplete line and document amounts remain undetermined.
 
-A value that is present but unusable is refused rather than defaulted. A quantity of `0` or a negative number is a statement, and rewriting it as one would invent demand nobody asked for; the sender is told which line is wrong and why. A line with no requested text is refused outright — there is no default that can stand in for what the customer wanted.
-
-This applies to requests arriving through the customer portal and the public API. The internal intake form is unchanged: it shows the quantity field with 1 already filled in and requires it, which is better than defaulting silently on the operator's behalf.
+To correct a requester or end customer, select one role in the RFQ, select the active CRM card using the exact tax ID, review the linked-document counts and portal effect, and confirm with a reason. The Request parties panel shows the saved companies as soon as the server confirms. Consult the RFQ history for the recorded correction. A change of requester permanently closes portal access to the live RFQ. Existing issued documents retain their own recipients. If parties change while you edit the separate commercial routing scheme, your selections stay visible. Review the current parties before opening a new routing draft. [RFQ customer and commercial roles](MANUAL.en.md#correcting-the-rfq-customer)
 
 ### Reading the RFQ and Quotation screens
 
@@ -1751,7 +1749,7 @@ In an Inbox conversation, **AI draft** prepares text for the current reply. For 
 
 Изменить сохранённую строку через PATCH нельзя: ключ `lines` возвращает 400 `RFQ_PATCH_FIELD_UNSUPPORTED`, `field: lines`, и отклоняет весь запрос, включая изменения notes/ответственного. Пояснение в `notes` или `nextAction` фиксирует проблему, но не исправляет строку. Форма добавления и `POST /rfqs/:id/lines` предназначены только для действительно новых позиций; они не заменяют ошибочную строку и не переписывают КП или запросы поставщикам.
 
-На вкладке запроса блок «Добавить позиции» доступен с rfq.write. Вставьте три колонки Excel без заголовка: описание, количество, единица. Можно вводить описания построчно; пустое количество означает 1, единица — pcs. Предпросмотр обязателен. Всего допускается 500 строк; количество положительное, до 4 десятичных знаков. Добавляются только новые позиции: существующие строки, КП и запросы поставщикам не обновляются автоматически. Закрытые и преобразованные RFQ не дополняются.
+На вкладке запроса блок «Добавить позиции» доступен с rfq.write. Вставьте три колонки Excel без заголовка: описание, количество, единица. Можно вводить описания построчно; пустое количество сохраняется как неизвестное, единица по умолчанию — pcs. Предпросмотр обязателен. Всего допускается 500 строк; количество положительное, до 4 десятичных знаков. Добавляются только новые позиции: существующие строки, КП и запросы поставщикам не обновляются автоматически. Закрытые и преобразованные RFQ не дополняются.
 В таблице позиций RFQ нажмите заголовок нужной колонки для сортировки по запросу, товару, количеству, целевой цене или сроку поставки; повторное нажатие меняет направление. Номер строки всегда остаётся номером в исходном запросе, даже после сортировки. Плановый срок ответа виден в закреплённой шапке RFQ, когда он задан.
 При конкурентном добавлении обновите список и проверьте сохранённый ввод. Если ответ сервера потерян, повторите ту же отправку в открытой форме: ключ и набор строк сохраняются. Не открывайте новый RFQ для дополнения прежнего. API: POST /rfqs/:id/lines, { expectedLineCount, lines: [{ requestedText, quantity, uom }] }, обязательный Idempotency-Key. Аудит rfq.lines_appended хранит идентификаторы добавленных строк; mutation транзакционная. Готовые КП не пересчитываются; новые строки нужно отдельно включить в последующую коммерческую работу.
 

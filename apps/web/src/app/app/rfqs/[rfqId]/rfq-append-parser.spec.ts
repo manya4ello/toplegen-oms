@@ -6,9 +6,9 @@ describe('RFQ clipboard additions', () => {
       { requestedText: 'Drill\nA', quantity: 2.5, uom: 'pcs' }, { requestedText: 'A "quoted" tool', quantity: 3, uom: 'set' },
     ]);
   });
-  it('supports typed descriptions with the established defaults', () => {
+  it('keeps the quantity unknown for unquantified descriptions', () => {
     expect(parseAppendLines('Drill\nInsert')).toEqual([
-      { requestedText: 'Drill', quantity: 1, uom: 'pcs' }, { requestedText: 'Insert', quantity: 1, uom: 'pcs' },
+      { requestedText: 'Drill', quantity: null, uom: 'pcs' }, { requestedText: 'Insert', quantity: null, uom: 'pcs' },
     ]);
   });
   it.each(['', 'Tool\t0', 'Tool\t-1', 'Tool\tNaN', 'Tool\t1.00001', 'Tool\t1.00000001', '\t2\tpcs', '"Unclosed', 'A\t1\tpcs\textra'])('rejects malformed rows %s', text => {

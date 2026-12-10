@@ -24,6 +24,7 @@ import type { LinkedQuotationSummary } from '../src/rfqs/rfqs.types';
 import { QuotationsController } from '../src/quotations/quotations.controller';
 import { QuotationsService } from '../src/quotations/quotations.service';
 import type { CreateQuotationRequest } from '../src/quotations/quotations.types';
+import { CompaniesService } from '../src/companies/companies.service';
 import { PublicApiController } from '../src/public-api/public-api.controller';
 import { OperationalApiController } from '../src/public-api/operational-api.controller';
 import { ProcurementController } from '../src/procurement/procurement.controller';
@@ -105,7 +106,7 @@ persistenceDescribe('BUG-231 actual guarded HTTP/PostgreSQL contract', () => {
     const realProviders = new Map<Type<unknown>, unknown>([[PrismaService, prisma],
       [TenantContextService, tenantContext], [RequestContextService, requestContext],
       [RfqsService, rfqs], [QuotationsService, quotations], [AuditService, audit],
-      [HandoffsService, handoffs], [IdempotencyService, idempotency],
+      [HandoffsService, handoffs], [IdempotencyService, idempotency], [CompaniesService, new CompaniesService(prisma, audit, tenantContext)],
       [AttachmentsService, attachments], [ProcurementSourcingService, sourcing]]);
     // Unused controller dependencies have no behavior in these tested routes.
     for (const controller of controllers) {
@@ -120,10 +121,11 @@ persistenceDescribe('BUG-231 actual guarded HTTP/PostgreSQL contract', () => {
       { provide: AuthService, useValue: {
         // Fixture authenticates synthetic tokens; guards and permission checks are real.
         authenticateBearerToken: async (token: string) => {
-          if (!['writer', 'public', 'reader', 'public-reader', 'other', 'none', 'cost'].includes(token))
+          if (!['writer', 'public', 'reader', 'public-reader', 'public-service', 'write-only', 'other', 'none', 'cost'].includes(token))
             throw new UnauthorizedException('Invalid fixture token');
           const user = { ...actor, tenantId: token === 'other' ? otherTenantId : tenantId,
-            permissions: token === 'none' ? [] : token.includes('reader')
+            principalType: token === 'public-service' ? 'service' : 'human',
+            permissions: token === 'none' ? [] : token === 'write-only' ? ['rfq.write', 'companies.read'] : token.includes('reader')
               ? ['rfq.read', 'quotation.read'] : token === 'cost'
                 ? [...permissions, 'pricing.cost.read', 'pricing.margin.read', 'pricing.supplier_terms.read']
                 : permissions };
@@ -249,6 +251,130 @@ persistenceDescribe('BUG-231 actual guarded HTTP/PostgreSQL contract', () => {
       salesOrders: await prisma.salesOrder.findMany({ orderBy: { id: 'asc' } }),
     }));
   }
+
+  it('persists unknown RFQ quantities and requires actual quantity and pricing on the linked commercial draft', async () => {
+    const intake = {
+      requesterCompanyId: companyId, responsibleUserId: actor.id, responsibleRoleCode: 'director',
+      nextAction: 'Ask for measured demand', sourceNotes: 'Buyer did not give quantity for the first line',
+      lines: [
+        { requestedText: 'Unknown-request bearing', uom: 'pcs' },
+        { requestedText: 'Measured rod', uom: 'm', quantity: 2.5 },
+      ],
+    };
+    const writer = 'Bearer writer';
+    const invalidBefore = await scoped(() => prisma.salesRfq.count());
+    for (const [index, quantity] of [0, -5, 'many'].entries()) {
+      const invalid = await request(app.getHttpServer()).post('/rfqs')
+        .set('Authorization', writer).set('Idempotency-Key', `unknown-bad-${index}`)
+        .send({ ...intake, lines: [{ ...intake.lines[0], quantity }] });
+      expect(invalid.status).toBeGreaterThanOrEqual(400);
+      expect(invalid.status).toBeLessThan(500);
+    }
+    expect(await scoped(() => prisma.salesRfq.count())).toBe(invalidBefore);
+    const response = await request(app.getHttpServer()).post('/rfqs')
+      .set('Authorization', writer).set('Idempotency-Key', 'unknown-create').send(intake).expect(201);
+    const rfq = response.body.rfq;
+    expect(response.body.lines.map((line: { quantity: number | null }) => line.quantity)).toEqual([null, 2.5]);
+    const rows = await scoped(() => prisma.salesRfqLine.findMany({ where: { rfqId: rfq.id }, orderBy: { lineNo: 'asc' } }));
+    expect(rows.map(row => row.quantity?.toNumber() ?? null)).toEqual([null, 2.5]);
+
+    const shortcut = await request(app.getHttpServer()).post(`/quotations/from-rfq/${rfq.id}`)
+      .set('Authorization', writer).send({}).expect(409);
+    expect(shortcut.body.code).toBe('QUOTATION_QUANTITY_REQUIRED');
+
+    const copied = await request(app.getHttpServer()).post('/quotations').set('Authorization', writer).send({
+      requesterCompanyId: companyId, requesterCompanyName: 'Synthetic customer',
+      linkedRfqId: rfq.id, currencyCode: 'USD', copyRfqLines: true,
+    }).expect(201);
+    const draft = copied.body;
+    expect(draft.quotation).toMatchObject({ linkedRfqId: rfq.id, status: 'draft', totalAmount: '' });
+    expect(draft.pricingPreview).toMatchObject({ subtotal: '', vatAmount: '', grandTotal: '' });
+    const costView = await request(app.getHttpServer()).get(`/quotations/${draft.quotation.id}`)
+      .set('Authorization', 'Bearer cost').expect(200);
+    expect(costView.body.pricingPreview).toMatchObject({
+      watchLinesCount: 0, thinLinesCount: 0,
+      lines: [0, 1].map(() => expect.objectContaining({ marginBand: null, costBaseline: null, marginPercent: null })),
+    });
+    expect(draft.currentRevision.lines).toEqual(rows.map(row => expect.objectContaining({
+      rfqLineId: row.id, quantity: row.quantity?.toNumber() ?? null, unitPrice: '', lineTotal: '',
+      requestedText: row.requestedText, uom: row.uomCode, requiresExplicitPrice: true,
+    })));
+    const quotationId = draft.quotation.id;
+    const approval = (workspace: typeof draft, key: string) => request(app.getHttpServer())
+      .post(`/quotations/${quotationId}/request-approval`).set('Authorization', writer)
+      .set('Idempotency-Key', key).send({
+        revisionId: workspace.currentRevision.revisionId, revisionNo: workspace.currentRevision.revisionNo,
+        revisionSnapshotHash: workspace.currentRevisionSnapshotHash, reason: 'Synthetic price review',
+      });
+    const blockedQuantity = await approval(draft, 'unknown-missing-quantity').expect(409);
+    expect(blockedQuantity.body).toMatchObject({ code: 'QUOTATION_QUANTITY_REQUIRED',
+      lineIds: [draft.currentRevision.lines[0].id] });
+
+    const update = (workspace: typeof draft, key: string, withPrice: boolean) => request(app.getHttpServer())
+      .patch(`/quotations/${quotationId}/rows`).set('Authorization', writer).set('Idempotency-Key', key)
+      .send({
+        revisionId: workspace.currentRevision.revisionId, revisionNo: workspace.currentRevision.revisionNo,
+        baseSnapshotHash: workspace.currentRevisionSnapshotHash,
+        rows: workspace.currentRevision.lines.map((line: { id: string; quantity: number | null; uom: string; requestedText: string }) => ({
+          type: 'product', lineId: line.id, requestedText: line.requestedText, uom: line.uom, quantity: line.quantity ?? 12,
+          ...(withPrice ? { priceOverride: { unitPrice: 20, reason: 'Confirmed selling price' } } : {}),
+        })),
+      }).expect(200);
+    const withQuantity = (await update(draft, 'unknown-add-quantity', false)).body;
+    expect(withQuantity.currentRevision.lines.map((line: { quantity: number }) => line.quantity)).toEqual([12, 2.5]);
+    const blockedPrice = await approval(withQuantity, 'unknown-missing-price').expect(409);
+    expect(blockedPrice.body.code).toBe('QUOTATION_PRICE_REQUIRED');
+
+    const revised = (await request(app.getHttpServer()).post(`/quotations/${quotationId}/create-revision`)
+      .set('Authorization', writer).send({}).expect(201)).body;
+    expect(revised.currentRevision.revisionNo).toBe(withQuantity.currentRevision.revisionNo + 1);
+    expect(revised.currentRevision.lines).toEqual(withQuantity.currentRevision.lines);
+    const stillBlocked = await approval(revised, 'unknown-revision-still-needs-price').expect(409);
+    expect(stillBlocked.body.code).toBe('QUOTATION_PRICE_REQUIRED');
+
+    const complete = (await update(revised, 'unknown-add-price', true)).body;
+    expect(complete.currentRevision.lines).toEqual([
+      expect.objectContaining({ quantity: 12, unitPrice: 'USD 20.00', lineTotal: 'USD 240.00' }),
+      expect.objectContaining({ quantity: 2.5, unitPrice: 'USD 20.00', lineTotal: 'USD 50.00' }),
+    ]);
+    expect(complete.pricingPreview.subtotal).toBe('USD 290.00');
+    await approval(complete, 'unknown-now-ready').expect(201);
+    expect(await scoped(() => prisma.salesRfqLine.findFirstOrThrow({ where: { id: rows[0]!.id } }))).toMatchObject({ quantity: null });
+    const append = await request(app.getHttpServer()).post(`/rfqs/${rfq.id}/lines`)
+      .set('Authorization', writer).set('Idempotency-Key', 'append-quantity-unknown')
+      .send({ expectedLineCount: 2, lines: [{ requestedText: 'Additional seal', uom: 'pcs', quantity: null }] })
+      .expect(201);
+    expect(append.body.lines).toEqual(expect.arrayContaining([
+      expect.objectContaining({ requestedText: 'Additional seal', quantity: null }),
+    ]));
+  });
+
+  it('retains a supplied selling price without inventing costs on a manual draft with unknown quantity', async () => {
+    const created = (await request(app.getHttpServer()).post('/quotations').set('Authorization', 'Bearer cost')
+      .send({
+        requesterCompanyName: 'Synthetic customer', requesterCompanyId: companyId, currencyCode: 'USD',
+        lines: [{ requestedText: 'Priced pump impeller', quantity: null, uom: 'pcs', unitPrice: 22.5 }],
+      }).expect(201)).body;
+    const line = created.currentRevision.lines[0];
+    expect(line).toMatchObject({ quantity: null, unitPrice: 'USD 22.50', costPrice: '', lineTotal: '', marginBand: null });
+    expect(line.requiresExplicitPrice).toBeUndefined();
+    expect(created.pricingPreview).toMatchObject({
+      subtotal: '',
+      lines: [expect.objectContaining({ costBaseline: null, marginPercent: null, marginBand: null })],
+    });
+
+    const complete = (await request(app.getHttpServer()).patch(`/quotations/${created.quotation.id}/rows`)
+      .set('Authorization', 'Bearer cost').set('Idempotency-Key', 'priced-draft-add-quantity').send({
+        revisionId: created.currentRevision.revisionId, revisionNo: created.currentRevision.revisionNo,
+        baseSnapshotHash: created.currentRevisionSnapshotHash,
+        rows: [{ type: 'product', lineId: line.id, requestedText: line.requestedText, uom: line.uom, quantity: 3 }],
+      }).expect(200)).body;
+    expect(complete.currentRevision.lines[0]).toMatchObject({ quantity: 3, unitPrice: 'USD 22.50', costPrice: '', lineTotal: 'USD 67.50' });
+    expect(complete.pricingPreview).toMatchObject({
+      subtotal: 'USD 67.50',
+      lines: [expect.objectContaining({ costBaseline: null, marginPercent: null, marginBand: null })],
+    });
+  });
 
   it('commits an internal unpriced link without changing RFQ workflow, tasks, or awarding suppliers', async () => {
     const before = await snapshot(rfqIds[0]);
@@ -621,6 +747,62 @@ persistenceDescribe('BUG-231 actual guarded HTTP/PostgreSQL contract', () => {
     expect(after.supplierOffers).toEqual(before.supplierOffers);
     expect(after.purchaseOrders).toEqual(before.purchaseOrders);
     expect(after.salesOrders).toEqual(before.salesOrders);
+  });
+
+  it('corrects one RFQ customer through public HTTP, with current authority and one shared native receipt', async () => {
+    const rfqId = rfqIds[5];
+    const taxId = '0004251';
+    await scoped(() => prisma.crmCompany.update({ where: { id: supplierId }, data: { taxId } }));
+    const path = `/api/v1/rfqs/${rfqId}/participant-correction`;
+    const preview = await request(app.getHttpServer()).get(path + '/impact').set('Authorization', 'Bearer public').expect(200);
+    expect(preview.body).toMatchObject({ salesOrders: { status: 'permission_required' }, quotations: { status: 'available' } });
+    const body = { role: 'endCustomer', companyId: supplierId, taxId, reason: 'Confirmed on the original customer request', expectedVersion: preview.body.participantsVersion };
+    const key = randomUUID();
+    const patch = (endpoint: string, token: string, data = body) => request(app.getHttpServer()).patch(endpoint)
+      .set('Authorization', `Bearer ${token}`).set('Idempotency-Key', key).send(data);
+    await request(app.getHttpServer()).get(path + '/impact').expect(401);
+    for (const token of ['public-reader', 'public-service', 'write-only']) {
+      await request(app.getHttpServer()).get(path + '/impact').set('Authorization', `Bearer ${token}`).expect(403);
+      await patch(path, token).expect(403);
+    }
+    await patch(path, 'other').expect(404);
+    await patch(path, 'public', { ...body, taxId: '4251' }).expect(404);
+    const first = await patch(path, 'public').expect(200);
+    expect(first.body.rfq).toMatchObject({ requesterCompanyId: companyId, endCustomerCompanyId: supplierId, participantsVersion: body.expectedVersion + 1 });
+    await patch(`/rfqs/${rfqId}/participant-correction`, 'writer').expect(200);
+    await patch(path, 'public', { ...body, reason: 'Different command' }).expect(409);
+    expect(await scoped(() => prisma.authAuditEvent.count({ where: { tenantId, entityId: rfqId, action: 'rfq.participant_corrected' } }))).toBe(1);
+  });
+
+  it('preserves absent quantities through public RFQ intake, persisted rows and subsequent reads', async () => {
+    const http = request(app.getHttpServer());
+    const intake = await http.post('/api/v1/rfqs').set('Authorization', 'Bearer public').set('Idempotency-Key', randomUUID())
+      .send({ requesterCompanyId: companyId, lines: [{ requestedText: 'Pending count' }, { requestedText: 'Confirmed count', quantity: 4 }] })
+      .expect(200);
+    const rfqId = intake.body.rfq.id;
+    expect(intake.body.lines).toMatchObject([{ quantity: null }, { quantity: 4 }]);
+    const saved = await scoped(() => prisma.salesRfqLine.findMany({ where: { rfqId }, orderBy: { lineNo: 'asc' } }));
+    expect(saved.map(line => line.quantity?.toFixed() ?? null)).toEqual([null, '4']);
+    const read = await http.get(`/api/v1/rfqs/${rfqId}`).set('Authorization', 'Bearer public').expect(200);
+    expect(read.body.lines).toMatchObject([{ quantity: null }, { quantity: 4 }]);
+  });
+
+  it('round-trips unknown and known quantities through the public quotation draft and blocks approval', async () => {
+    const http = request(app.getHttpServer());
+    const input = { requesterCompanyId: companyId, requesterCompanyName: 'Synthetic customer', currencyCode: 'ILS',
+      lines: [{ requestedText: 'Unit price requested', unitPrice: 12 }, { requestedText: 'Known demand', quantity: 2, unitPrice: 7 }] };
+    const created = await http.post('/api/v1/quotations').set('Authorization', 'Bearer public')
+      .set('Idempotency-Key', randomUUID()).send(input).expect(201);
+    const path = `/api/v1/quotations/${created.body.quotation.id}`;
+    const saved = await http.get(path).set('Authorization', 'Bearer public').expect(200);
+    const revision = saved.body.currentRevision;
+    expect(revision.lines).toMatchObject([{ quantity: null, lineTotal: '' }, { quantity: 2 }]);
+    expect(revision.totalAmount).toBe('');
+    expect(await scoped(() => prisma.salesQuotation.findFirstOrThrow({ where: { tenantId, id: created.body.quotation.id }, select: { revisionsJson: true } })))
+      .toMatchObject({ revisionsJson: [{ lines: [{ quantity: null, lineTotal: '' }, { quantity: 2 }] }] });
+    await http.post(path + '/request-approval').set('Authorization', 'Bearer public').set('Idempotency-Key', randomUUID())
+      .send({ revisionId: revision.revisionId, revisionNo: revision.revisionNo, revisionSnapshotHash: saved.body.currentRevisionSnapshotHash })
+      .expect(409).expect(({ body }) => expect(body.code).toBe('QUOTATION_QUANTITY_REQUIRED'));
   });
 
 });

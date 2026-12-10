@@ -1134,6 +1134,8 @@ model SalesIntakeEmailAttachment {
 }
 
 model SalesRfq {
+  /// Original company frozen after the first requester reassignment by a database trigger.
+  portalRequesterBindingJson Json?
   participantsJson Json?
   participantsVersion Int @default(0)
   piiRevision            Int                     @default(0)
@@ -1195,7 +1197,7 @@ model SalesRfqLine {
   requestedText        String
   productId            String?                   @db.Uuid
   productName          String?
-  quantity             Decimal                   @db.Decimal(18, 4)
+  quantity             Decimal?                  @db.Decimal(18, 4)
   uomCode              String
   targetPrice          Decimal?                  @db.Decimal(18, 6)
   requestedDueDate     DateTime?

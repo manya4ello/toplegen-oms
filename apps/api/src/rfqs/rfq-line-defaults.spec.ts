@@ -1,5 +1,4 @@
 import {
-  DEFAULT_LINE_QUANTITY,
   DEFAULT_UOM_CODE,
   normalizeRfqLineQuantity,
   normalizeRfqLineText,
@@ -7,12 +6,12 @@ import {
   normalizeRfqLines,
 } from './rfq-line-defaults';
 
-describe('RFQ line quantity (FEAT-139)', () => {
-  it('reads an omitted quantity as one', () => {
+describe('RFQ line quantity (FEAT-179)', () => {
+  it('preserves an omitted quantity as unknown', () => {
     for (const raw of [undefined, null, '']) {
       expect(normalizeRfqLineQuantity(raw)).toEqual({
         ok: true,
-        value: DEFAULT_LINE_QUANTITY,
+        value: null,
       });
     }
   });
@@ -22,7 +21,7 @@ describe('RFQ line quantity (FEAT-139)', () => {
     expect(normalizeRfqLineQuantity('2.5')).toEqual({ ok: true, value: 2.5 });
   });
 
-  it('refuses zero rather than quietly making it one', () => {
+  it('rejects an explicitly supplied zero', () => {
     // The customer portal wrote this straight to the database before: an
     // explicit 0 is a statement, and rewriting it invents demand.
     expect(normalizeRfqLineQuantity(0)).toEqual({
@@ -104,7 +103,7 @@ describe('RFQ submission (FEAT-139)', () => {
     ).toEqual({
       ok: true,
       value: [
-        { requestedText: 'FOPM004004M', quantity: 1, uomCode: 'pcs' },
+        { requestedText: 'FOPM004004M', quantity: null, uomCode: 'pcs' },
         { requestedText: 'SCRT006006CVM', quantity: 2, uomCode: 'set' },
       ],
     });

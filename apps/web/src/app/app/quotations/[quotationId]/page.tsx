@@ -1,3 +1,4 @@
+import { requestQuantityCopy } from '@/lib/request-quantity';
 import Link from 'next/link';
 import { DocumentaryRelatedOrders } from '@/components/documentary-sales-order-links';
 import { ParticipantsEditor, ParticipantsSummary } from '@/components/transaction-participants';
@@ -155,6 +156,16 @@ export default async function QuotationDetailPage({
     }
   }
   const lines = Array.isArray(revision?.lines) ? revision.lines : [];
+  const quantityCopy = requestQuantityCopy[locale];
+  const readinessBlocker = lines.some(line => line.quantity === null)
+    ? { code: 'QUOTATION_QUANTITY_REQUIRED', message: quantityCopy.requiredBeforeIssue }
+    : lines.some(line => line.requiresExplicitPrice)
+      ? { code: 'QUOTATION_PRICE_REQUIRED', message: quantityCopy.priceRequired }
+      : null;
+  const availableDelivery = deliveryContext && readinessBlocker ? {
+    ...deliveryContext,
+    blockers: [readinessBlocker, ...deliveryContext.blockers.filter(blocker => blocker.code !== readinessBlocker.code)],
+  } : deliveryContext;
   const priceOverrideRowsCommand = {
     revisionId: revision.revisionId,
     revisionNo: revision.revisionNo,
@@ -272,7 +283,7 @@ export default async function QuotationDetailPage({
         }`;
 
   const totals: Array<{ label: string; value: string; strong?: boolean }> = [
-    { label: p.subtotal, value: formatQuotationMoney(revision.subtotal, locale) },
+    { label: p.subtotal, value: (formatQuotationMoney(revision.subtotal, locale) || p.notAvailable) },
     {
       label: vatRowLabel,
       value:
@@ -282,7 +293,7 @@ export default async function QuotationDetailPage({
     },
     {
       label: p.grandTotal,
-      value: formatQuotationMoney(pricingPreview.grandTotal, locale),
+      value: (formatQuotationMoney(pricingPreview.grandTotal, locale) || p.notAvailable),
       strong: true,
     },
     {
@@ -309,7 +320,7 @@ export default async function QuotationDetailPage({
     { label: p.currency, value: revision.currencyCode, mono: true },
     {
       label: p.grandTotal,
-      value: formatQuotationMoney(pricingPreview.grandTotal, locale),
+      value: (formatQuotationMoney(pricingPreview.grandTotal, locale) || p.notAvailable),
       mono: true,
     },
     {
@@ -343,7 +354,7 @@ export default async function QuotationDetailPage({
               {revision.validUntil ? formatQuotationDate(revision.validUntil, locale) : '—'}
             </span>
             <span className="tnum font-medium" style={{ color: 'var(--text-1)' }}>
-              · {formatQuotationMoney(pricingPreview.grandTotal, locale)}
+              · {(formatQuotationMoney(pricingPreview.grandTotal, locale) || p.notAvailable)}
             </span>
           </span>
         }
@@ -412,7 +423,7 @@ export default async function QuotationDetailPage({
         initialDocuments={generatedItems}
         locale={locale}
         copy={p.documents}
-        canGenerate={canGenerateDocuments}
+        canGenerate={canGenerateDocuments && !readinessBlocker}
       />
       {statusConflict && (
         <RightRailSection title={p.legalAxis}>
@@ -437,7 +448,7 @@ export default async function QuotationDetailPage({
         currentStatus={
           workspace.quotation.documentLegalStatus ?? { documentStatusLegal: 'draft' }
         }
-        canEdit={canManageQuotation}
+        canEdit={canManageQuotation && !readinessBlocker}
         locale={locale}
         copy={p.documentStatus}
       />
@@ -570,7 +581,7 @@ export default async function QuotationDetailPage({
               <div id="send">
                 <ParticipantsSummary value={revision.participants} />
                 <QuotationDeliveryPanel
-                  context={deliveryContext}
+                  context={availableDelivery}
                   locale={locale}
                   copy={p.delivery}
                   userId={currentUser.id}
@@ -604,7 +615,7 @@ export default async function QuotationDetailPage({
 
             <SectionCard title={p.actions}>
               <div className="flex flex-col gap-4 p-4">
-                <QuotationActions
+                {readinessBlocker ? <p className="text-sm text-tone-warning-fg">{readinessBlocker.message}</p> : <QuotationActions
                   quotationId={workspace.quotation.id}
                   quotationStatus={workspace.quotation.status}
                   currentRevision={revision}
@@ -615,7 +626,7 @@ export default async function QuotationDetailPage({
                   user={currentUser}
                   locale={locale}
                   copy={p.approval}
-                />
+                />}
                 {workspace.linkedSalesOrder ? (
                   canReadSalesOrder ? (
                     <Link
@@ -724,7 +735,7 @@ export default async function QuotationDetailPage({
                             {formatQuotationMoney(line.unitPrice, locale)}
                           </td>
                           <td className="tnum px-3 py-2.5 text-end" style={{ color: 'var(--text-2)' }}>
-                            {formatQuotationMoney(line.lineTotal, locale)}
+                            {(formatQuotationMoney(line.lineTotal, locale) || p.notAvailable)}
                           </td>
                           <td className="tnum px-3 py-2.5 text-end" style={{ color: 'var(--text-2)' }}>
                             {line.costBaseline
@@ -759,7 +770,7 @@ export default async function QuotationDetailPage({
                       <p className="text-[13px] font-medium" style={{ color: 'var(--text-1)' }}>
                         {line.requestedText}
                         <span className="tnum ms-2 text-[12px]" style={{ color: 'var(--text-3)' }}>
-                          {formatQuotationNumber(line.quantity, locale)} {line.uom}
+                          {line.quantity === null ? quantityCopy.unknown : `${formatQuotationNumber(line.quantity, locale)} ${line.uom}`}
                         </span>
                       </p>
                       <PriceWaterfall
@@ -777,6 +788,7 @@ export default async function QuotationDetailPage({
                         }
                         overrideBy={line.overrideBy}
                         overrideReason={line.overrideReason}
+                        requiresExplicitPrice={line.requiresExplicitPrice}
                         canOverride={canManageQuotation && workspace.currentRevision.status === 'draft'}
                         rowsCommand={priceOverrideRowsCommand}
                         locale={locale}

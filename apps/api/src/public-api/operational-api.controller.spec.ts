@@ -556,6 +556,17 @@ describe('quotation creation through the public API never estimates a price', ()
     );
   });
 
+  it('preserves an unknown quantity on explicitly priced draft lines', async () => {
+    const { controller, quotations } = setup();
+    await controller.createQuotation({
+      requesterCompanyName: 'Synthetic buyer', currencyCode: 'ILS',
+      lines: [{ requestedText: 'Item A', unitPrice: 25 }, { requestedText: 'Item B', quantity: null, unitPrice: 15 }],
+    }, actor, 'pending-quantity');
+    expect(quotations.createQuotation).toHaveBeenCalledWith(expect.objectContaining({
+      lines: [{ requestedText: 'Item A', quantity: null, unitPrice: 25 }, { requestedText: 'Item B', quantity: null, unitPrice: 15 }],
+    }), actor);
+  });
+
   it('accepts a positive total amount in place of lines', async () => {
     const { controller, quotations } = setup();
     await controller.createQuotation(
@@ -599,6 +610,11 @@ describe('quotation creation through the public API never estimates a price', ()
       'QUOTATION_CURRENCY_REQUIRED',
     ],
     [
+      'staff-only RFQ line copying alongside priced input',
+      { copyRfqLines: true },
+      'QUOTATION_EXPLICIT_PRICE_REQUIRED',
+    ],
+    [
       'a line without a price',
       { lines: [{ requestedText: 'Item', quantity: 1 }] },
       'QUOTATION_EXPLICIT_PRICE_REQUIRED',
@@ -611,7 +627,7 @@ describe('quotation creation through the public API never estimates a price', ()
     [
       'a line with a zero quantity',
       { lines: [{ requestedText: 'Item', quantity: 0, unitPrice: 5 }] },
-      'QUOTATION_EXPLICIT_PRICE_REQUIRED',
+      'QUOTATION_QUANTITY_INVALID',
     ],
     [
       'a line without text',

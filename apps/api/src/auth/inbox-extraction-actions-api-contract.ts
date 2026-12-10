@@ -75,7 +75,7 @@ const pricingBasis = obj({ source: s, capturedAt: s, quotationCurrency: s, quota
   plannedUnitPrice: s, quotedQuantity: s, uom: s, productName: s.nullable(), appliedRule: pricingRule.nullable(),
   appliedMarkupPct: n.nullable(), plannedMarginPct: n.nullable(), plannedMarginAmount: s.nullable(), awards: arr(award).nullable() });
 const quotationLine = obj({ id, rfqLineId: id.nullable().optional(), productId: id.optional(), requestedText: s,
-  productName: s.nullable(), quantity: n, uom: s, costPrice: s.nullable(), unitPrice: s, lineTotal: s,
+  productName: s.nullable(), quantity: n.nullable(), requiresExplicitPrice: z.literal(true).optional(), uom: s, costPrice: s.nullable(), unitPrice: s, lineTotal: s,
   marginBand: s.nullable(), marginPct: n.nullable().optional(), floorBreached: b.optional(), overridePrice: s.optional(),
   overrideBy: s.optional(), overrideReason: s.optional(), waterfall: arr(obj({ label: s, type: s, value: n,
     runningTotal: n, detail: s.optional() })).optional(), moqWarning: s.optional(), alternativeProductName: s.nullable().optional(),

@@ -152,15 +152,17 @@ export interface QuotationLine {
   id: string;
   /** Stable link to the RFQ request line; absent on historical/manual lines. */
   rfqLineId?: string | null;
+  /** A copied request has no authorized selling price until a staff override supplies one. */
+  requiresExplicitPrice?: true;
   productId?: string;
   requestedText: string;
   productName: string | null;
-  quantity: number;
+  quantity: number | null;
   uom: string;
   costPrice: string;
   unitPrice: string;
   lineTotal: string;
-  marginBand: 'healthy' | 'watch' | 'thin';
+  marginBand: 'healthy' | 'watch' | 'thin' | null;
   marginPct?: number;
   floorBreached?: boolean;
   overridePrice?: string;
@@ -209,7 +211,7 @@ export interface QuotationProductLayoutInputRow {
   lineId?: string;
   productId?: string;
   requestedText: string;
-  quantity: number;
+  quantity: number | null;
   uom?: string;
   priceOverride?: { unitPrice: number; reason: string };
   /** Explicit customer selling price for a NEW catalog row. Existing/awarded rows use their native guards. */
@@ -221,7 +223,7 @@ export interface ReviewedQuotationCommand {
   kind: 'quotation.create' | 'quotation.add';
   requesterCompanyId: string;
   currencyCode: string;
-  lines: Array<{ originalItemId: string; productId: string; requestedText: string; quantity: number; uom: string; customerPrice: { unitPrice: number; reason: string } }>;
+  lines: Array<{ originalItemId: string; productId: string; requestedText: string; quantity: number | null; uom: string; customerPrice: { unitPrice: number; reason: string } }>;
   responsibleUserId?: string;
   validUntil?: string;
   incoterm?: string;
@@ -326,8 +328,8 @@ export interface QuotationPricingPreview {
     unitPrice: string;
     lineTotal: string;
     marginBand: QuotationLine['marginBand'];
-    costBaseline: string;
-    marginPercent: number;
+    costBaseline: string | null;
+    marginPercent: number | null;
   }>;
 }
 
@@ -368,6 +370,7 @@ export interface CreateQuotationRequest {
   requesterCompanyName: string;
   requesterCompanyId?: string;
   linkedRfqId?: string;
+  copyRfqLines?: true;
   responsibleUser?: string;
   currencyCode?: string;
   validUntil?: string;
@@ -376,7 +379,7 @@ export interface CreateQuotationRequest {
   paymentTerms?: string;
   lines?: Array<{
     requestedText: string;
-    quantity: number;
+    quantity?: number | null;
     uom?: string;
     productName?: string | null;
     unitPrice?: number;

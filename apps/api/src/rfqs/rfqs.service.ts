@@ -16,9 +16,9 @@ import {
   forwardRef,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import type { AuthUser } from '../auth/auth.types';
+import { isHumanPrincipal, type AuthUser } from '../auth/auth.types';
 import {
-  DEFAULT_LINE_QUANTITY,
+  normalizeRfqLineQuantity,
   DEFAULT_UOM_CODE,
 } from './rfq-line-defaults';
 import { InboxService } from '../inbox/inbox.service';
@@ -28,9 +28,16 @@ import { AlertsService } from '../alerts/alerts.service';
 import { HandoffsService } from '../handoffs/handoffs.service';
 import { TenantContextService } from '../common/tenant-context.service';
 import { stableStringify } from '../common/idempotency.service';
-import { noIdempotencyEffect } from '../common/idempotency-retention';
+import { isPrivateReplayRedacted, noIdempotencyEffect } from '../common/idempotency-retention';
 import { CaptureService } from '../capture/capture.service';
 import type { CaptureActor, CaptureSourceType } from '../capture/capture.types';
+import {
+  correctionRfqId,
+  parseParticipantCorrection,
+  rfqParticipantCorrectionImpact,
+  scopedRfqQuotations,
+  type RfqParticipantCorrectionImpact,
+} from './rfq-participant-correction';
 import type {
   AppendRfqLinesRequest,
   CreateRfqRequest,
@@ -432,6 +439,21 @@ export class RfqsService implements OnModuleInit {
       throw error;
     }
 
+    const lines: RfqLine[] = (body.lines ?? []).map((line, index) => {
+      const quantity = normalizeRfqLineQuantity(line.quantity);
+      if (!quantity.ok) throw noIdempotencyEffect(new BadRequestException({
+        code: 'RFQ_QUANTITY_INVALID',
+        field: `lines[${index}].quantity`,
+        message: quantity.reason,
+      }));
+      return {
+        id: randomUUID(), requestedText: line.requestedText || '',
+        productId: line.productId ?? null, productName: line.productName ?? null,
+        quantity: quantity.value, uom: line.uom ?? DEFAULT_UOM_CODE,
+        targetPrice: line.targetPrice ?? null, requestedDueDate: line.requestedDueDate ?? null,
+      };
+    });
+
     const capture =
       captureContext &&
       this.captureService &&
@@ -480,24 +502,13 @@ export class RfqsService implements OnModuleInit {
     const rfqId = randomUUID();
     const rfqNo = this.nextRfqNo(rfqs);
 
-    const lines: RfqLine[] = (body.lines ?? []).map((l) => ({
-      id: randomUUID(),
-      requestedText: l.requestedText || '',
-      productId: l.productId ?? null,
-      productName: l.productName ?? null,
-      quantity: l.quantity ?? DEFAULT_LINE_QUANTITY,
-      uom: l.uom ?? DEFAULT_UOM_CODE,
-      targetPrice: l.targetPrice ?? null,
-      requestedDueDate: l.requestedDueDate ?? null,
-    }));
-
     if (lines.length === 0) {
       lines.push({
         id: randomUUID(),
         requestedText: body.notes ?? 'Manual RFQ',
         productId: null,
         productName: null,
-        quantity: 1,
+        quantity: null,
         uom: DEFAULT_UOM_CODE,
         targetPrice: null,
         requestedDueDate: null,
@@ -570,7 +581,7 @@ export class RfqsService implements OnModuleInit {
       lines: [
         {
           requestedText: body,
-          quantity: quantityAndUom?.quantity ?? 0,
+          quantity: quantityAndUom?.quantity ?? null,
           uom: quantityAndUom?.uom ?? '',
         },
       ],
@@ -903,12 +914,12 @@ export class RfqsService implements OnModuleInit {
     const products = await tx.catalogProduct.findMany({ where: { tenantId, isActive: true,
       id: { in: [...new Set(lines.map(line => line.productId!))] } }, select: { id: true, defaultName: true } });
     const names = new Map(products.map(product => [product.id, product.defaultName]));
-    if (lines.some(line => !line.productId || !names.has(line.productId) || !Number.isFinite(line.quantity) || line.quantity <= 0 || !line.uom.trim()))
+    if (lines.some(line => !line.productId || !names.has(line.productId) || !normalizeRfqLineQuantity(line.quantity).ok || !line.uom.trim()))
       throw new ConflictException('Reviewed RFQ catalog lines changed');
     const last = saved.lines.reduce((max, line) => Math.max(max, line.lineNo), 0);
     const added = lines.map((line, index) => ({ id: randomUUID(), rfqId, lineNo: last + index + 1,
       requestedText: line.requestedText, productId: line.productId!, productName: names.get(line.productId!)!,
-      quantity: line.quantity, uomCode: line.uom }));
+      quantity: line.quantity ?? null, uomCode: line.uom }));
     await tx.salesRfqLine.createMany({ data: added });
     const updated = await tx.salesRfq.update({ where: { id: rfqId }, data: { updatedAt: new Date() } });
     const event = await this.auditService.recordEventDurably({ actorUserId: actor.id, actorLogin: actor.login,
@@ -1107,7 +1118,7 @@ export class RfqsService implements OnModuleInit {
             requestedText: line.requestedText,
             productId: line.productId ?? undefined,
             productName: line.productName,
-            quantity: line.quantity,
+            quantity: line.quantity ?? null,
             uom: line.uom,
             targetPrice: line.targetPrice ?? undefined,
             requestedDueDate: line.requestedDueDate ?? undefined,
@@ -1265,7 +1276,7 @@ export class RfqsService implements OnModuleInit {
       const rfq = await this.getRfqRecord(rfqId);
       const scope = JSON.stringify([tenantId, rfqId, actor.id, key]);
       const lines: RfqLine[] = command.lines.map((line, index) => ({
-        ...line, id: rfqAppendId(scope, String(index)), productId: null,
+        ...line, quantity: line.quantity ?? null, id: rfqAppendId(scope, String(index)), productId: null,
         productName: null, targetPrice: null, requestedDueDate: null,
       }));
       const auditInput = {
@@ -1298,13 +1309,13 @@ export class RfqsService implements OnModuleInit {
           await tx.$queryRaw(Prisma.sql`SELECT id FROM sales_rfqs WHERE id = ${rfqId}::uuid AND "tenantId" = ${tenantId} FOR UPDATE`);
           const saved = await tx.salesRfq.findFirst({ where: { id: rfqId, tenantId }, include: { lines: true } });
           if (!saved) throw noIdempotencyEffect(new NotFoundException('RFQ not found'));
-          const existing = saved.lines.map(line => ({ ...line, quantity: Number(line.quantity), uom: line.uomCode,
+          const existing = saved.lines.map(line => ({ ...line, quantity: line.quantity === null ? null : Number(line.quantity), uom: line.uomCode,
             targetPrice: line.targetPrice?.toString() ?? null, requestedDueDate: line.requestedDueDate?.toISOString() ?? null }));
           if (!check(existing, saved.status)) return null;
           const lastLineNo = saved.lines.reduce((max, line) => Math.max(max, line.lineNo), 0);
           await tx.salesRfqLine.createMany({ data: lines.map((line, index) => ({
             id: line.id, rfqId, lineNo: lastLineNo + index + 1, requestedText: line.requestedText,
-            quantity: line.quantity, uomCode: line.uom,
+            quantity: line.quantity ?? null, uomCode: line.uom,
           })) });
           await tx.salesRfq.updateMany({ where: { id: rfqId, tenantId }, data: { updatedAt: new Date() } });
           return this.auditService.recordEventDurably(auditInput, rfqAppendId(scope, 'audit'), tx);
@@ -1336,6 +1347,137 @@ export class RfqsService implements OnModuleInit {
     );
   }
 
+  async getParticipantCorrectionImpact(rfqId: string, actor: AuthUser): Promise<RfqParticipantCorrectionImpact> {
+    this.authorizeParticipantCorrection(actor, 'rfq.read');
+    const id = correctionRfqId(rfqId);
+    return this.prismaService.$transaction(async tx => {
+      const saved = await this.scopedCorrectionRfq(tx, id, actor);
+      return rfqParticipantCorrectionImpact(tx, saved, actor);
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+  }
+
+  async correctParticipant(rfqId: string, body: unknown, actor: AuthUser, rawKey: string): Promise<RfqWorkspace> {
+    this.authorizeParticipantCorrection(actor, 'rfq.write');
+    const id = correctionRfqId(rfqId);
+    const command = parseParticipantCorrection(body);
+    const key = rawKey?.trim();
+    if (!key || key.length > 160) throw noIdempotencyEffect(new BadRequestException({
+      code: !key ? 'IDEMPOTENCY_KEY_REQUIRED' : 'IDEMPOTENCY_KEY_INVALID',
+      message: 'Provide an Idempotency-Key of at most 160 characters.',
+    }));
+    const { tenantId } = actor;
+    const digest = (value: string) => createHash('sha256').update(value).digest('hex');
+    const operation = { tenantId, userId: actor.id, keyHash: digest(key) };
+    const path = `/rfqs/${id}/participant-correction`;
+    const requestHash = digest(stableStringify(body));
+    return this.withRfqWriteLock(id, async () => {
+      const event = await this.prismaService.$transaction(async tx => {
+        // The same row also serializes full participant updates and quotation linking.
+        await tx.$queryRaw`SELECT id FROM sales_rfqs WHERE "tenantId"=${tenantId} AND id=${id}::uuid FOR UPDATE`;
+        const saved = await this.scopedCorrectionRfq(tx, id, actor);
+        const existing = await tx.apiIdempotencyKey.findUnique({ where: { tenantId_userId_keyHash: operation } });
+        if (existing) {
+          if (existing.method !== 'PATCH' || existing.path !== path || existing.requestHash !== requestHash) {
+            throw noIdempotencyEffect(new ConflictException({ code: 'IDEMPOTENCY_KEY_REUSED', message: 'This key belongs to a different command.' }));
+          }
+          if (existing.statusCode === 0) {
+            throw noIdempotencyEffect(new ConflictException({ code: 'IDEMPOTENCY_KEY_IN_PROGRESS',
+              message: 'The prior operation has an uncertain outcome. Check the RFQ before retrying the same command.',
+              suggestedActions: ['retry_later_with_the_same_idempotency_key'],
+            }));
+          }
+          if (existing.statusCode !== 200 || isPrivateReplayRedacted(existing.responseJson)) {
+            throw noIdempotencyEffect(new ConflictException({ code: 'IDEMPOTENCY_RESPONSE_REDACTED', message: 'The prior receipt is unavailable.' }));
+          }
+          await this.correctionCompany(tx, command.companyId, actor);
+          return null;
+        }
+        if (saved.participantsVersion !== command.expectedVersion) {
+          throw noIdempotencyEffect(new ConflictException({ code: 'RFQ_PARTICIPANT_VERSION_CHANGED', message: 'Participants changed. Reload the RFQ and review its impact again.' }));
+        }
+        const company = await this.correctionCompany(tx, command.companyId, actor, command.taxId);
+        const requester = command.role === 'requester';
+        const before = requester
+          ? { id: saved.requesterCompanyId, name: saved.requesterCompanyName }
+          : { id: saved.endCustomerCompanyId, name: saved.endCustomerCompanyName };
+        if (before.id === company.id) {
+          throw noIdempotencyEffect(new ConflictException({ code: 'RFQ_PARTICIPANT_CORRECTION_UNCHANGED', message: 'This company is already linked to the selected role.' }));
+        }
+        const version = command.expectedVersion + 1;
+        const claimed = await tx.apiIdempotencyKey.createMany({ skipDuplicates: true, data: {
+          ...operation, method: 'PATCH', path, requestHash, statusCode: 200,
+          responseJson: { rfqId: id, participantsVersion: version }, expiresAt: new Date(Date.now() + 86_400_000),
+        } });
+        if (claimed.count !== 1) throw noIdempotencyEffect(new ConflictException({
+          code: 'IDEMPOTENCY_KEY_REUSED', message: 'This key belongs to another command.',
+        }));
+        const label = requester ? 'RFQ requester company corrected' : 'RFQ end-customer company corrected';
+        const timeline = Array.isArray(saved.timelineJson) ? saved.timelineJson : [];
+        const updated = await tx.salesRfq.updateMany({
+          where: { id, tenantId, participantsVersion: command.expectedVersion },
+          data: {
+            participantsVersion: version,
+            ...(requester ? {
+              requesterCompanyId: company.id, requesterCompanyName: company.displayName,
+              requesterContactId: null, requesterContactName: null,
+            } : { endCustomerCompanyId: company.id, endCustomerCompanyName: company.displayName }),
+            timelineJson: [{ at: new Date().toISOString(), actor: actor.displayName || actor.login, label }, ...timeline],
+          },
+        });
+        if (updated.count !== 1) throw noIdempotencyEffect(new ConflictException({
+          code: 'RFQ_PARTICIPANT_VERSION_CHANGED', message: 'Participants changed. Reload the RFQ and review its impact again.',
+        }));
+        return this.auditService.recordEventDurably({
+          actorUserId: actor.id, actorLogin: actor.login, action: 'rfq.participant_corrected',
+          entityType: 'rfq', entityId: id, entityLabel: saved.rfqNo,
+          detail: { role: command.role, before, after: { id: company.id, name: company.displayName },
+            reason: command.reason, version, requesterContactCleared: requester && !!(saved.requesterContactId || saved.requesterContactName) },
+        }, randomUUID(), tx);
+      });
+      if (event) {
+        this.publishCommittedRfq();
+        this.auditService.rememberEvent(event);
+      }
+      const workspace = await this.getRfqWorkspace(id, actor);
+      if (workspace.linkedQuotations.length) {
+        const visible = await scopedRfqQuotations(this.prismaService, {
+          id, rfqNo: workspace.rfq.rfqNo, linkedQuotationsJson: workspace.linkedQuotations as unknown as Prisma.JsonValue,
+        }, actor);
+        const ids = new Set(visible?.map(quote => quote.id));
+        workspace.linkedQuotations = workspace.linkedQuotations.filter(quote => ids.has(quote.id));
+      }
+      return workspace;
+    });
+  }
+
+  private authorizeParticipantCorrection(actor: AuthUser, permission: 'rfq.read' | 'rfq.write') {
+    if (!actor || actor.tenantId !== this.tenantContext.getTenantId() || !isHumanPrincipal(actor.principalType) ||
+        actor.portalCompanyId || actor.portalRole || actor.roles.some(role => role.startsWith('customer_')) ||
+        !actor.permissions.includes(permission) || !actor.permissions.includes('rfq.read') ||
+        !actor.permissions.includes('companies.read')) throw new ForbiddenException();
+    if (!this.prismaService.connectionEnabled) throw new ConflictException('RFQ participant correction requires database storage.');
+  }
+
+  private async scopedCorrectionRfq(tx: Prisma.TransactionClient, id: string, actor: AuthUser) {
+    const saved = await tx.salesRfq.findFirst({ where: { id, tenantId: actor.tenantId } });
+    const scope = companyVisibilityWhere(actor);
+    if (!saved || (scope.managerUserId && saved.requesterCompanyId && !await tx.crmCompany.findFirst({
+      where: { tenantId: actor.tenantId, id: saved.requesterCompanyId, ...scope }, select: { id: true },
+    }))) throw new NotFoundException('RFQ not found');
+    return saved;
+  }
+
+  private async correctionCompany(tx: Prisma.TransactionClient, id: string, actor: AuthUser, taxId?: string) {
+    const company = await tx.crmCompany.findFirst({
+      where: { tenantId: actor.tenantId, id, isActive: true, ...(taxId !== undefined && { taxId }), ...companyVisibilityWhere(actor) },
+      select: { id: true, displayName: true },
+    });
+    if (!company) throw noIdempotencyEffect(new NotFoundException({
+      code: 'RFQ_PARTICIPANT_COMPANY_UNAVAILABLE', message: 'Choose an available CRM card with the exact tax ID.',
+    }));
+    return company;
+  }
+
   /** Shared only by RFQ header/status and quotation-association writes. */
   async updateParticipants(rfqId: string, command: { expectedVersion: number; participants: ParticipantsInput }, actor: AuthUser) {
     if (!this.prismaService.connectionEnabled) throw noIdempotencyEffect(new ConflictException('Participant changes require database storage'));
@@ -1346,7 +1488,9 @@ export class RfqsService implements OnModuleInit {
         await tx.$queryRaw`SELECT id FROM sales_rfqs WHERE "tenantId"=${actor.tenantId} AND id=${rfqId}::uuid FOR UPDATE`;
         const saved = await tx.salesRfq.findFirst({ where: { id: rfqId, tenantId: actor.tenantId } });
         if (!saved) throw noIdempotencyEffect(new NotFoundException('RFQ not found'));
-        if (saved.participantsVersion !== command.expectedVersion) throw noIdempotencyEffect(new ConflictException('Participants changed; reload RFQ'));
+        if (saved.participantsVersion !== command.expectedVersion) throw noIdempotencyEffect(new ConflictException({
+          code: 'RFQ_PARTICIPANT_VERSION_CHANGED', message: 'Participants changed; reload RFQ',
+        }));
         if (['converted', 'lost', 'closed', 'cancelled'].includes(saved.status)) throw noIdempotencyEffect(new ConflictException('RFQ is not editable'));
         const participants = await resolveParticipants(tx, actor.tenantId, command.participants);
         await tx.salesRfq.updateMany({ where: { id: rfqId, tenantId: actor.tenantId, participantsVersion: command.expectedVersion }, data: {
@@ -1425,8 +1569,15 @@ export class RfqsService implements OnModuleInit {
   }
 
   private rfqPatchRecovery(rfqId: string, field: string) {
-    if (field === 'requesterCompanyId' || field === 'requesterContactId') return {
-      message: 'Requester company and contact reassignment is unsupported. Omit requester fields to update supported RFQ metadata.',
+    if (field === 'requesterCompanyId' || field === 'endCustomerCompanyId') return {
+      message: 'Use participant correction with one role, the CRM card ID and exact tax ID, the current version and a reason.',
+      routes: [
+        { method: 'GET', path: `/rfqs/${rfqId}/participant-correction/impact` },
+        { method: 'PATCH', path: `/rfqs/${rfqId}/participant-correction` },
+      ],
+    };
+    if (field === 'requesterContactId') return {
+      message: 'Requester contact reassignment is unsupported through metadata PATCH.',
       routes: [],
     };
     if (field === 'sourceThreadId') return {
@@ -1460,7 +1611,10 @@ export class RfqsService implements OnModuleInit {
     actor: AuthUser,
   ): Promise<RfqWorkspace> {
     const rfq = await this.getRfqRecord(rfqId);
-    if (rfq.rfq.participants && (body.dealerCompanyName !== undefined || body.endCustomerCompanyName !== undefined)) throw noIdempotencyEffect(new ConflictException('Use the participant editor for identified companies'));
+    if ((body.dealerCompanyName !== undefined && rfq.rfq.participants) ||
+        (body.endCustomerCompanyName !== undefined && (rfq.rfq.participants || rfq.rfq.endCustomerCompanyId))) {
+      throw noIdempotencyEffect(new ConflictException('Use the participant editor for identified companies'));
+    }
     const patch: Partial<RfqRecord['rfq']> = {};
     const metadataPatch: Pick<
       Partial<RfqRecord['rfq']>,
@@ -1630,14 +1784,15 @@ export class RfqsService implements OnModuleInit {
   }
 
   private buildLinesFromThread(bodyText: string): RfqLine[] {
+    const extracted = this.extractQuantityAndUom(bodyText);
     return [
       {
         id: randomUUID(),
         requestedText: bodyText,
         productId: null,
         productName: null,
-        quantity: 1,
-        uom: DEFAULT_UOM_CODE,
+        quantity: extracted?.quantity ?? null,
+        uom: extracted?.uom ?? DEFAULT_UOM_CODE,
         targetPrice: null,
         requestedDueDate: null,
       },
@@ -1893,14 +2048,9 @@ export class RfqsService implements OnModuleInit {
           ),
         );
       }
-      if (!Number.isFinite(line.quantity) || line.quantity <= 0) {
-        issues.push(
-          this.issue(
-            `lines[${index}].quantity`,
-            'POSITIVE_FINITE_REQUIRED',
-            'Quantity must be a positive finite number',
-          ),
-        );
+      const quantity = normalizeRfqLineQuantity(line.quantity);
+      if (!quantity.ok) {
+        issues.push(this.issue(`lines[${index}].quantity`, 'POSITIVE_FINITE_REQUIRED', quantity.reason));
       }
       if (!line.uom?.trim()) {
         issues.push(
@@ -2030,13 +2180,23 @@ export class RfqsService implements OnModuleInit {
   private extractQuantityAndUom(
     text: string,
   ): { quantity: number; uom: string } | null {
-    const match = text.match(
-      /\b(\d+(?:[.,]\d+)?)\s*(pcs?|pieces?|ea|units?|шт\.?|kg|кг|m|м)\b/i,
+    const matches = text.matchAll(
+      /(?<![\p{L}\p{N}_.,+\/⁄−–—×-])(\d+(?:[.,]\d+)?)\s*(pcs?|pieces?|ea|units?|шт\.?|kg|кг|m|м)(?![\p{L}\p{N}_-])/giu,
     );
-    if (!match) return null;
+    const match = matches.next().value;
+    if (!match || !matches.next().done) return null;
     const [, quantityText = '', uomText = ''] = match;
-    const quantity = Number(quantityText.replace(',', '.'));
-    if (!Number.isFinite(quantity) || quantity <= 0) return null;
+    const before = text.slice(0, match.index);
+    // Free text has no locale or quantity grammar. Do not infer the last term
+    // of a compound value or decide whether a separator groups thousands.
+    const compound = /(?:\d(?:[^\S\r\n]*(?:[\/⁄.,+−–—×-]|(?<![\p{L}])(?:to|or|x|х)))?|[~≈<>≤≥+\/⁄−–—×-])[^\S\r\n]*$/iu.test(before);
+    const englishQualifier = /\b(?:about|approx(?:imately)?\.?|up to|at least|at most|more than|less than)[^\S\r\n]*$/iu.test(before);
+    const russianQualifier = /(?<![\p{L}])(?:около|до|от|примерно|приблизительно|менее|более|свыше|максимум|минимум)[^\S\r\n]*$/iu.test(before);
+    const hebrewQualifier = /(?<![\p{L}])(?:כ־?|בערך|עד|לפחות|יותר מ|פחות מ|בין)[^\S\r\n]*$/u.test(before);
+    const localeAmbiguous = /^\d{1,3}[.,]\d{3}$/u.test(quantityText) && !/^0+[.,]/u.test(quantityText);
+    if (compound || englishQualifier || russianQualifier || hebrewQualifier || localeAmbiguous) return null;
+    const quantity = normalizeRfqLineQuantity(quantityText.replace(',', '.'));
+    if (!quantity.ok || quantity.value === null) return null;
     const rawUom = uomText.toLowerCase().replace('.', '');
     const uom = [
       'pc',
@@ -2052,7 +2212,7 @@ export class RfqsService implements OnModuleInit {
       : ['kg', 'кг'].includes(rawUom)
         ? 'kg'
         : 'm';
-    return { quantity, uom };
+    return { quantity: quantity.value, uom };
   }
 
   private isValidDate(value: string): boolean {
@@ -2083,7 +2243,7 @@ export class RfqsService implements OnModuleInit {
         requestedText: line.requestedText,
         productId: line.productId,
         productName: line.productName ?? undefined,
-        quantity: line.quantity,
+        quantity: line.quantity ?? null,
         uom: line.uom,
         targetPrice: line.targetPrice,
         requestedDueDate: line.requestedDueDate,
@@ -2097,7 +2257,7 @@ export class RfqsService implements OnModuleInit {
       requestedText: line.requestedText.trim(),
       productId: line.productId ?? null,
       productName: line.productName ?? null,
-      quantity: line.quantity,
+      quantity: line.quantity ?? null,
       uom: line.uom.trim(),
       targetPrice: line.targetPrice ?? null,
       requestedDueDate: line.requestedDueDate ?? null,
@@ -2485,6 +2645,7 @@ export class RfqsService implements OnModuleInit {
           incotermPlace: rfq.incotermPlace ?? null,
           linesCount: rfq.lines.length,
           dealerCompanyName: rfq.dealerCompanyName,
+          endCustomerCompanyId: rfq.endCustomerCompanyId,
           endCustomerCompanyName: rfq.endCustomerCompanyName,
           sourceThreadId: rfq.sourceThreadId,
           notes: rfq.notes ?? '',
@@ -2495,7 +2656,7 @@ export class RfqsService implements OnModuleInit {
           requestedText: line.requestedText,
           productId: line.productId,
           productName: line.productName,
-          quantity: Number(line.quantity),
+          quantity: line.quantity === null ? null : Number(line.quantity),
           uom: line.uomCode,
           targetPrice:
             line.targetPrice !== null
@@ -2614,7 +2775,7 @@ export class RfqsService implements OnModuleInit {
             requestedText: line.requestedText,
             productId: line.productId ?? null,
             productName: line.productName ?? null,
-            quantity: line.quantity,
+            quantity: line.quantity ?? null,
             uomCode: line.uom,
             targetPrice: line.targetPrice
               ? Number.parseFloat(line.targetPrice.replace(/[A-Z\s,]/g, ''))

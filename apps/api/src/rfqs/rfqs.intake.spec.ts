@@ -443,6 +443,23 @@ describe('reviewed RFQ intake notes', () => {
     }));
   });
 
+  it('uses the reviewed structured quantity independently of ambiguous original mail text', async () => {
+    const { service, inbox, prisma } = harness();
+    const original = await inbox.getThreadRecordInternal();
+    inbox.getThreadRecordInternal.mockResolvedValue({
+      ...original, messages: [{ ...original.messages[0], bodyText: 'Request 3/4 m tubing or 1,000 pcs' }],
+    });
+    const reviewed = withLines([{ ...command.lines[0], quantity: 7 }]);
+    const workspace = await service.confirmThreadIntake(THREAD_ID, reviewed, actor);
+
+    expect(workspace.lines[0]?.quantity).toBe(7);
+    expect(prisma.salesRfq.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({
+        lines: { create: [expect.objectContaining({ quantity: 7 })] },
+      }),
+    }));
+  });
+
   it.each([null, 42, false, {}, []])('rejects invalid explicit notes %p before capture or creation', async (notes) => {
     const { service, prisma, capture, audit } = harness();
 

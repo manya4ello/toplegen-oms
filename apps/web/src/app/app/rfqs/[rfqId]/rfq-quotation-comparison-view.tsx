@@ -1,3 +1,4 @@
+import { requestQuantityCopy } from '@/lib/request-quantity';
 import Link from 'next/link';
 import type { QuotationRevision, RfqLine } from '@/lib/domain';
 import type { Dict, Locale } from '@/lib/i18n';
@@ -90,9 +91,9 @@ export function RfqQuotationComparisonView({
                   return (
                     <tr key={rfqLine.id} className="border-b last:border-b-0 align-top" style={{ borderColor: 'var(--border-1)' }}>
                       <td className="px-3 py-2.5 font-medium" style={{ color: 'var(--text-1)' }}>{rfqLine.requestedText}</td>
-                      <td className="tnum whitespace-nowrap px-3 py-2.5 text-end" style={{ color: 'var(--text-2)' }}>{rfqLine.quantity} {rfqLine.uom}</td>
+                      <td className="tnum whitespace-nowrap px-3 py-2.5 text-end" style={{ color: 'var(--text-2)' }}>{rfqLine.quantity === null ? requestQuantityCopy[locale].unknown : `${rfqLine.quantity} ${rfqLine.uom}`}</td>
                       <td className="px-3 py-2.5" style={{ color: comparison?.coverage === 'unknown' ? 'var(--tone-attention-fg)' : 'var(--text-2)' }}>{label}</td>
-                      <td className="tnum px-3 py-2.5 text-end" style={{ color: 'var(--text-2)' }}>{quoteLines.length ? quoteLines.map((line) => `${line.quantity} ${line.uom}`).join(' + ') : '—'}</td>
+                      <td className="tnum px-3 py-2.5 text-end" style={{ color: 'var(--text-2)' }}>{quoteLines.length ? quoteLines.map((line) => line.quantity === null ? requestQuantityCopy[locale].unknown : `${line.quantity} ${line.uom}`).join(' + ') : '—'}</td>
                       <td className="tnum px-3 py-2.5 text-end" style={{ color: 'var(--text-2)' }}>{quoteLines.length ? quoteLines.map((line) => line.lineTotal).join(' + ') : '—'}</td>
                     </tr>
                   );

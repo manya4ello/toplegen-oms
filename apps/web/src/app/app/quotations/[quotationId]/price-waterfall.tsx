@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation';
 import type { PriceWaterfallStep } from '@/lib/domain';
 import type { Dict, Locale } from '@/lib/i18n';
 import { dict } from '@/lib/i18n';
-import { localizedServerMessage, submitQuotationRows } from './quotation-lines-grid';
+import { localizedServerMessage, readSavedQuotation, submitQuotationRows } from './quotation-lines-grid';
 import { formatQuotationNumber } from './quotation-page-localization';
 
 type Copy = Dict['pages']['quotationDetail']['priceWaterfall'];
@@ -22,6 +22,7 @@ interface Props {
   overrideBy?: string;
   overrideReason?: string;
   canOverride: boolean;
+  requiresExplicitPrice?: boolean;
   rowsCommand?: Parameters<typeof submitQuotationRows>[3];
   locale: Locale;
   copy: Copy;
@@ -39,6 +40,7 @@ export function PriceWaterfall({
   overrideBy,
   overrideReason,
   canOverride,
+  requiresExplicitPrice,
   locale,
   copy,
 }: Props) {
@@ -101,7 +103,8 @@ export function PriceWaterfall({
     setStale(true);
     setLocked(false);
     setShowOverride(false);
-    router.refresh();
+    if (requiresExplicitPrice) readSavedQuotation(router, quotationId, result.payload?.currentRevisionSnapshotHash);
+    else router.refresh();
   }
 
   return (

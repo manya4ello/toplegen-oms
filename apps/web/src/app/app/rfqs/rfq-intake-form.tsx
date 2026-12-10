@@ -1,5 +1,7 @@
 "use client";
 
+import { requestQuantityCopy } from '@/lib/request-quantity';
+
 import {
   useCallback,
   useEffect,
@@ -123,7 +125,7 @@ function meaningfulDraft(
     draft.waitingReason.trim() ||
     pendingAttachmentNames.length ||
     draft.lines.some(
-      (line) => line.requestedText.trim() || line.quantity !== "1",
+      (line) => line.requestedText.trim() || line.quantity.trim(),
     ),
   );
 }
@@ -200,7 +202,7 @@ function blankLine(): DraftLine {
     id: uuid(),
     requestedText: "",
     productId: "",
-    quantity: "1",
+    quantity: "",
     uom: "pcs",
     targetPrice: "",
     requestedDueDate: "",
@@ -631,7 +633,7 @@ export function RfqIntakeLauncher({
           message: "",
         });
       const quantity = Number(line.quantity);
-      if (!Number.isFinite(quantity) || quantity <= 0)
+      if (line.quantity.trim() && (!Number.isFinite(quantity) || quantity <= 0))
         issues.push({
           field: `lines[${index}].quantity`,
           code: "POSITIVE_FINITE_REQUIRED",
@@ -795,7 +797,7 @@ export function RfqIntakeLauncher({
           lines: draft.lines.map((line) => ({
             requestedText: line.requestedText.trim(),
             productId: line.productId || undefined,
-            quantity: Number(line.quantity),
+            quantity: line.quantity.trim() ? Number(line.quantity) : null,
             uom: line.uom,
             targetPrice: line.targetPrice || undefined,
             requestedDueDate: line.requestedDueDate || undefined,
@@ -1223,11 +1225,11 @@ export function RfqIntakeLauncher({
                           type="number"
                           min="0.0001"
                           step="any"
+                          placeholder={requestQuantityCopy[locale].optional}
                           value={line.quantity}
                           onChange={(e) =>
                             updateLine(line.id, { quantity: e.target.value })
                           }
-                          required
                           aria-invalid={Boolean(
                             issueFor(`lines[${index}].quantity`),
                           )}

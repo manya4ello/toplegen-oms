@@ -1,6 +1,7 @@
 import { BadRequestException, ForbiddenException, INestApplication, NotFoundException } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
+import { Prisma } from '@prisma/client';
 import { createHash } from 'node:crypto';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -32,6 +33,7 @@ const FOREIGN_COMPANY = '20000000-0000-4000-8000-000000000002';
 const RFQ = '30000000-0000-4000-8000-000000000001';
 const FOREIGN_COMPANY_RFQ = '30000000-0000-4000-8000-000000000002';
 const FOREIGN_TENANT_RFQ = '30000000-0000-4000-8000-000000000003';
+const FENCED_RFQ = '30000000-0000-4000-8000-000000000004';
 const principal: PortalPrincipal = {
   portalUserId: '40000000-0000-4000-8000-000000000001', activeTenantId: TENANT, allTenantIds: [TENANT],
   companyId: COMPANY, companyName: 'Synthetic customer', canPlaceOrders: true,
@@ -39,7 +41,7 @@ const principal: PortalPrincipal = {
 };
 const actor: AuthUser = {
   id: principal.portalUserId, tenantId: TENANT, login: principal.email, displayName: principal.name,
-  roles: ['portal_user'], permissions: ['portal.rfq_create'],
+  roles: ['portal_user'], portalCompanyId: COMPANY, permissions: ['portal.rfq_create'],
 };
 const corpus = path.resolve(__dirname, '../../test/fixtures/bug167-upload-compat');
 const bytes = fs.readFileSync(path.join(corpus, 'sample.pdf'));
@@ -70,16 +72,21 @@ function graph(context: TenantContextService, profile: DeploymentProfileService)
   const rows: Record<string, unknown>[] = [];
   const quota = new Map([[TENANT, 100n], [FOREIGN_TENANT, 200n]]);
   const parents = [
-    { id: RFQ, tenantId: TENANT, requesterCompanyId: COMPANY, rfqNo: 'RFQ-SYNTHETIC' },
-    { id: FOREIGN_COMPANY_RFQ, tenantId: TENANT, requesterCompanyId: FOREIGN_COMPANY, rfqNo: 'RFQ-OTHER-COMPANY' },
-    { id: FOREIGN_TENANT_RFQ, tenantId: FOREIGN_TENANT, requesterCompanyId: COMPANY, rfqNo: 'RFQ-OTHER-TENANT' },
+    { id: RFQ, tenantId: TENANT, requesterCompanyId: COMPANY, rfqNo: 'RFQ-SYNTHETIC', portalRequesterBindingJson: null },
+    { id: FOREIGN_COMPANY_RFQ, tenantId: TENANT, requesterCompanyId: FOREIGN_COMPANY, rfqNo: 'RFQ-OTHER-COMPANY', portalRequesterBindingJson: null },
+    { id: FOREIGN_TENANT_RFQ, tenantId: FOREIGN_TENANT, requesterCompanyId: COMPANY, rfqNo: 'RFQ-OTHER-TENANT', portalRequesterBindingJson: null },
+    { id: FENCED_RFQ, tenantId: TENANT, requesterCompanyId: COMPANY, rfqNo: 'RFQ-PREVIOUSLY-REASSIGNED', portalRequesterBindingJson: { companyId: FOREIGN_COMPANY } },
   ];
   const membership = { status: 'active', companyId: COMPANY, companyName: principal.companyName,
     canPlaceOrders: true, portalUser: { authorizationEpoch: 0 } };
   const prisma = {
     connectionEnabled: true,
     salesRfq: { findFirst: jest.fn(async ({ where }: { where: Record<string, unknown> }) =>
-      parents.find((row) => Object.entries(where).every(([key, value]) => row[key as keyof typeof row] === value)) ?? null) },
+      parents.find(row => Object.entries(where).every(([key, value]) => {
+        if (key === 'portalRequesterBindingJson' && (value as { equals?: unknown })?.equals === Prisma.DbNull)
+          return row.portalRequesterBindingJson === null;
+        return row[key as keyof typeof row] === value;
+      })) ?? null) },
     portalUserTenant: { findUnique: jest.fn(async ({ where }: { where: { portalUserId_tenantId: { portalUserId: string; tenantId: string } } }) =>
       where.portalUserId_tenantId.portalUserId === principal.portalUserId && where.portalUserId_tenantId.tenantId === TENANT ? membership : null) },
     attachment: {
@@ -92,7 +99,12 @@ function graph(context: TenantContextService, profile: DeploymentProfileService)
     },
     tenant: { findUniqueOrThrow: jest.fn(async ({ where }: { where: { id: string } }) =>
       ({ id: where.id, name: 'Synthetic tenant', storageUsedBytes: quota.get(where.id), storageQuotaBytes: 1_000_000n })) },
-    $queryRaw: jest.fn().mockResolvedValue([]),
+    $queryRaw: jest.fn(async (sql: TemplateStringsArray, ...values: unknown[]) => {
+      if (!sql.join(' ').includes('FROM sales_rfqs')) return [];
+      expect(sql.join(' ')).toContain('FOR SHARE');
+      const [id, tenantId] = values;
+      return parents.filter(row => row.id === id && row.tenantId === tenantId).map(row => ({ id: row.id }));
+    }),
     $executeRaw: jest.fn(async (_sql: TemplateStringsArray, size: bigint, tenantId: string) => {
       if (_sql.join(' ').includes('pg_advisory_xact_lock')) return 1;
       quota.set(tenantId, (quota.get(tenantId) ?? 0n) + size); return 1;
@@ -163,9 +175,13 @@ describe('Portal direct binary metadata admission before real storage effects', 
   it.each(accepted)('owned portal RFQ preserves %s / %s and original bytes', async (name, mime) => {
     const upload = file(name, mime); const result = await fixture.portal.uploadRfqAttachment(RFQ, upload, principal);
     assertStored(fixture, result, upload);
-    expect(fixture.prisma.salesRfq.findFirst).toHaveBeenNthCalledWith(1, { where: { id: RFQ, tenantId: TENANT, requesterCompanyId: COMPANY }, select: { id: true, rfqNo: true } });
+    const where = { id: RFQ, tenantId: TENANT, requesterCompanyId: COMPANY, portalRequesterBindingJson: { equals: Prisma.DbNull } };
+    expect(fixture.prisma.salesRfq.findFirst).toHaveBeenNthCalledWith(1, { where, select: { id: true, rfqNo: true } });
+    expect(fixture.prisma.salesRfq.findFirst).toHaveBeenNthCalledWith(3, { where, select: { id: true } });
+    expect(fixture.prisma.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(fixture.prisma.salesRfq.findFirst.mock.invocationCallOrder[2]!);
+    expect(fixture.prisma.salesRfq.findFirst.mock.invocationCallOrder[2]).toBeLessThan(fixture.prisma.attachment.create.mock.invocationCallOrder[0]!);
   });
-  it.each([FOREIGN_COMPANY_RFQ, FOREIGN_TENANT_RFQ])('foreign RFQ %s remains opaque404 before effects', async (id) => {
+  it.each([FOREIGN_COMPANY_RFQ, FOREIGN_TENANT_RFQ, FENCED_RFQ])('inaccessible RFQ %s remains opaque404 before effects', async (id) => {
     await expect(fixture.portal.uploadRfqAttachment(id, file('safe.pdf', 'application/pdf'), principal)).rejects.toBeInstanceOf(NotFoundException);
     noEffects(fixture); for (const spy of mutations) expect(spy).not.toHaveBeenCalled();
   });
@@ -235,7 +251,7 @@ describe('Portal multipart HTTP with actual auth, ownership and binary service',
       const response = await post(name, mime); expect(response.status).toBe(201); assertStored(fixture, response.body, file(name, mime));
       expect(fixture.prisma.portalUserTenant.findUnique).toHaveBeenCalled();
     });
-  it.each([FOREIGN_COMPANY_RFQ, FOREIGN_TENANT_RFQ])('HTTP foreign RFQ %s remains opaque404', async (id) => {
+  it.each([FOREIGN_COMPANY_RFQ, FOREIGN_TENANT_RFQ, FENCED_RFQ])('HTTP inaccessible RFQ %s remains opaque404', async (id) => {
     expect((await post('safe.pdf', 'application/pdf', id)).status).toBe(404); noEffects(fixture);
   });
   it('HTTP authoritative membership company overrides the signed stale company', async () => {

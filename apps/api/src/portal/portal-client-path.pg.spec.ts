@@ -311,4 +311,62 @@ describePg('client portal path on PostgreSQL', () => {
     expect(late.status).toBe(404);
     expect(await ordersFromQuotation(tenantId, quotationNo)).toEqual([]);
   });
+
+  it('allows an active unbound member to submit and recover only its own RFQ receipt', async () => {
+    const original = await db.portalUserTenant.findFirstOrThrow({
+      where: { tenantId: buyer.tenantId, portalUser: { email: buyer.portalEmail } },
+    });
+    const other = await db.portalUserTenant.findFirstOrThrow({
+      where: { tenantId: buyer.tenantId, portalUser: { email: buyer.suspendedEmail } },
+    });
+    const key = 'path-unbound-rfq';
+    const data = { lines: [{ requestedText: 'Synthetic request with unknown quantity' }] };
+    const forgetTransportReceipt = () => db.portalApiIdempotencyKey.deleteMany({
+      where: { tenantId: buyer.tenantId, portalUserId: original.portalUserId,
+        keyHash: createHash('sha256').update(key).digest('hex') },
+    });
+    try {
+      for (const member of [original, other]) {
+        await db.portalUserTenant.update({
+          where: { id: member.id }, data: { companyId: null, canPlaceOrders: true, status: 'active' },
+        });
+      }
+      const secondLogin = await signIn(buyer.suspendedEmail, buyer.suspendedPassword).expect(201);
+      const secondSession = (secondLogin.body as { token: string }).token;
+      const first = await post('/portal/api/v1/rfqs', data, session, key).expect(200);
+      const firstId = (first.body as { id: string }).id;
+      expect(await db.salesRfq.findUniqueOrThrow({ where: { id: firstId }, include: { lines: true } })).toMatchObject({
+        requesterCompanyId: null, lines: [{ quantity: null }],
+      });
+
+      const second = await post('/portal/api/v1/rfqs', data, secondSession, key).expect(200);
+      const secondId = (second.body as { id: string }).id;
+      expect(secondId).not.toBe(firstId);
+      await forgetTransportReceipt();
+      const recovered = await post('/portal/api/v1/rfqs', data, session, key).expect(200);
+      expect(recovered.body).toEqual(first.body);
+
+      for (const token of [session, secondSession]) {
+        expect(await body('/portal/rfqs', token)).toEqual({ items: [] });
+        await get(`/portal/rfqs/${firstId}`, token).expect(404);
+        await http().post(`/portal/rfqs/${firstId}/attachments`).auth(token, { type: 'bearer' })
+          .attach('file', Buffer.from('synthetic attachment'), { filename: 'unbound.txt', contentType: 'text/plain' })
+          .expect(404);
+      }
+
+      const capture = await db.captureRecord.findFirstOrThrow({
+        where: { tenantId: buyer.tenantId, sourceType: 'portal', primaryEntityId: firstId },
+      });
+      const total = await db.salesRfq.count({ where: { tenantId: buyer.tenantId } });
+      await db.captureRecord.update({ where: { id: capture.id }, data: { primaryEntityId: secondId } });
+      await forgetTransportReceipt();
+      await post('/portal/api/v1/rfqs', data, session, key).expect(404);
+      expect(await db.salesRfq.count({ where: { tenantId: buyer.tenantId } })).toBe(total);
+    } finally {
+      for (const { id, companyId, canPlaceOrders, status } of [original, other]) {
+        await db.portalUserTenant.update({ where: { id }, data: { companyId, canPlaceOrders, status } });
+      }
+    }
+  });
+
 });

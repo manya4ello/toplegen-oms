@@ -121,7 +121,7 @@ export interface OperationalSnapshot {
       reconciliationState: string;
     }>;
   };
-  rfqDetail?: { id: string; rfqNo: string; company: string; lines: Array<{ productName: string; qty: number; uom: string; targetPrice?: number }> };
+  rfqDetail?: { id: string; rfqNo: string; company: string; lines: Array<{ productName: string; qty: number | null; uom: string; targetPrice?: number }> };
   pricingRules?: Array<{ id: string; name: string; ruleType: string; ruleValue: string; notes?: string }>;
   shipmentDetail?: { id: string; shipmentNo: string; status: string; company: string; route: string; eta?: string; loads: Array<{ id: string; status: string }> };
   matchedCompanies?: Array<{ id: string; displayName: string; legalName: string }>;

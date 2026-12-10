@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { requestQuantityCopy } from "@/lib/request-quantity";
 import { ParticipantsEditor } from '@/components/transaction-participants';
 import { notFound, redirect } from "next/navigation";
 import { ApiError, apiFetch } from "@/lib/api";
@@ -34,6 +35,7 @@ import { PathStepper } from "@/components/path-stepper";
 import { RfqStatusActions } from "./rfq-status-actions";
 import { RfqEditForm } from "./rfq-edit-form";
 import { RfqAppendLines } from "./rfq-append-lines";
+import { RfqParticipantCorrection } from "./rfq-participant-correction";
 import { SupplierSourcingPanel } from "./supplier-sourcing-panel";
 import { getSupplierSourcingAccess } from "./supplier-sourcing-access";
 import { rfqLifecycleSteps } from "./rfq-lifecycle";
@@ -118,8 +120,10 @@ export default async function RfqDetailPage({
   let sourcingAccess = { canView: false, canCreateDrafts: false };
   let canAppendLines = false;
   let canReadQuotations = false;
+  let canManageQuotations = false;
   let participantActorScope = '';
   let canEditParticipants = false;
+  let canReadCompanies = false;
   let permissionsLoaded = false;
   try {
     const me = await apiFetch<{ user: { id: string; permissions: string[] } }>("/auth/me", {
@@ -128,8 +132,10 @@ export default async function RfqDetailPage({
     sourcingAccess = getSupplierSourcingAccess(me.user.permissions);
     canAppendLines = me.user.permissions.includes('rfq.write');
     participantActorScope = me.user.id;
-    canEditParticipants = canAppendLines && me.user.permissions.includes('companies.read');
+    canReadCompanies = me.user.permissions.includes('companies.read');
+    canEditParticipants = canAppendLines && canReadCompanies;
     canReadQuotations = me.user.permissions.includes('quotation.read');
+    canManageQuotations = me.user.permissions.includes('quotation.manage');
     permissionsLoaded = true;
   } catch {
     // Keep the procurement surface hidden when permission discovery fails.
@@ -210,6 +216,11 @@ export default async function RfqDetailPage({
     },
   ];
 
+  const hasUnknownQuantity = workspace.lines.some(line => line.quantity === null);
+  const manualQuote = hasUnknownQuantity && workspace.rfq.requesterCompanyId
+    ? { companyId: workspace.rfq.requesterCompanyId, companyName: workspace.rfq.requesterCompanyName, label: requestQuantityCopy[locale].createDraft }
+    : undefined;
+
   const header = (
     // Sticky: the line table runs long, and the number, customer and status are
     // the facts you need at every scroll position.
@@ -248,7 +259,9 @@ export default async function RfqDetailPage({
             {/* Three primary actions, no more: create the quote, reply, open the
                 request this came from. Everything else lives in its tab. */}
             {workspace.linkedQuotations.length === 0 ? (
-              <CreateQuotationButton rfqId={workspace.rfq.id} copy={p.createQuotation} />
+              canManageQuotations && (!hasUnknownQuantity || manualQuote) && (
+                <CreateQuotationButton rfqId={workspace.rfq.id} copy={p.createQuotation} manual={manualQuote} />
+              )
             ) : (
               <Link
                 href={`/app/quotations/${workspace.linkedQuotations[0]!.id}`}
@@ -444,7 +457,17 @@ export default async function RfqDetailPage({
             )}
           </section>
 
-          <ParticipantsEditor key={workspace.rfq.participantsVersion ?? 0} entity="rfqs" id={workspace.rfq.id} value={workspace.rfq.participants} version={workspace.rfq.participantsVersion ?? 0} actorScope={participantActorScope} canEdit={canEditParticipants && !['converted', 'closed', 'lost', 'cancelled'].includes(workspace.rfq.status)} />
+          <RfqParticipantCorrection
+            key={`correction:${participantActorScope}:${rfqId}`}
+            rfqId={rfqId}
+            actorScope={participantActorScope}
+            requester={{ id: workspace.rfq.requesterCompanyId, name: workspace.rfq.requesterCompanyName }}
+            endCustomer={{ id: workspace.rfq.endCustomerCompanyId ?? null, name: workspace.rfq.endCustomerCompanyName }}
+            version={workspace.rfq.participantsVersion ?? 0}
+            canEdit={canEditParticipants}
+            canReadCompanies={canReadCompanies}
+          />
+          <ParticipantsEditor key={`routing:${participantActorScope}:${rfqId}`} entity="rfqs" id={workspace.rfq.id} value={workspace.rfq.participants} version={workspace.rfq.participantsVersion ?? 0} actorScope={participantActorScope} canEdit={canEditParticipants && !['converted', 'closed', 'lost', 'cancelled'].includes(workspace.rfq.status)} />
           <RfqEditForm
             rfqId={workspace.rfq.id}
             responsibleUser={workspace.rfq.responsibleUser}

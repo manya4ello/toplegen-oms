@@ -3,6 +3,8 @@
 
 Tenant tools add `confirm_rfq_participants`, `confirm_quotation_participants`, `get_quotation_conversion_preview`, and `confirm_quotation_conversion`. Explicit mutations require `confirmed: true`, exact native version/revision proof, six canonical company UUIDs where applicable, and a caller-supplied stable `idempotencyKey`. Read current state after an uncertain response; explicitly replay only the identical request/key. No automatic POST/PATCH retries or guessed historical roles. The conversion preview exposes accepted customer totals and roles, never cost prices. Tenant tools are not registered for portal credentials.
 
+For a correction to one RFQ customer, read `get_rfq_participant_correction_impact`, review linked documents and portal access, then use `confirm_rfq_participant_correction` with the selected role, current version, exact tax ID, card UUID, reason and stable key. A requester change permanently closes portal access to the live RFQ. An RFQ line can omit its quantity or send `null`. The public quotation tool accepts pending quantities on explicitly priced draft lines. Enter the confirmed quantities in the staff quotation editor before issue. [External contract](../../docs/API_EXTERNAL_AI.en.md#correcting-a-customer-on-an-existing-rfq)
+
 Portal accept/decline/discuss now require `revision: { revisionId, revisionNo, revisionSnapshotHash }` from `portal_get_quotation` and an explicit stable key. They cannot apply to a different revision that appeared after the read. Existing financial, recipient and permission rules remain server-owned.
 
 ### Verified portal PDF publication (FEAT-106 U3; independently accepted locally)

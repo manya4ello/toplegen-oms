@@ -29,6 +29,7 @@ import { CompaniesService } from '../companies/companies.service';
 import { resolveExactContact } from '../companies/contact-resolution';
 import type { UpdateCompanyRequest, UpsertCompanyRequest } from '../companies/companies.types';
 import { ProductsService } from '../products/products.service';
+import type { RfqParticipantCorrectionCommand } from '../rfqs/rfq-participant-correction';
 import { RfqsService } from '../rfqs/rfqs.service';
 import type {
   CreateRfqRequest,
@@ -264,6 +265,23 @@ export class PublicApiController {
     );
   }
 
+  @Get('rfqs/:id/participant-correction/impact')
+  @RequirePermissions('rfq.read', 'companies.read')
+  getRfqParticipantCorrectionImpact(@Param('id') id: string, @CurrentUser() actor: AuthUser) {
+    return this.rfqsService.getParticipantCorrectionImpact(id, actor);
+  }
+
+  @Patch('rfqs/:id/participant-correction')
+  @RequirePermissions('rfq.read', 'rfq.write', 'companies.read')
+  correctRfqParticipant(
+    @Param('id') id: string,
+    @Body() body: RfqParticipantCorrectionCommand,
+    @CurrentUser() actor: AuthUser,
+    @Headers('idempotency-key') key?: string,
+  ) {
+    return this.rfqsService.correctParticipant(id, body, actor, this.requireIdempotencyKey(key));
+  }
+
   @Patch('rfqs/:id/participants')
   @RequirePermissions('rfq.write', 'companies.read')
   updateRfqParticipants(@CurrentUser() actor: AuthUser, @Param('id') id: string, @Body() body: { expectedVersion: number; participants: ParticipantsInput }, @Headers('idempotency-key') key?: string) {
@@ -402,7 +420,7 @@ export class PublicApiController {
         requestedText: line.requestedText,
         productId: line.productId,
         productName: line.productName,
-        quantity: line.quantity ?? 1,
+        quantity: line.quantity ?? null,
         uom: line.uom?.trim() || 'pcs',
         targetPrice: line.targetPrice,
         requestedDueDate: line.requestedDueDate,

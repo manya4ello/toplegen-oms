@@ -1,5 +1,7 @@
 const apiFetchMock = jest.fn();
 const cookieGetMock = jest.fn();
+const revalidatePathMock = jest.fn();
+jest.mock('next/cache', () => ({ revalidatePath: revalidatePathMock }));
 
 jest.mock('next/headers', () => ({
   cookies: jest.fn().mockResolvedValue({ get: cookieGetMock }),
@@ -65,6 +67,7 @@ describe('quotation lines strict BFF', () => {
     );
 
     expect(response.status).toBe(200);
+    expect(revalidatePathMock).toHaveBeenCalledWith(`/app/quotations/${quotationId}`);
     expect(apiFetchMock).toHaveBeenCalledWith(
       `/quotations/${quotationId}/rows`,
       expect.objectContaining({
@@ -85,6 +88,18 @@ describe('quotation lines strict BFF', () => {
         }),
       }),
     );
+  });
+
+  it('forwards an explicitly unknown product quantity unchanged', async () => {
+    apiFetchMock.mockResolvedValue({});
+    const body = command([{ type: 'product', lineId: 'qt-1', requestedText: 'Insert', quantity: null, uom: 'pcs' }]);
+    const response = await forwardQuotationLines(new Request('http://localhost/api/quotations/qt/lines', {
+      method: 'PATCH', headers: { 'Idempotency-Key': 'quantity-key' }, body: JSON.stringify(body),
+    }), context);
+    expect(response.status).toBe(200);
+    expect(apiFetchMock).toHaveBeenCalledWith(`/quotations/${quotationId}/rows`, expect.objectContaining({
+      body: JSON.stringify(body),
+    }));
   });
 
   it.each([

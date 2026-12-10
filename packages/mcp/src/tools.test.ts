@@ -99,6 +99,53 @@ const REVIEW_COMMAND = {
 };
 const ACTION_CONFIRMATION = { actionId: UUID_1, operationId: UUID_1, preparedHash: HASH, confirmed: true };
 
+describe("RFQ customer correction and draft quantities", () => {
+  it("requires one supported role, a real card reference, exact tax ID, reason, current version and explicit confirmation", () => {
+    const { schema } = connect();
+    const tool = schema("confirm_rfq_participant_correction");
+    const valid = { id: UUID_2, role: "requester", companyId: UUID_1, taxId: "0012", reason: "Source corrected", expectedVersion: 3, confirmed: true, idempotencyKey: "correction-key" };
+    assert.ok(tool.safeParse(valid).success);
+    for (const change of [{ role: "dealer" }, { companyId: "Some Name" }, { taxId: 12 }, { taxId: "" }, { reason: " " }, { expectedVersion: -1 }, { confirmed: false }, { idempotencyKey: "  " }, { secondRole: "endCustomer" }]) {
+      assert.equal(tool.safeParse({ ...valid, ...change }).success, false);
+    }
+  });
+
+  it("transmits a reviewed correction through the real MCP SDK and rejects forged fields", async () => {
+    await withSdk(async (caller, calls) => {
+      const body = { role: "requester", companyId: UUID_1, taxId: "0012", reason: "Customer confirmed", expectedVersion: 3 };
+      const cmd = { id: UUID_2, confirmed: true, idempotencyKey: "checked-correction", ...body };
+      const impact = await caller.callTool({ name: "get_rfq_participant_correction_impact", arguments: { id: UUID_2 } });
+      assert.ok(!impact.isError);
+      const rejected = await caller.callTool({ name: "confirm_rfq_participant_correction", arguments: { ...cmd, actorId: UUID_3 } });
+      assert.equal(rejected.isError, true);
+      const applied = await caller.callTool({ name: "confirm_rfq_participant_correction", arguments: cmd });
+      assert.ok(!applied.isError);
+      assert.deepEqual(calls, [
+        { method: "GET", path: `/api/v1/rfqs/${UUID_2}/participant-correction/impact`, options: undefined },
+        { method: "PATCH", path: `/api/v1/rfqs/${UUID_2}/participant-correction`, body, options: { idempotencyKey: cmd.idempotencyKey, timeoutMs: 35_000 } },
+      ]);
+    });
+  });
+
+  it("passes missing and null quantities through staff and portal RFQs and explicitly priced quotation drafts", async () => {
+    for (const [mode, name, fields] of [
+      ["tenant", "create_rfq", { requesterCompanyId: UUID_1 }],
+      ["tenant", "prepare_rfq", { requesterCompanyName: "Synthetic buyer" }],
+      ["tenant", "confirm_quotation", { confirmed: true, requesterCompanyName: "Synthetic buyer", currencyCode: "ILS" }],
+      ["portal", "portal_create_rfq", {}],
+    ] as const) {
+      const { run, calls, schema } = connect(mode);
+      const line = { requestedText: "Synthetic part", ...(name === "confirm_quotation" ? { unitPrice: 2 } : {}) };
+      await run(name, { ...fields, lines: [line, { ...line, quantity: null }] });
+      const sent = calls[0]?.body as { lines: Record<string, unknown>[] };
+      assert.equal("quantity" in sent.lines[0]!, false);
+      assert.equal(sent.lines[1]!.quantity, null);
+      if (name === "confirm_quotation") assert.equal(schema(name).safeParse({ ...fields, lines: [line], copyRfqLines: true }).success, false);
+      for (const quantity of [0, -1, "unknown", 1e9 + 1, 0.0000001]) assert.equal(schema(name).safeParse({ ...fields, lines: [{ ...line, quantity }] }).success, false);
+    }
+  });
+});
+
 describe("employee credential administration", () => {
   const target = { userId: UUID_1, credentialId: UUID_2, kind: "personal-tokens", confirmed: true };
 
@@ -235,7 +282,7 @@ describe("tool surface per connection mode", () => {
     "inventory_capabilities", "list_inventory_balances", "list_inventory_movements", "prepare_inventory_action",
     "confirm_inventory_action", "get_inventory_action",
     // participants and conversion
-    "confirm_rfq_participants", "confirm_quotation_participants", "get_quotation_conversion_preview", "confirm_quotation_conversion",
+    "get_rfq_participant_correction_impact", "confirm_rfq_participant_correction", "confirm_rfq_participants", "confirm_quotation_participants", "get_quotation_conversion_preview", "confirm_quotation_conversion",
     // email extraction and reviewed actions
     "inbox_extraction_action_prepare", "inbox_extraction_action_get", "inbox_extraction_action_confirm", "inbox_extraction_get",
     "inbox_extraction_run", "inbox_extraction_review_get", "inbox_extraction_review_update", "email_extraction_settings_get",
@@ -321,7 +368,7 @@ describe("confirmation before changing business data", () => {
     ["tenant", "update_sales_order_notes"],
     ["tenant", "inbox_set_outcome"], ["tenant", "create_company"], ["tenant", "update_company"], ["tenant", "confirm_rfq"],
     ["tenant", "confirm_quotation_from_awarded_rfq"], ["tenant", "confirm_quotation"], ["tenant", "confirm_quotation_conversion"],
-    ["tenant", "confirm_rfq_participants"], ["tenant", "confirm_quotation_participants"], ["tenant", "confirm_inventory_action"],
+    ["tenant", "confirm_rfq_participant_correction"], ["tenant", "confirm_rfq_participants"], ["tenant", "confirm_quotation_participants"], ["tenant", "confirm_inventory_action"],
     ["tenant", "inbox_extraction_run"], ["tenant", "email_extraction_settings_update"], ["tenant", "inbox_extraction_review_update"],
     ["tenant", "inbox_extraction_action_prepare"], ["portal", "portal_accept_quotation"], ["portal", "portal_decline_quotation"],
     ["portal", "portal_discuss_quotation"],
@@ -450,6 +497,10 @@ describe("what a tool sends to the API", () => {
     { tool: "restore_direct_trade_record", input: { id: UUID_3, reason: "Voided the original instead of the twin" },
       expected: { method: "PATCH", path: `/api/v1/direct-trade-records/${UUID_3}/restore`, body: { reason: "Voided the original instead of the twin" }, options: { idempotencyKey: "direct-trade-restore-generated-key" } } },
     // writes whose acknowledgement may be lost carry a deadline and never invent a key
+    { tool: "get_rfq_participant_correction_impact", input: { id: UUID_2 },
+      expected: { method: "GET", path: `/api/v1/rfqs/${UUID_2}/participant-correction/impact`, options: undefined } },
+    { tool: "confirm_rfq_participant_correction", input: { confirmed: true, id: UUID_2, idempotencyKey: "correction", role: "endCustomer", companyId: UUID_1, taxId: "00123", reason: "Customer confirmed the end user", expectedVersion: 4 },
+      expected: { method: "PATCH", path: `/api/v1/rfqs/${UUID_2}/participant-correction`, body: { role: "endCustomer", companyId: UUID_1, taxId: "00123", reason: "Customer confirmed the end user", expectedVersion: 4 }, options: { idempotencyKey: "correction", timeoutMs: 35_000 } } },
     { tool: "confirm_rfq_participants", input: { confirmed: true, id: "r/1", idempotencyKey: "one", expectedVersion: 0, participants: PARTICIPANTS },
       expected: { method: "PATCH", path: "/api/v1/rfqs/r%2F1/participants", body: { expectedVersion: 0, participants: PARTICIPANTS }, options: { idempotencyKey: "one", timeoutMs: 35_000 } } },
     { tool: "confirm_quotation_participants", input: { confirmed: true, id: "q", idempotencyKey: "two", revisionId: "r1", revisionNo: 2, baseSnapshotHash: HASH, participants: PARTICIPANTS },

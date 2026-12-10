@@ -76,7 +76,7 @@ type PreparedAction = {
       originalItemId: string;
       productId: string;
       requestedText: string;
-      quantity: string;
+      quantity: string | null;
       uom: string;
     }>;
     salesOrderCommand?: ReviewedSalesOrderCommand;
@@ -341,7 +341,7 @@ export class InboxExtractionActionsService {
           return { result: await this.project(fence, applied), publication: { workspace: native.workspace, event: native.event }, recover: null };
         }
         const lines = prepared.nativeInput.lines.map(line => ({ requestedText: line.requestedText,
-          productId: line.productId, quantity: Number(line.quantity), uom: line.uom }));
+          productId: line.productId, quantity: line.quantity === null ? null : Number(line.quantity), uom: line.uom }));
         const native = prepared.kind === 'rfq.create'
           ? await this.rfqs.createReviewedThreadInTransaction(threadId, {
             ...prepared.operatorInput, requesterCompanyId: prepared.nativeInput.requesterCompanyId,
@@ -578,14 +578,14 @@ export class InboxExtractionActionsService {
     const lines = items.map(({ original: saved, reviewed }) => {
       const value = reviewed.facts.quantity;
       const numeric = value === null ? NaN : Number(value);
-      if (
-        value === null ||
+      const quantityRequired = command.kind === 'sales_order.create' || command.kind === 'sales_order.add';
+      if (value === null ? quantityRequired : (
         !Number.isFinite(numeric) ||
         numeric <= 0 ||
         !new Prisma.Decimal(numeric).equals(value) ||
         new Prisma.Decimal(value).decimalPlaces() > (command.kind.startsWith('quotation.') ? 6 : 4) ||
         new Prisma.Decimal(value).greaterThan(command.kind.startsWith('quotation.') ? '1000000000' : '99999999999999.9999')
-      )
+      ))
         this.issue(
           `items.${reviewed.itemId}.quantity`,
           'POSITIVE_NATIVE_QUANTITY_REQUIRED',
@@ -607,7 +607,7 @@ export class InboxExtractionActionsService {
         originalItemId: saved.id,
         productId: (reviewed.productChoice as { productId: string }).productId,
         requestedText,
-        quantity: value!,
+        quantity: value,
         uom: uom!,
       };
     });
@@ -630,7 +630,7 @@ export class InboxExtractionActionsService {
           const decimal = new Prisma.Decimal(price.unitPrice), numeric = Number(price.unitPrice);
           if (decimal.lte(0) || decimal.gt('1000000000') || decimal.decimalPlaces() > 2 || !decimal.equals(numeric))
             this.issue(`operatorInput.sellingPrices.${line.originalItemId}.unitPrice`, 'EXACT_POSITIVE_CUSTOMER_SELLING_PRICE_REQUIRED');
-          if (decimal.times(line.quantity).times(100).greaterThan(Number.MAX_SAFE_INTEGER))
+          if (decimal.times(line.quantity!).times(100).greaterThan(Number.MAX_SAFE_INTEGER))
             this.issue(`items.${line.originalItemId}.quantity`, 'NATIVE_MONEY_OVERFLOW');
           return { ...line, quantity: Number(line.quantity), unitPrice: numeric, sellingPriceReason: price.reason };
         }),
@@ -667,10 +667,10 @@ export class InboxExtractionActionsService {
           const decimal = new Prisma.Decimal(price.unitPrice), numeric = Number(price.unitPrice);
           if (decimal.lte(0) || decimal.gt('1000000000') || decimal.decimalPlaces() > 2 || !decimal.equals(numeric))
             this.issue(`operatorInput.sellingPrices.${line.originalItemId}.unitPrice`, 'EXACT_POSITIVE_CUSTOMER_SELLING_PRICE_REQUIRED');
-          const total = decimal.times(line.quantity);
-          if (total.times(100).greaterThan(Number.MAX_SAFE_INTEGER) || !Number.isFinite(Number(total)))
+          const total = line.quantity === null ? null : decimal.times(line.quantity);
+          if (total && (total.times(100).greaterThan(Number.MAX_SAFE_INTEGER) || !Number.isFinite(Number(total))))
             this.issue(`items.${line.originalItemId}.quantity`, 'NATIVE_MONEY_OVERFLOW');
-          return { ...line, quantity: Number(line.quantity), customerPrice: { unitPrice: numeric, reason: price.reason } };
+          return { ...line, quantity: line.quantity === null ? null : Number(line.quantity), customerPrice: { unitPrice: numeric, reason: price.reason } };
         }),
       };
       const preview = await this.quotations.prepareReviewedQuotationInTransaction(nativeCommand, actor, tx);

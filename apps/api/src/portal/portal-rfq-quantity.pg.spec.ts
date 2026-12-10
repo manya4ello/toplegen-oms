@@ -31,14 +31,14 @@ postgres('portal RFQ quantity PostgreSQL contract', () => {
     if (oldAutoConnect === undefined) delete process.env.DATABASE_AUTO_CONNECT;
     else process.env.DATABASE_AUTO_CONNECT = oldAutoConnect;
   });
-  it('preserves smallest quantity and defaults omitted values through the portal service', async () => {
+  it('preserves both omitted quantity and positive boundary values through the portal service', async () => {
     const result = await service.createRfq({ lines: [
-      { requestedText: 'Default' },
+      { requestedText: 'Quantity unknown' },
       { requestedText: 'Smallest', quantity: 0.0001 },
       { requestedText: 'Upper bound', quantity: 1_000_000_000 },
     ] } as never, principal, randomUUID());
     const lines = await prisma.salesRfqLine.findMany({ where: { rfqId: result.id }, orderBy: { lineNo: 'asc' } });
-    expect(lines.map(line => Number(line.quantity))).toEqual([1, 0.0001, 1_000_000_000]);
+    expect(lines.map(line => line.quantity?.toNumber() ?? null)).toEqual([null, 0.0001, 1_000_000_000]);
     expect(lines.map(line => line.uomCode)).toEqual(['pcs', 'pcs', 'pcs']);
   });
   it('rejects explicit invalid demand before capture or PostgreSQL writes', async () => {

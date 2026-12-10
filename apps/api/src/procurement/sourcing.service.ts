@@ -752,7 +752,7 @@ export class ProcurementSourcingService {
         rfqLineId: line.id,
         productId: line.productId,
         requestedText: line.requestedText,
-        quantity: Number(line.quantity),
+        quantity: line.quantity === null ? null : Number(line.quantity),
         uom: line.uomCode,
         dueDate: line.requestedDueDate?.toISOString() ?? null,
         blockers,

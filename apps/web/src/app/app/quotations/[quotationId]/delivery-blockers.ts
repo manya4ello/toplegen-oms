@@ -27,6 +27,8 @@ const BLOCKER_ORDER = [
   'DELIVERY_IN_PROGRESS',
   'DELIVERY_OUTCOME_UNKNOWN',
   // Then the quotation has to be allowed to leave at all…
+  'QUOTATION_QUANTITY_REQUIRED',
+  'QUOTATION_PRICE_REQUIRED',
   'QUOTATION_NOT_SENDABLE',
   'CURRENT_REVISION_APPROVAL_REQUIRED',
   // …then the artifact the customer receives…

@@ -336,7 +336,7 @@ export class AgentService {
           contactEmail: z.string().optional().describe('Contact email if found'),
           lines: z.array(z.object({
             productName: z.string(),
-            qty: z.number(),
+            qty: z.number().positive().nullable().describe('Use null when the source has no exact quantity'),
             uom: z.string().default('pcs'),
             targetPrice: z.number().optional(),
           })).describe('Product lines extracted from email'),
@@ -465,7 +465,7 @@ export class AgentService {
           rfqId: z.string(),
           lines: z.array(z.object({
             productName: z.string(),
-            qty: z.number(),
+            qty: z.number().positive().nullable().describe('Use null when the source has no exact quantity'),
             uom: z.string(),
             unitPrice: z.number(),
           })),
@@ -475,11 +475,20 @@ export class AgentService {
           const err = validate('buildQuotationDraft', { rfqId });
           if (err) return err;
 
-          const total = totalAmount ?? lines.reduce((s, l) => s + l.qty * l.unitPrice, 0);
+          const sourceLines = await this.snapshotService.getRfqLines(rfqId, user);
+          const completeSource = sourceLines.length === lines.length && sourceLines.length > 0
+            && sourceLines.every(line => line.qty !== null);
+          const calculated = lines.reduce<number | null>(
+            (sum, line) => sum === null || line.qty === null ? null : sum + line.qty * line.unitPrice,
+            0,
+          );
+          const total = completeSource && calculated !== null ? totalAmount ?? calculated : null;
           draftCards.push({
             riskLevel: 'draft',
             title: `Quotation draft ready for ${rfqId}`,
-            description: `${lines.length} line(s), estimated total: $${total.toFixed(0)}`,
+            description: total === null
+              ? `${lines.length} line(s). Confirm quantities before calculating the total.`
+              : `${lines.length} line(s), estimated total: $${total.toFixed(0)}`,
             confirmUrl: `/app/quotations/new?rfqId=${encodeURIComponent(rfqId)}`,
             approvalRequired: false,
           });

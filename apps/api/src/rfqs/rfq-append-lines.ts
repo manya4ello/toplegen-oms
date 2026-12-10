@@ -7,7 +7,7 @@ export const MAX_SAVED_RFQ_LINES = 500;
 
 export function normalizeRfqAppendCommand(input: AppendRfqLinesRequest): AppendRfqLinesRequest {
   const fail = () => new BadRequestException({
-    code: 'INVALID_RFQ_LINES', message: 'Provide a line count and 1 to 500 lines with description, positive quantity and unit.',
+    code: 'INVALID_RFQ_LINES', message: 'Provide a line count and 1 to 500 lines with description, unit and positive quantity if supplied.',
   });
   if (!input || typeof input !== 'object' || Array.isArray(input)
     || Object.keys(input).some(key => !['expectedLineCount', 'lines'].includes(key))
@@ -16,9 +16,9 @@ export function normalizeRfqAppendCommand(input: AppendRfqLinesRequest): AppendR
   for (const line of input.lines) {
     if (!line || typeof line !== 'object' || Array.isArray(line)
       || Object.keys(line).some(key => !['requestedText', 'quantity', 'uom'].includes(key))
-      || typeof line.quantity !== 'number' || !Number.isFinite(line.quantity)
+      || (line.quantity != null && (typeof line.quantity !== 'number' || !Number.isFinite(line.quantity)
       || line.quantity <= 0 || line.quantity > 1_000_000_000
-      || line.quantity !== Math.round(line.quantity * 10_000) / 10_000
+      || line.quantity !== Math.round(line.quantity * 10_000) / 10_000))
       || typeof line.uom !== 'string' || !line.uom.trim()) throw fail();
   }
   const normalized = normalizeRfqLines(input.lines, MAX_SAVED_RFQ_LINES);

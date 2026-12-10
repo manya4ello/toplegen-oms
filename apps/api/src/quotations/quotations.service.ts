@@ -1,3 +1,4 @@
+import { assertQuotationQuantities, assertQuotationReadyForIssue, hasUnpricedRequestLines, hasUnresolvedQuotationQuantity, knownQuotationQuantity, quotationQuantityRequired } from './quotation-quantity';
 import { markQuotationMarginBreaches, quotationMarginBreaches } from './quotation-margin-floor';
 import { resolveParticipants, type ParticipantsInput } from '../common/transaction-participants';
 import { createHash, randomUUID } from 'node:crypto';
@@ -18,7 +19,8 @@ import { PrismaService } from '../database/prisma.service';
 import { TenantContextService } from '../common/tenant-context.service';
 import { stableStringify } from '../common/idempotency.service';
 import { noIdempotencyEffect } from '../common/idempotency-retention';
-import type { AuthUser } from '../auth/auth.types';
+import { isHumanPrincipal, type AuthUser } from '../auth/auth.types';
+import { companyVisibilityWhere } from '../companies/company-visibility';
 import {
   quotationStatusAxesConflict,
   quotationStatusAxesConflictMessage,
@@ -391,6 +393,13 @@ export class QuotationsService implements OnModuleInit {
     const quotationNo = this.nextQuotationNo(quotations);
     const createdAt = new Date().toISOString();
     const awardedPricingGroup = await this.findAwardedPricingGroup(rfqId);
+    if (hasUnresolvedQuotationQuantity(rfq.lines)) {
+      throw noIdempotencyEffect(new ConflictException({
+        ...quotationQuantityRequired,
+        message: 'RFQ quantities are incomplete. Open a manual linked draft and enter the actual quantities and prices.',
+        suggestedActions: ['create_manual_linked_draft'],
+      }));
+    }
     if (!awardedPricingGroup) {
       throw new UnprocessableEntityException({
         code: 'QUOTATION_PRICING_BASIS_REQUIRED',
@@ -653,6 +662,7 @@ export class QuotationsService implements OnModuleInit {
     this.applyPricingState(draft);
     const preview = this.buildPricingPreview(current);
     for (const amount of [preview.subtotal, preview.vatAmount, preview.grandTotal]) {
+      if (!amount && !preview.subtotal) continue;
       const numeric = this.parseAmount(amount);
       if (!Number.isFinite(numeric) || new Prisma.Decimal(numeric).abs().times(100).greaterThan(Number.MAX_SAFE_INTEGER))
         throw new BadRequestException({ code: 'QUOTATION_NATIVE_MONEY_OVERFLOW' });
@@ -734,6 +744,15 @@ export class QuotationsService implements OnModuleInit {
     req: CreateQuotationRequest,
     actor: AuthUser,
   ): Promise<QuotationWorkspace> {
+    const copyRfqLines = req.copyRfqLines === true;
+    if (req.copyRfqLines !== undefined && (!copyRfqLines || !req.linkedRfqId || req.lines !== undefined || req.totalAmount !== undefined))
+      throw noIdempotencyEffect(new BadRequestException({ code: 'QUOTATION_RFQ_COPY_INVALID' }));
+    if (copyRfqLines && (!isHumanPrincipal(actor.principalType) || actor.portalCompanyId || actor.portalRole ||
+      !actor.permissions.includes('rfq.read') || !actor.permissions.includes('companies.read')))
+      throw noIdempotencyEffect(new ForbiddenException('Staff RFQ read access is required to copy request lines'));
+    if (copyRfqLines && !this.prismaService.connectionEnabled)
+      throw noIdempotencyEffect(new ConflictException('Copying the exact RFQ lines requires database storage'));
+
     const linkedRfq = req.linkedRfqId
       ? await this.rfqsService.getManualQuotationRfq(
           req.linkedRfqId,
@@ -757,7 +776,7 @@ export class QuotationsService implements OnModuleInit {
         : req.totalAmount
           ? parseFloat(String(req.totalAmount).replace(',', '.'))
           : 0;
-    if (incomingLines.length === 0 && (!explicitTotal || explicitTotal <= 0)) {
+    if (!copyRfqLines && incomingLines.length === 0 && (!explicitTotal || explicitTotal <= 0)) {
       throw new BadRequestException(
         'Provide at least one line item, or a positive totalAmount for document-mode quotation',
       );
@@ -799,18 +818,20 @@ export class QuotationsService implements OnModuleInit {
     const lines: QuotationLine[] = await Promise.all(
       incomingLines.map((line, index) => {
         const up = line.unitPrice ?? 0;
-        const lt = up * line.quantity;
+        const quantity = this.normalizeQuotationQuantity(line.quantity);
+        const unitPriceMissing = quantity === null && !(Number.isFinite(up) && up > 0);
         return this.buildPricedLine(
           {
             id: `qt-${quotationId.slice(0, 8)}-${index + 1}`,
             requestedText: line.requestedText,
             productName: line.productName ?? null,
-            quantity: line.quantity,
+            quantity,
             uom: line.uom ?? 'pcs',
-            costPrice: this.formatAmount(0, currencyCode),
-            unitPrice: this.formatAmount(up, currencyCode),
-            lineTotal: this.formatAmount(lt, currencyCode),
-            marginBand: 'healthy',
+            costPrice: quantity === null ? '' : this.formatAmount(0, currencyCode),
+            unitPrice: unitPriceMissing ? '' : this.formatAmount(up, currencyCode),
+            lineTotal: this.quotationLineTotal(up, quantity, currencyCode),
+            marginBand: quantity === null ? null : 'healthy',
+            ...(unitPriceMissing ? { requiresExplicitPrice: true } : {}),
           },
           index,
           linkedRfq?.participants?.pricingParty.companyId ?? req.requesterCompanyId,
@@ -821,7 +842,7 @@ export class QuotationsService implements OnModuleInit {
     // Document mode: no lines, use the explicit totalAmount the user typed.
     // Detail mode: total is derived from line items (existing behaviour).
     const totalAmount =
-      lines.length > 0
+      copyRfqLines ? '' : lines.length > 0
         ? this.sumLines(lines, currencyCode)
         : this.formatAmount(explicitTotal, currencyCode);
 
@@ -905,9 +926,30 @@ export class QuotationsService implements OnModuleInit {
           actor.displayName || actor.login,
         );
         if (tx) {
-          const source = await tx.salesRfq.findFirst({ where: { id: req.linkedRfqId!, tenantId: actor.tenantId } });
+          const source = await tx.salesRfq.findFirst({
+            where: { id: req.linkedRfqId!, tenantId: actor.tenantId },
+            include: { lines: { orderBy: { lineNo: 'asc' } } },
+          });
           const revision = this.getCurrentRevision(quotationRecord);
           if (source?.participantsJson) revision.participants = structuredClone(source.participantsJson) as unknown as import('../common/transaction-participants').TransactionParticipants;
+          if (copyRfqLines) {
+            if (!source?.lines.length) throw noIdempotencyEffect(new ConflictException('The RFQ has no request lines to copy'));
+            const requester = await tx.crmCompany.findFirst({
+              where: { id: source.requesterCompanyId!, tenantId: actor.tenantId, ...companyVisibilityWhere(actor) },
+              select: { id: true },
+            });
+            if (!requester) throw noIdempotencyEffect(new NotFoundException('RFQ requester is not visible'));
+            quotationRecord.quotation.requesterCompanyName = source.requesterCompanyName;
+            revision.lines = source.lines.map(line => ({
+              id: `qt-${line.id}`, rfqLineId: line.id,
+              ...(line.productId ? { productId: line.productId } : {}),
+              requestedText: line.requestedText, productName: line.productName,
+              quantity: line.quantity?.toNumber() ?? null, uom: line.uomCode,
+              costPrice: '', unitPrice: '', lineTotal: '', marginBand: null,
+              requiresExplicitPrice: true,
+            }));
+            this.applyPricingState(quotationRecord);
+          }
         }
         quotationRecord.quotation.linkedRfqNo = association.rfqNo;
         quotationRecord.timeline[0]!.label = `Quotation created and linked to RFQ ${association.rfqNo}`;
@@ -1399,28 +1441,22 @@ export class QuotationsService implements OnModuleInit {
           }));
         }
         const { unitPrice, reason } = row.priceOverride;
-        const margin = this.pricingService.getMarginForPrice(
-          this.parseAmount(nextLine.costPrice),
-          unitPrice,
-          minimumMarginPct,
-        );
+        const cost = this.parseAmount(nextLine.costPrice);
+        const margin = Number.isFinite(cost)
+          ? this.pricingService.getMarginForPrice(cost, unitPrice, minimumMarginPct)
+          : null;
         nextLine.unitPrice = this.formatAmount(
           unitPrice,
           currentRevision.currencyCode,
         );
-        nextLine.lineTotal = this.formatAmount(
-          unitPrice * nextLine.quantity,
-          currentRevision.currencyCode,
-        );
-        nextLine.marginPct = margin.marginPct;
-        nextLine.marginBand =
-          margin.marginPct <= 12
-            ? 'thin'
-            : margin.marginPct <= 20
-              ? 'watch'
-              : 'healthy';
-        nextLine.floorBreached = margin.belowMinMargin;
+        nextLine.lineTotal = this.quotationLineTotal(unitPrice, nextLine.quantity, currentRevision.currencyCode);
+        nextLine.marginPct = margin?.marginPct;
+        nextLine.marginBand = margin
+          ? margin.marginPct <= 12 ? 'thin' : margin.marginPct <= 20 ? 'watch' : 'healthy'
+          : null;
+        nextLine.floorBreached = margin?.belowMinMargin;
         nextLine.overridePrice = nextLine.unitPrice;
+        delete nextLine.requiresExplicitPrice;
         nextLine.overrideBy = actor.displayName;
         nextLine.overrideReason = reason.trim();
         // An old waterfall describes the pre-override calculation.
@@ -1556,18 +1592,10 @@ export class QuotationsService implements OnModuleInit {
           this.assertSafeText(override.reason, 'reason', 500);
         }
         this.assertSafeText(row.requestedText, 'requestedText', 2000);
-        if (
-          !Number.isFinite(row.quantity) ||
-          row.quantity <= 0 ||
-          row.quantity > 1_000_000_000 ||
-          Math.round(row.quantity * 1_000_000) !== row.quantity * 1_000_000
-        ) {
-          throw noIdempotencyEffect(new BadRequestException({
-            code: 'QUOTATION_QUANTITY_INVALID',
-            message:
-              'Product quantity must be positive with at most 6 decimals',
-          }));
+        if (!Object.hasOwn(row, 'quantity')) {
+          throw noIdempotencyEffect(new BadRequestException({ code: 'QUOTATION_QUANTITY_INVALID' }));
         }
+        this.normalizeQuotationQuantity(row.quantity);
         if (row.lineId !== undefined) this.assertSafeId(row.lineId, 'lineId');
         if (row.productId !== undefined) {
           this.assertUuid(row.productId, 'productId');
@@ -1688,12 +1716,15 @@ export class QuotationsService implements OnModuleInit {
       requestedProductId !== undefined &&
       requestedProductId !== previous?.productId;
 
+    if (previous?.requiresExplicitPrice && productChanged)
+      throw noIdempotencyEffect(new ConflictException('Resolve the copied request line price before changing its catalog product'));
+
     if (requestedProductId && (!previous || productChanged)) {
       const catalogLine = await this.buildCatalogPricedLine(
         previous?.id ?? randomUUID(),
         requestedProductId,
         requestedText,
-        row.quantity,
+        row.quantity ?? null,
         clientCompanyId,
         currencyCode,
         productClient,
@@ -1717,19 +1748,25 @@ export class QuotationsService implements OnModuleInit {
       const next: QuotationLine = {
         ...previous,
         requestedText,
-        quantity: row.quantity,
+        quantity: row.quantity ?? null,
         uom: nextUom,
-        lineTotal: this.formatAmount(unitPrice * row.quantity, currencyCode),
+        lineTotal: previous.requiresExplicitPrice ? '' : this.quotationLineTotal(unitPrice, row.quantity, currencyCode),
       };
       return next.pricingBasisSnapshot
         ? this.restoreAwardedPricingLine(next, currencyCode)
         : next;
     }
 
+    if (row.quantity == null) return {
+      id: randomUUID(), requestedText, productName: null, quantity: null,
+      uom: row.uom?.trim() || 'pcs', costPrice: '', unitPrice: '', lineTotal: '',
+      marginBand: null, requiresExplicitPrice: true,
+    };
+
     const estimatedCost = this.calculateUnitPrice(
       null,
       requestedText,
-      row.quantity,
+      row.quantity ?? null,
       index,
     );
     if (!Number.isFinite(estimatedCost) || estimatedCost <= 0) {
@@ -1759,14 +1796,11 @@ export class QuotationsService implements OnModuleInit {
       id: randomUUID(),
       requestedText,
       productName: null,
-      quantity: row.quantity,
+      quantity: row.quantity ?? null,
       uom: row.uom?.trim() || 'pcs',
       costPrice: this.formatAmount(estimatedCost, currencyCode),
       unitPrice: this.formatAmount(calculated.sellingPrice, currencyCode),
-      lineTotal: this.formatAmount(
-        calculated.sellingPrice * row.quantity,
-        currencyCode,
-      ),
+      lineTotal: this.quotationLineTotal(calculated.sellingPrice, row.quantity, currencyCode),
       marginBand:
         calculated.marginPct <= 12
           ? 'thin'
@@ -1783,7 +1817,7 @@ export class QuotationsService implements OnModuleInit {
     lineId: string,
     productId: string,
     requestedText: string,
-    quantity: number,
+    quantity: number | null,
     clientCompanyId: string | undefined,
     currencyCode: string,
     productClient: Pick<Prisma.TransactionClient, 'catalogProduct'>,
@@ -1854,10 +1888,7 @@ export class QuotationsService implements OnModuleInit {
       uom: product.baseUomCode,
       costPrice: this.formatAmount(convertedCost, currencyCode),
       unitPrice: this.formatAmount(calculated.sellingPrice, currencyCode),
-      lineTotal: this.formatAmount(
-        calculated.sellingPrice * quantity,
-        currencyCode,
-      ),
+      lineTotal: this.quotationLineTotal(calculated.sellingPrice, quantity, currencyCode),
       marginBand:
         calculated.marginPct <= 12
           ? 'thin'
@@ -1875,7 +1906,7 @@ export class QuotationsService implements OnModuleInit {
   ): void {
     const margin = this.pricingService.getMarginForPrice(this.parseAmount(line.costPrice), price.unitPrice, minimumMarginPct);
     line.unitPrice = this.formatAmount(price.unitPrice, currency);
-    line.lineTotal = this.formatAmount(price.unitPrice * line.quantity, currency);
+    line.lineTotal = this.quotationLineTotal(price.unitPrice, line.quantity, currency);
     // PostgreSQL JSONB rounds long binary-float tails. Keep the reviewed
     // preview, durable action hash, and persisted native line identical.
     line.marginPct = Number(margin.marginPct.toPrecision(12));
@@ -1988,6 +2019,9 @@ export class QuotationsService implements OnModuleInit {
             currentRevision.currencyCode,
           );
         }
+        if (line.requiresExplicitPrice || (line.marginBand === null && !line.costPrice)) {
+          return { ...line, lineTotal: this.quotationLineTotal(this.parseAmount(line.unitPrice), line.quantity, currentRevision.currencyCode) };
+        }
         // Use stored costPrice if available, otherwise re-estimate raw cost
         const costPrice = line.costPrice
           ? this.parseAmount(line.costPrice)
@@ -2025,10 +2059,7 @@ export class QuotationsService implements OnModuleInit {
             calc.sellingPrice,
             currentRevision.currencyCode,
           ),
-          lineTotal: this.formatAmount(
-            Math.round(calc.sellingPrice * line.quantity * 100) / 100,
-            currentRevision.currencyCode,
-          ),
+          lineTotal: this.quotationLineTotal(calc.sellingPrice, line.quantity, currentRevision.currencyCode),
           marginBand:
             calc.marginPct <= 12
               ? 'thin'
@@ -2392,6 +2423,7 @@ export class QuotationsService implements OnModuleInit {
       }));
     }
 
+    if (action !== 'reject') assertQuotationReadyForIssue(currentRevision.lines);
     const now = new Date().toISOString();
     if (action === 'request') {
       const requestCommand = command as RequestQuotationApprovalDto;
@@ -3092,6 +3124,11 @@ export class QuotationsService implements OnModuleInit {
       throw new NotFoundException('Quotation not found');
     }
 
+    const acceptedRevision = this.getCurrentRevision(quotationRecord);
+    if (['issued', 'sent', 'accepted'].includes(dto.documentStatusLegal)) {
+      assertQuotationReadyForIssue(acceptedRevision.lines);
+    }
+
     // FEAT-138: the two status axes are different facts, but not independent.
     // Refuse a document status that claims the customer already has something
     // this quotation has not yet been approved to send.
@@ -3112,7 +3149,6 @@ export class QuotationsService implements OnModuleInit {
       });
     }
 
-    const acceptedRevision = this.getCurrentRevision(quotationRecord);
     const participantAcceptance = acceptedRevision.participants && dto.documentStatusLegal === 'accepted';
     if (participantAcceptance && (dto.revisionId !== acceptedRevision.revisionId || dto.revisionNo !== acceptedRevision.revisionNo || dto.revisionSnapshotHash !== quotationRevisionSnapshotHash(acceptedRevision))) throw new ConflictException('Accept the exact quotation revision and hash');
     const currentStatus =
@@ -3290,7 +3326,7 @@ export class QuotationsService implements OnModuleInit {
       id: string;
       requestedText: string;
       productName: string | null;
-      quantity: number;
+      quantity: number | null;
       uom: string;
     }>,
     group: AwardedPricingGroup,
@@ -3306,7 +3342,9 @@ export class QuotationsService implements OnModuleInit {
 
     const now = Date.now();
     let quotationValidUntilMs = Number.POSITIVE_INFINITY;
+    assertQuotationQuantities(rfqLines);
     const validated = rfqLines.map((rfqLine) => {
+      const quantity = rfqLine.quantity;
       const awards = group.demandAwards.filter(
         (award) =>
           award.demandItem.sourceType === 'rfq_line' &&
@@ -3322,13 +3360,13 @@ export class QuotationsService implements OnModuleInit {
         (sum, award) => sum.plus(new Prisma.Decimal(award.quantity.toString())),
         new Prisma.Decimal(0),
       );
-      const requestedQuantity = new Prisma.Decimal(rfqLine.quantity.toString());
+      const requestedQuantity = new Prisma.Decimal(quantity);
       if (
         !totalAwarded.isFinite() ||
         totalAwarded.minus(requestedQuantity).abs().greaterThan('0.000001')
       ) {
         throw new ConflictException(
-          `Awarded pricing basis is incomplete for RFQ line ${rfqLine.id}: awarded ${totalAwarded.toString()} of ${this.decimalSnapshot(rfqLine.quantity)}`,
+          `Awarded pricing basis is incomplete for RFQ line ${rfqLine.id}: awarded ${totalAwarded.toString()} of ${this.decimalSnapshot(quantity)}`,
         );
       }
 
@@ -3514,6 +3552,9 @@ export class QuotationsService implements OnModuleInit {
     clientCompanyId?: string,
     currencyCode = 'USD',
   ): Promise<QuotationLine> {
+    if (line.requiresExplicitPrice || (line.marginBand === null && !line.costPrice)) {
+      return { ...line, lineTotal: this.quotationLineTotal(this.parseAmount(line.unitPrice), line.quantity, currencyCode) };
+    }
     if (line.pricingBasisSnapshot) {
       return this.restoreAwardedPricingLine(line, currencyCode);
     }
@@ -3544,10 +3585,7 @@ export class QuotationsService implements OnModuleInit {
         uom: line.uom,
         costPrice: this.formatAmount(cost, currencyCode),
         unitPrice: this.formatAmount(enteredUnitPrice, currencyCode),
-        lineTotal: this.formatAmount(
-          enteredUnitPrice * line.quantity,
-          currencyCode,
-        ),
+        lineTotal: this.quotationLineTotal(enteredUnitPrice, line.quantity, currencyCode),
         marginBand:
           marginPct <= 12 ? 'thin' : marginPct <= 20 ? 'watch' : 'healthy',
         marginPct,
@@ -3556,6 +3594,10 @@ export class QuotationsService implements OnModuleInit {
           : {}),
       };
     }
+
+    if (!knownQuotationQuantity(line.quantity)) return {
+      ...line, costPrice: '', unitPrice: '', lineTotal: '', marginBand: null, requiresExplicitPrice: true,
+    };
 
     // No price entered → pricing-engine default.
     // cost = raw estimated supplier/catalog price; engine applies markup to produce selling price
@@ -3580,10 +3622,7 @@ export class QuotationsService implements OnModuleInit {
       uom: line.uom,
       costPrice: this.formatAmount(cost, currencyCode),
       unitPrice: this.formatAmount(calc.sellingPrice, currencyCode),
-      lineTotal: this.formatAmount(
-        calc.sellingPrice * line.quantity,
-        currencyCode,
-      ),
+      lineTotal: this.quotationLineTotal(calc.sellingPrice, line.quantity, currencyCode),
       marginBand:
         calc.marginPct <= 12
           ? 'thin'
@@ -3619,6 +3658,7 @@ export class QuotationsService implements OnModuleInit {
       !Number.isFinite(plannedUnitPrice) ||
       plannedUnitPrice <= 0 ||
       !Number.isFinite(quotedQuantity) ||
+      !knownQuotationQuantity(line.quantity) ||
       Math.abs(line.quantity - quotedQuantity) > 0.000001 ||
       line.uom !== snapshot.uom ||
       line.productName !== snapshot.productName
@@ -3652,20 +3692,18 @@ export class QuotationsService implements OnModuleInit {
     const lines = revision.lines.map((line) => {
       const unitPrice = this.parseAmount(line.unitPrice);
       const storedCost = this.parseAmount(line.costPrice);
-      const marginPercent =
-        line.marginPct ??
-        (unitPrice > 0 && Number.isFinite(storedCost)
-          ? ((unitPrice - storedCost) / unitPrice) * 100
-          : 0);
-      const costBaseline = Number.isFinite(storedCost) ? storedCost : 0;
+      const hasCost = Number.isFinite(storedCost);
+      const marginPercent = unitPrice > 0 && hasCost
+        ? line.marginPct ?? ((unitPrice - storedCost) / unitPrice) * 100
+        : null;
 
       return {
         lineId: line.id,
         requestedText: line.requestedText,
         unitPrice: line.unitPrice,
         lineTotal: line.lineTotal,
-        marginBand: line.marginBand,
-        costBaseline: this.formatAmount(costBaseline, revision.currencyCode),
+        marginBand: marginPercent === null ? null : line.marginBand,
+        costBaseline: hasCost ? this.formatAmount(storedCost, revision.currencyCode) : null,
         marginPercent,
       };
     });
@@ -3706,20 +3744,19 @@ export class QuotationsService implements OnModuleInit {
       subtotal: totalAmount,
       totalAmount,
       vat,
-      vatAmount: this.formatAmount(vatAmountNumeric, revision.currencyCode),
-      grandTotal: this.formatAmount(
-        totalNumeric + vatAmountNumeric,
-        revision.currencyCode,
-      ),
+      vatAmount: totalAmount ? this.formatAmount(vatAmountNumeric, revision.currencyCode) : '',
+      grandTotal: totalAmount ? this.formatAmount(totalNumeric + vatAmountNumeric, revision.currencyCode) : '',
       watchLinesCount,
       thinLinesCount,
       approvalRequired,
       approvalReason: approvalRequired
         ? reasons.join('; ')
         : 'standard margin and amount thresholds are within policy',
-      recommendedAction: approvalRequired
-        ? 'Request approval before sending this quotation.'
-        : 'Quotation can be sent directly after operator review.',
+      recommendedAction: !totalAmount
+        ? 'Complete the missing quantities and prices before issuing this quotation.'
+        : approvalRequired
+          ? 'Request approval before sending this quotation.'
+          : 'Quotation can be sent directly after operator review.',
       lines,
     };
   }
@@ -3745,16 +3782,16 @@ export class QuotationsService implements OnModuleInit {
   private calculateUnitPrice(
     productName: string | null,
     requestedText: string,
-    quantity: number,
+    quantity: number | null,
     index: number,
   ): number {
     let price = this.estimateUnitPrice(productName, index);
 
-    if (quantity >= 1000) {
+    if (quantity !== null && quantity >= 1000) {
       price *= 0.95;
-    } else if (quantity >= 500) {
+    } else if (quantity !== null && quantity >= 500) {
       price *= 0.97;
-    } else if (quantity >= 100) {
+    } else if (quantity !== null && quantity >= 100) {
       price *= 0.99;
     }
 
@@ -3790,7 +3827,24 @@ export class QuotationsService implements OnModuleInit {
     return 22;
   }
 
+  private normalizeQuotationQuantity(raw: unknown): number | null {
+    if (raw == null) return null;
+    if (!knownQuotationQuantity(raw) || raw > 1_000_000_000 || raw !== Math.round(raw * 1_000_000) / 1_000_000)
+      throw noIdempotencyEffect(new BadRequestException({
+        code: 'QUOTATION_QUANTITY_INVALID',
+        message: 'Product quantity must be positive with at most 6 decimals',
+      }));
+    return raw;
+  }
+
+  private quotationLineTotal(unitPrice: number, quantity: number | null, currency: string): string {
+    return Number.isFinite(unitPrice) && knownQuotationQuantity(quantity)
+      ? this.formatAmount(unitPrice * quantity, currency)
+      : '';
+  }
+
   private sumLines(lines: QuotationLine[], currency = 'USD'): string {
+    if (hasUnresolvedQuotationQuantity(lines) || hasUnpricedRequestLines(lines)) return '';
     const total = lines.reduce((sum, line) => {
       const numeric = this.parseAmount(line.lineTotal);
       return sum + numeric;

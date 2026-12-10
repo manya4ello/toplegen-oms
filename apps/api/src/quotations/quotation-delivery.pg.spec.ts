@@ -292,6 +292,7 @@ describePostgres('quotation email delivery PostgreSQL contract', () => {
   async function fixture(options: {
     approvalValid?: boolean;
     documentRevisionNo?: number;
+    quantity?: number | null;
   } = {}): Promise<Fixture> {
     const quotationId = randomUUID();
     const companyId = randomUUID();
@@ -319,7 +320,7 @@ describePostgres('quotation email delivery PostgreSQL contract', () => {
           id: `line-${quotationId}`,
           requestedText: 'Durable PG quotation line',
           productName: 'PG product',
-          quantity: 1,
+          quantity: options.quantity === undefined ? 1 : options.quantity,
           uom: 'pcs',
           costPrice: 'USD 80.00',
           unitPrice: 'USD 100.00',
@@ -672,6 +673,22 @@ describePostgres('quotation email delivery PostgreSQL contract', () => {
     continueProvider();
     await expect(firstRace).resolves.toMatchObject({ status: 'sent' });
     expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not reserve or send an otherwise approved artifact for an unresolved quantity', async () => {
+    const unresolved = await fixture({ quantity: null });
+    const context = await service.getContext(unresolved.quotationId, actor);
+    expect(context.blockers).toEqual(expect.arrayContaining([
+      expect.objectContaining({ code: 'QUOTATION_QUANTITY_REQUIRED' }),
+    ]));
+    await expect(service.createDelivery(unresolved.quotationId, unresolved.request, actor,
+      `unknown-quantity-${randomUUID()}`)).rejects.toMatchObject({
+      response: { code: 'QUOTATION_QUANTITY_REQUIRED', lineIds: [unresolved.revision.lines[0]!.id] },
+    });
+    expect(send).not.toHaveBeenCalled();
+    expect(await prisma.salesQuotationDelivery.count({ where: { tenantId, quotationId: unresolved.quotationId } })).toBe(0);
+    expect(await prisma.docGeneratedDocument.findFirstOrThrow({ where: { id: unresolved.documentId, tenantId } }))
+      .toMatchObject({ sendStatus: 'created', sentAt: null });
   });
 
   it('rejects invalid approval, stale PDF content, foreign recipient, and unavailable identity before provider submission', async () => {

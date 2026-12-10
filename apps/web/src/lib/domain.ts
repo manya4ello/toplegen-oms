@@ -820,7 +820,7 @@ export interface RfqLine {
   requestedText: string;
   productId: string | null;
   productName: string | null;
-  quantity: number;
+  quantity: number | null;
   uom: string;
   targetPrice: string | null;
   requestedDueDate: string | null;
@@ -1009,6 +1009,7 @@ export interface RfqWorkspace {
     participants?: import('./transaction-participants').TransactionParticipants | null;
     participantsVersion?: number;
     dealerCompanyName: string | null;
+    endCustomerCompanyId?: string | null;
     endCustomerCompanyName: string | null;
     sourceThreadId: string | null;
     notes: string;
@@ -1108,10 +1109,11 @@ export interface QuotationLine {
   productId?: string | null;
   requestedText: string;
   productName: string | null;
-  quantity: number;
+  quantity: number | null;
   uom: string;
   unitPrice: string;
   lineTotal: string;
+  requiresExplicitPrice?: boolean;
   // marginBand and marginPct are gated by `pricing.margin.read` (FEAT-069 / brief §5.5).
   // null when the actor lacks the permission.
   marginBand: "healthy" | "watch" | "thin" | null;
@@ -3440,7 +3442,7 @@ export interface PortalAccountManager {
 
 export interface PortalRfqDetail {
   id: string; rfqNo: string; status: string; receivedAt: string; targetResponseAt: string | null;
-  lines: Array<{ id: string; lineNo: number; requestedText: string; quantity: string; uomCode: string; requestedDueDate: string | null }>;
+  lines: Array<{ id: string; lineNo: number; requestedText: string; quantity: string | null; uomCode: string; requestedDueDate: string | null }>;
   quotations: Array<{ id: string; quotationNo: string; status: string }>;
 }
 

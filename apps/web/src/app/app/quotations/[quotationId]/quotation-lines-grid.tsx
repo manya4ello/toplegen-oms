@@ -1,5 +1,7 @@
 'use client';
 
+import { requestQuantityCopy } from '@/lib/request-quantity';
+
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { Button } from '@/components/button';
@@ -44,6 +46,7 @@ interface Props {
 interface ServerErrorPayload {
   code?: string;
   message?: string | string[];
+  currentRevisionSnapshotHash?: string;
 }
 
 function formatCopy(template: string, values: Record<string, string | number>): string {
@@ -150,6 +153,28 @@ export async function submitQuotationRows(
   } catch {
     return { kind: 'network' };
   }
+}
+
+export function readSavedQuotation(
+  router: Pick<ReturnType<typeof useRouter>, 'refresh' | 'replace'>,
+  quotationId: string,
+  savedRevision: string | undefined,
+) {
+  const { pathname, search, hash } = window.location;
+  if (pathname !== `/app/quotations/${encodeURIComponent(quotationId)}`) return;
+  if (!savedRevision || !/^[a-f0-9]{64}$/i.test(savedRevision)) {
+    router.refresh();
+    return;
+  }
+  const params = new URLSearchParams(search);
+  if (params.get('revision') === savedRevision) {
+    router.refresh();
+    return;
+  }
+  // An in-place navigation reads the committed revision instead of the
+  // previous RSC response. Keep the current tab and its open editors.
+  params.set('revision', savedRevision);
+  router.replace(`${pathname}?${params}${hash}`, { scroll: false });
 }
 
 export function recoveryControls(ambiguous: boolean, staleConflict: boolean) {
@@ -320,7 +345,7 @@ function editorLabels(copy: Copy): LineItemEditorLabels {
   };
 }
 
-function columns(copy: Copy): LineItemColumn<QuotationEditorRow>[] {
+function columns(copy: Copy, locale: Locale): LineItemColumn<QuotationEditorRow>[] {
   return [
     {
       id: 'requestedText',
@@ -345,9 +370,11 @@ function columns(copy: Copy): LineItemColumn<QuotationEditorRow>[] {
       id: 'quantity',
       header: copy.quantity,
       kind: 'number',
-      width: 80,
+      width: 112,
       accessor: (row) => row.data.quantity,
-      validate: (value, row) => row.type !== 'product' ||
+      cell: row => row.data.quantity === null ? requestQuantityCopy[locale].unknown
+        : row.data.quantity.toLocaleString(locale, { maximumFractionDigits: 6 }),
+      validate: (value, row) => row.type !== 'product' || value === null ||
         (typeof value === 'number' && Number.isFinite(value) && value > 0)
         ? null
         : { tier: 'error', message: copy.quantityRequired },
@@ -413,7 +440,7 @@ export function QuotationLinesGrid({
     () => operationStorageKey(quotationId, revisionId, baseSnapshotHash),
     [baseSnapshotHash, quotationId, revisionId],
   );
-  const schema = useMemo(() => columns(copy), [copy]);
+  const schema = useMemo(() => columns(copy, locale), [copy, locale]);
   const labels = useMemo(() => editorLabels(copy), [copy]);
   const initialRows = useMemo(
     () => buildQuotationEditorRows(lines, layoutRows, false),
@@ -511,7 +538,10 @@ export function QuotationLinesGrid({
       setEditing(false);
       setAmbiguous(false);
       setStaleConflict(false);
-      router.refresh();
+      const needsFreshReadiness = lines.some(line => line.quantity === null || line.requiresExplicitPrice)
+        || rows.some(row => row.type === 'product' && row.data.quantity === null);
+      if (needsFreshReadiness) readSavedQuotation(router, quotationId, result.payload?.currentRevisionSnapshotHash);
+      else router.refresh();
     });
   }
 
@@ -532,7 +562,7 @@ export function QuotationLinesGrid({
     const matrix = [
       [copy.type, copy.item, copy.product, copy.quantity, copy.uom],
       ...rows.map((row) => row.type === 'product'
-        ? [row.type, row.data.requestedText, row.data.productName ?? '', String(row.data.quantity), row.data.uom]
+        ? [row.type, row.data.requestedText, row.data.productName ?? '', String(row.data.quantity ?? ''), row.data.uom]
         : [row.type, row.data.requestedText, '', '', '']),
     ];
     const safeMatrix = matrix.map((row) => row.map((cell) => neutralizeSpreadsheetFormula(cell)));
@@ -551,6 +581,10 @@ export function QuotationLinesGrid({
   }
 
   const summary = summarizeQuotationProductRows(rows);
+  const hasUnknownQuantity = rows.some(row => row.type === 'product' && row.data.quantity === null);
+  const hasUnpricedItems = rows.some(row => row.type === 'product' && row.data.requiresExplicitPrice);
+  const issueMessage = hasUnknownQuantity ? requestQuantityCopy[locale].requiredBeforeIssue
+    : hasUnpricedItems ? requestQuantityCopy[locale].priceRequired : null;
   const validationCode = validateQuotationEditorRows(rows);
   const validationMessage = validationCode === 'product_required'
     ? copy.productRequired
@@ -648,7 +682,9 @@ export function QuotationLinesGrid({
             productName: chosen.defaultName,
           }),
         }}
-        renderTotals={() => (
+        renderTotals={() => issueMessage ? (
+          <p className="px-3 py-2 text-sm text-text-2">{issueMessage}</p>
+        ) : (
           <TotalsWaterfall
             currency={summary.currency || 'USD'}
             subtotal={summary.amount}

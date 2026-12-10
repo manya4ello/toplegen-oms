@@ -4,7 +4,7 @@ export interface RfqLine {
   requestedText: string;
   productId: string | null;
   productName: string | null;
-  quantity: number;
+  quantity: number | null;
   uom: string;
   targetPrice: string | null;
   requestedDueDate: string | null;
@@ -14,7 +14,7 @@ export interface ReviewedRfqIntakeLine {
   requestedText: string;
   productId?: string;
   productName?: string | null;
-  quantity: number;
+  quantity?: number | null;
   uom: string;
   targetPrice?: string;
   requestedDueDate?: string;
@@ -171,7 +171,7 @@ export interface CreateRfqRequest {
     requestedText: string;
     productId?: string;
     productName?: string;
-    quantity?: number;
+    quantity?: number | null;
     uom?: string;
     targetPrice?: string;
     requestedDueDate?: string;
@@ -198,7 +198,7 @@ export interface UpdateRfqRequest {
 
 export interface AppendRfqLinesRequest {
   expectedLineCount: number;
-  lines: Array<{ requestedText: string; quantity: number; uom: string }>;
+  lines: Array<{ requestedText: string; quantity?: number | null; uom: string }>;
 }
 
 export interface RfqWorkspace {
@@ -207,6 +207,7 @@ export interface RfqWorkspace {
     participants?: TransactionParticipants | null;
     participantsVersion?: number;
     dealerCompanyName: string | null;
+    endCustomerCompanyId?: string | null;
     endCustomerCompanyName: string | null;
     sourceThreadId: string | null;
     notes: string;

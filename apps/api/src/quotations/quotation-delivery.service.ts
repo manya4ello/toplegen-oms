@@ -1,3 +1,4 @@
+import { assertQuotationReadyForIssue, hasUnpricedRequestLines, hasUnresolvedQuotationQuantity, quotationPriceRequired, quotationQuantityRequired } from './quotation-quantity';
 import { quotationMarginBreaches } from './quotation-margin-floor';
 import { createHash, randomUUID } from 'node:crypto';
 import {
@@ -175,6 +176,8 @@ export class QuotationDeliveryService {
       (delivery) => delivery.id === quotation.currentDeliveryId,
     );
     const blockers: QuotationDeliveryContext['blockers'] = [];
+    if (hasUnresolvedQuotationQuantity(revision.lines)) blockers.push(quotationQuantityRequired);
+    if (hasUnpricedRequestLines(revision.lines)) blockers.push(quotationPriceRequired);
     if (!recipientCompanyId || !company) {
       blockers.push({
         code: 'CUSTOMER_COMPANY_REQUIRED',
@@ -671,6 +674,7 @@ export class QuotationDeliveryService {
           }
           const quotation = await this.loadQuotation(tx, quotationId);
           const revision = this.currentRevision(quotation.revisionsJson);
+          assertQuotationReadyForIssue(revision.lines);
           const approvalRequired = quotation.approvalRequired ||
             (await quotationMarginBreaches(tx, this.tenantId, revision.lines)).size > 0;
           const revisionHash = this.revisionSnapshotHash(revision);

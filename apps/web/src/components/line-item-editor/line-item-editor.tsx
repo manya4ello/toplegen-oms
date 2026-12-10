@@ -1366,6 +1366,7 @@ function Row<R extends LineItemRow>({
             {isEditing ? (
               <input
                 ref={editorInputRef}
+                aria-label={col.header}
                 value={draftValue}
                 onChange={(e) => onDraftChange(e.target.value)}
                 style={{

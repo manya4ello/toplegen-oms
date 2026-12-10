@@ -54,6 +54,8 @@ describe('Public API capture provenance', () => {
       }),
     };
     const rfqs = {
+      getParticipantCorrectionImpact: jest.fn(),
+      correctParticipant: jest.fn(),
       confirmReviewedIntake: jest.fn().mockResolvedValue({
         rfq: { id: 'rfq-1', rfqNo: 'RFQ-1' },
         lines: [],
@@ -87,6 +89,24 @@ describe('Public API capture provenance', () => {
     notes: 'Public API source evidence',
     lines: [{ requestedText: 'Widget', quantity: 1, uom: 'pcs' }],
   };
+
+  it('delegates staff correction and impact to the native command with its single receipt', () => {
+    const { controller, rfqs, idempotency } = harness();
+    const command = { role: 'endCustomer' as const, companyId: 'active-company-id', taxId: '00123', expectedVersion: 2, reason: 'Verified source' };
+    controller.getRfqParticipantCorrectionImpact('rfq-id', actor);
+    expect(rfqs.getParticipantCorrectionImpact).toHaveBeenCalledWith('rfq-id', actor);
+    expect(() => controller.correctRfqParticipant('rfq-id', command, actor)).toThrow();
+    expect(rfqs.correctParticipant).not.toHaveBeenCalled();
+    controller.correctRfqParticipant('rfq-id', command, actor, 'receipt-key');
+    expect(rfqs.correctParticipant).toHaveBeenCalledWith('rfq-id', command, actor, 'receipt-key');
+    expect(idempotency.run).not.toHaveBeenCalled();
+  });
+
+  it('passes unknown and known line quantities to the native RFQ intake', async () => {
+    const { controller, rfqs } = harness();
+    await controller.createRfq(actor, { ...body, lines: [{ requestedText: 'Unknown' }, { requestedText: 'Known', quantity: 2 }] }, 'source-quantity');
+    expect(rfqs.confirmReviewedIntake.mock.calls[0]?.[0].lines).toMatchObject([{ quantity: null }, { quantity: 2 }]);
+  });
 
   it('passes the authenticated actor to the permission-filtered company workspace reader', async () => {
     const { controller, companies } = harness();

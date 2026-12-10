@@ -44,7 +44,7 @@ export interface EligibleSupplierLine {
   rfqLineId: string;
   productId: string | null;
   requestedText: string;
-  quantity: number;
+  quantity: number | null;
   uom: string;
   dueDate: string | null;
   blockers: SourcingBlocker[];

@@ -8,10 +8,11 @@ export interface QuotationEditorRow extends LineItemRow {
     structuralId?: string;
     requestedText: string;
     productName: string | null;
-    quantity: number;
+    quantity: number | null;
     uom: string;
     unitPrice: string;
     lineTotal: string;
+    requiresExplicitPrice?: boolean;
     marginBand: QuotationLine['marginBand'];
     marginPct: number | null;
   };
@@ -23,7 +24,7 @@ export type QuotationLineUpdateRow =
       lineId?: string;
       productId?: string;
       requestedText: string;
-      quantity: number;
+      quantity: number | null;
       uom: string;
       priceOverride?: { unitPrice: number; reason: string };
     }
@@ -43,6 +44,7 @@ function productRow(line: QuotationLine, editable: boolean): QuotationEditorRow 
       uom: line.uom,
       unitPrice: line.unitPrice,
       lineTotal: line.lineTotal,
+      ...(line.requiresExplicitPrice && { requiresExplicitPrice: true }),
       marginBand: line.marginBand,
       marginPct: line.marginPct ?? null,
     },
@@ -183,7 +185,7 @@ export function serializeQuotationRows(
       ...(lineId ? { lineId } : {}),
       ...(productId ? { productId } : {}),
       requestedText: String(row.data.requestedText ?? '').trim(),
-      quantity: Number(row.data.quantity),
+      quantity: row.data.quantity,
       uom: String(row.data.uom ?? '').trim(),
     };
   });
@@ -235,11 +237,11 @@ export function validateQuotationEditorRows(
     }
     if (!String(row.data.requestedText ?? '').trim()) return 'item_required';
     if (row.type !== 'product') continue;
-    if (
+    if (row.data.quantity !== null && (
       typeof row.data.quantity !== 'number' ||
       !Number.isFinite(row.data.quantity) ||
       row.data.quantity <= 0
-    ) {
+    )) {
       return 'quantity_invalid';
     }
     if (!String(row.data.uom ?? '').trim()) return 'uom_required';

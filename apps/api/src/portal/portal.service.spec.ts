@@ -368,7 +368,10 @@ describe('FEAT-106 customer projections and artifacts', () => {
     const findFirst = jest.fn().mockResolvedValue({ id: 'rfq', lines: [{ quantity: new Prisma.Decimal(2) }] });
     const { service } = makeService({ prisma: { salesRfq: { findFirst } } });
     expect((await service.getMyRfq('rfq', principal)).lines[0]?.quantity).toBe('2');
-    expect(findFirst.mock.calls[0][0].where).toEqual({ id: 'rfq', tenantId: principal.activeTenantId, requesterCompanyId: principal.companyId });
+    expect(findFirst.mock.calls[0][0].where).toEqual({
+      id: 'rfq', tenantId: principal.activeTenantId, requesterCompanyId: principal.companyId,
+      portalRequesterBindingJson: { equals: Prisma.DbNull },
+    });
     expect(findFirst.mock.calls[0][0].select).not.toHaveProperty('notes');
     findFirst.mockResolvedValue(null);
     await expect(service.getMyRfq('foreign', principal)).rejects.toMatchObject({ status: 404 });

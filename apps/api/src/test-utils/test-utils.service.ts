@@ -490,6 +490,9 @@ export class TestUtilsService {
     const salesManagerPermissions = [
       'dashboard.read',
       'companies.read',
+      'companies.write',
+      'rfq.read',
+      'rfq.write',
       'users.read',
       'products.read',
       'quotation.read',

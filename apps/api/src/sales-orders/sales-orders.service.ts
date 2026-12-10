@@ -1,3 +1,4 @@
+import { assertQuotationReadyForIssue } from '../quotations/quotation-quantity';
 import type { TransactionParticipants } from '../common/transaction-participants';
 import { matchesOrderStatus } from './sales-order-working-state';
 import { quotationRevisionSnapshotHash } from '../quotations/quotation-revision-snapshot';
@@ -330,6 +331,7 @@ export class SalesOrdersService implements OnModuleInit {
     }
 
 
+    assertQuotationReadyForIssue(selected.lines);
     const customerAcceptance = portalAcceptance
       ? {
           ...(quotation.quotation.documentLegalStatus ?? {
@@ -370,7 +372,7 @@ export class SalesOrdersService implements OnModuleInit {
     // In-memory fallback numbering (BUG-138). Database-backed creation replaces
     // this candidate with the transaction-scoped allocator before persistence.
     let orderNo = `SO-${new Date().getFullYear()}-${this.nextOrderNo(salesOrders)}`;
-    const lines = this.buildLinesFromQuotation(quotation.currentRevision.lines);
+    const lines = this.buildLinesFromQuotation(selected.lines);
     const fulfillment = this.buildFulfillment(lines);
     const createdAt = new Date().toISOString();
     // BUG-147: promised date must be a future, derived date — not a hardcoded

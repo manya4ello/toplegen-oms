@@ -117,6 +117,12 @@ describe('quotation line layout model', () => {
     expect(buildQuotationEditorRows([lineA], undefined, true)).toHaveLength(1);
   });
 
+  it('keeps an unquantified persisted line editable and serializes null', () => {
+    const [pending] = buildQuotationEditorRows([{ ...lineA, quantity: null, lineTotal: '' }], undefined, true);
+    expect(validateQuotationEditorRows([pending!])).toBeNull();
+    expect(serializeQuotationRows([pending!])[0]).toMatchObject({ lineId: lineA.id, quantity: null });
+  });
+
   it('blocks host save for structural-only and invalid product rows', () => {
     const section = createBlankQuotationRow('section');
     const product = createBlankQuotationRow('product');

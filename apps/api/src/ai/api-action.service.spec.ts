@@ -132,7 +132,7 @@ describe('ApiActionService', () => {
         requesterContactId: 'contact-1',
         requesterContactName: 'Jane Buyer',
         requesterContactEmail: 'jane@example.com',
-        lines: [{ quantity: 1, uom: 'pcs' }],
+        lines: [{ quantity: null, uom: 'pcs' }],
       },
     });
   });
