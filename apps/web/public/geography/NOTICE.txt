@@ -1,0 +1,28 @@
+Company address directory
+
+Geographic data © GeoNames contributors, https://www.geonames.org/
+Licensed under Creative Commons Attribution 4.0 International
+https://creativecommons.org/licenses/by/4.0/
+
+Toplegen adapted the GeoNames exports into per-country search indexes. These contain settlement names, selected translations and spelling variants, and administrative areas or coordinates where needed to distinguish places. GeoNames does not endorse this adaptation.
+
+Source and update procedure
+
+Obtain cities500.zip, IL.zip, countryInfo.txt, alternateNamesV2.zip, admin1CodesASCII.txt and admin2Codes.txt from https://download.geonames.org/export/dump/ in one directory. Run the following command from the repository root using Python 3.10 or later.
+
+    python apps/web/scripts/build-company-geography.py /path/to/downloads
+
+The command needs only Python's standard library. It regenerates public/geography/*.json and src/lib/company-country-codes.json under apps/web. Verify the result with the web Jest suite src/lib/company-geography.spec.ts. The production build copies these static files through apps/web/Dockerfile. Runtime searches do not contact GeoNames or send the search text to a service.
+
+Coverage
+
+The source has 249 current ISO country and territory codes plus GeoNames' XK for Kosovo. Obsolete AN and CS are excluded. Country display names come from the browser's Intl.DisplayNames in the selected language. Cities500 includes settlements with a population over 500 and administrative centres down to PPLA4. For Israel, the full country file supplements this list. Historical, abandoned and destroyed places, and sections of towns, are excluded. Search includes English, Russian, Hebrew and available local-country language names. When a translation is missing the directory displays the English name, or the primary GeoNames name. Namesakes have a stable country-local value qualified with the region, district, coordinates, or, where the source duplicates these too, the GeoNames ID. The saved value is independent of the interface language. An absent match is possible, especially for small settlements. The source coordinates refer to settlements only.
+
+This snapshot covers 227,260 populated places in 246 countries and territories, including 1,255 in Israel. AQ, BV, HM and UM have no qualifying records in these sources. The following SHA-256 hashes identify the exact GeoNames source files.
+
+cities500.zip           51e692aadbb1304a6805afdf5c2830d0a20de07346442f62c8af30a3597937cd
+IL.zip                  6621ca082d7a7102f70f00885d7e0ff9939bc8c35a58ea9349a38f4d047d392f
+countryInfo.txt         79f8f59ea01cbb40438bf1856dd6c2ff201f03f8fc72d0530b2646aaf603ef04
+alternateNamesV2.zip    0ce933d5a77d18b4201be8e7dea4fdd6b8e2a5b1bf4c54730ec3c810b238328d
+admin1CodesASCII.txt    2e4867f5397acb056ea26377601b57af37cb4c81399770225018e9e439e91ad3
+admin2Codes.txt         2ba983fe7b9896e3afbc0a7178d3e9a323bb59b6bcde8d85487ce26026a9dc6d

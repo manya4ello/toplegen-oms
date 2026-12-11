@@ -1,3 +1,4 @@
+import type { evaluateSupplierPrice } from './supplier-price-tiers';
 export type SourcingBlocker =
   | 'PRODUCT_UNRESOLVED'
   | 'INVALID_DEMAND'
@@ -28,6 +29,7 @@ export type SupplierEligibilityCriterion =
   | 'OPERATOR_ASSIGNED';
 
 export interface EligibleSupplierCandidate {
+  tierPricingBasis?: ReturnType<typeof evaluateSupplierPrice> | null;
   supplierCompanyId: string;
   supplierCompanyName: string;
   supplierProductCode: string | null;

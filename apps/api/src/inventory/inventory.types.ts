@@ -43,6 +43,7 @@ export type InventoryMovementType =
   | 'stock_count';
 
 export interface CreateManualMovementRequest {
+  sourceDirectTradeNo?: string;
   productName: string;
   /**
    * Required. Corrections used to travel with a free-text product name and no

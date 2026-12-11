@@ -1,3 +1,4 @@
+import type { App } from 'supertest/types';
 import type { ExecutionContext, INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
@@ -72,7 +73,7 @@ describe('extraction request contract', () => {
 });
 
 describe('inbox extraction endpoints', () => {
-  let app: INestApplication;
+  let app: INestApplication<App>;
   let permissions: PermissionCode[];
   const extraction = {
     getExtraction: jest
@@ -111,7 +112,7 @@ describe('inbox extraction endpoints', () => {
         },
       })
       .compile();
-    app = module.createNestApplication();
+    app = module.createNestApplication<INestApplication<App>>();
     await app.init();
   });
   beforeEach(() => {

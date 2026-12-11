@@ -1,19 +1,25 @@
 "use client";
 
+import { DirectoryField, DeliveryTermsField } from '@/components/directory-field';
+
+import { TradeContractFields, emptyContractChoice } from "./direct-trade-contract";
 import { DirectTradeSourceMailFields, emptySourceMail, sourceMailCopy, sourceMailError, sourceMailRequest, validSourceMail } from "./direct-trade-source-mail-fields";
 
 import Link from "next/link";
+import { DirectTradePurchaseCurrency, DirectTradeSupplierField, type TradeCurrency } from "./direct-trade-draft-fields";
+import { draftCopy } from "./direct-trade-draft";
+import { DirectTradeDraftList } from "./direct-trade-draft-list";
 import Decimal from "decimal.js";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useLocale } from "@/components/providers";
 import type { ApiErrorPayload } from "@/lib/api";
 import type {
-  CompanyListItem,
   DirectTradeRecordItem,
   DirectTradeRecordLine,
 } from "@/lib/domain";
 import { DIRECT_TRADE_SORTS, type DirectTradeSort } from "./direct-trade-query";
+import { paymentCopy, paymentStates, paymentStateLabel } from "./direct-trade-payment-copy";
 import { TRACKING_COPY, TRACKING_STAGES } from "./direct-trade-tracking";
 
 type DraftLine = DirectTradeRecordLine & {
@@ -37,11 +43,12 @@ export function acquireSubmissionLock(lock: { current: boolean }): boolean {
 
 type DirectTradeSubmission = {
   draftIdentity: string;
+  isDraft?: boolean;
   payload: string;
   key: string;
 };
 
-type DirectTradeOwner = { tenantId: string; userId: string };
+type DirectTradeOwner = { tenantId: string; userId: string; permissions?: string[] };
 type PendingDirectTrade = DirectTradeSubmission & { owner: DirectTradeOwner };
 const PENDING_DIRECT_TRADE_KEY = "direct-trade-create-pending-v1";
 
@@ -88,9 +95,9 @@ export function sameDirectTradeOwner(left: DirectTradeOwner, right: DirectTradeO
 export async function fetchDirectTradeOwner(fetcher: typeof fetch): Promise<DirectTradeOwner> {
   const response = await fetcher("/api/proxy/auth/me", { credentials: "include", cache: "no-store" });
   if (!response.ok) throw new Error("identity_unavailable");
-  const data = (await response.json()) as { user?: { id?: string; tenantId?: string } };
+  const data = (await response.json()) as { user?: { id?: string; tenantId?: string; permissions?: string[] } };
   if (!data.user?.id || !data.user.tenantId) throw new Error("identity_unavailable");
-  return { userId: data.user.id, tenantId: data.user.tenantId };
+  return { userId: data.user.id, tenantId: data.user.tenantId, ...(Array.isArray(data.user.permissions) && { permissions: data.user.permissions }) };
 }
 
 export function createOutcomeStillUnknown(status: number): boolean {
@@ -131,13 +138,22 @@ export function getOrCreateDirectTradeSubmission(
     : { draftIdentity, payload, key: createKey() };
 }
 
+function tradeHref(id: string, draft?: boolean) {
+  return `/app/trade-records/${draft ? "drafts/" : ""}${id}`;
+}
+
+function tradeResource(draft?: boolean) {
+  return `/api/proxy/direct-trade-${draft ? "drafts" : "records"}`;
+}
+
 export async function postDirectTradeRecord(
   fetcher: typeof fetch,
   payload: string,
   idempotencyKey: string,
   owner?: DirectTradeOwner,
+  isDraft?: boolean,
 ): Promise<Response> {
-  return fetcher("/api/proxy/direct-trade-records", {
+  return fetcher(tradeResource(isDraft), {
     method: "POST",
     credentials: "include",
     headers: {
@@ -156,7 +172,7 @@ export async function lookupDirectTradeCreateOutcome(
   fetcher: typeof fetch,
   submission: DirectTradeSubmission,
 ): Promise<DirectTradeRecordItem | null> {
-  const response = await fetcher("/api/proxy/direct-trade-records/operation-lookup", {
+  const response = await fetcher(`${tradeResource(submission.isDraft)}/operation-lookup`, {
     method: "POST",
     credentials: "include",
     headers: {
@@ -178,6 +194,7 @@ export interface DirectTradeQuery {
   sort: DirectTradeSort;
   voided: boolean;
   page: number;
+  paymentStatus?: string;
   trackingStage?: string;
   arrival?: string;
 }
@@ -199,6 +216,7 @@ export function buildDirectTradeSearch(query: DirectTradeQuery): string {
   if (query.q.trim()) params.set("q", query.q.trim());
   if (query.mode) params.set("mode", query.mode);
   if (query.trackingStage) params.set("trackingStage", query.trackingStage);
+  if (query.paymentStatus) params.set("paymentStatus", query.paymentStatus);
   if (query.arrival) params.set("arrival", query.arrival);
   if (query.sort !== "created_desc") params.set("sort", query.sort);
   if (query.voided) params.set("voided", "1");
@@ -220,6 +238,7 @@ export function buildDirectTradeRequest(
   if (query.q.trim()) params.set("q", query.q.trim());
   if (query.mode) params.set("mode", query.mode);
   if (query.trackingStage) params.set("trackingStage", query.trackingStage);
+  if (query.paymentStatus) params.set("paymentStatus", query.paymentStatus);
   if (query.arrival) params.set("arrival", query.arrival);
   if (query.sort !== "created_desc") params.set("sort", query.sort);
   params.set("includeVoided", String(options.includeVoided ?? query.voided));
@@ -677,6 +696,7 @@ export function DirectTradeRecordsClient({
   const { locale } = useLocale();
   const c = COPY[locale];
   const tracking = TRACKING_COPY[locale];
+  const payment = paymentCopy[locale];
   const sortLabels: Record<DirectTradeSort, string> = {
     created_desc: c.sortNewest,
     created_asc: c.sortOldest,
@@ -689,23 +709,28 @@ export function DirectTradeRecordsClient({
     arrival_desc: tracking.arrivalDesc,
   };
   const [records, setRecords] = useState<DirectTradeRecordItem[]>([]);
-  const [companies, setCompanies] = useState<CompanyListItem[]>([]);
+  const [customerId, setCustomerId] = useState("");
   const [open, setOpen] = useState(initialOpen);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<DirectTradeCreateError | null>(null);
   const [owner, setOwner] = useState<DirectTradeOwner | null>(null);
+  const canReadPayments = owner?.permissions?.includes("balances.read") === true;
+  const canReadOutgoing = canReadPayments && owner?.permissions?.includes("pricing.cost.read") === true;
+  const paymentSides = canReadOutgoing ? (["incoming", "outgoing"] as const) : (["incoming"] as const);
   const [ownerLoading, setOwnerLoading] = useState(true);
   const [pending, setPending] = useState<PendingDirectTrade | null>(null);
   const [checkingOutcome, setCheckingOutcome] = useState(false);
   const [mode, setMode] = useState<"historical_completed" | "direct_active">(
     initialMode,
   );
+  const [supplierId, setSupplierId] = useState("");
+  const [currencyOptions, setCurrencyOptions] = useState<TradeCurrency[]>([]);
   const [supplierName, setSupplierName] = useState("");
   const [customerName, setCustomerName] = useState("");
   const [purchaseReference, setPurchaseReference] = useState("");
   const [purchaseDate, setPurchaseDate] = useState("");
-  const [purchaseCurrencyCode, setPurchaseCurrencyCode] = useState("EUR");
+  const [purchaseCurrencyCode, setPurchaseCurrencyCode] = useState("");
   const [goodsAmount, setGoodsAmount] = useState("");
   const [additionalCost, setAdditionalCost] = useState("");
   const [totalAmount, setTotalAmount] = useState("");
@@ -717,6 +742,7 @@ export function DirectTradeRecordsClient({
   const [trackingRef, setTrackingRef] = useState("");
   const [incoterm, setIncoterm] = useState("");
   const [notes, setNotes] = useState("");
+  const [contractChoice, setContractChoice] = useState(emptyContractChoice);
   const [sourceMail, setSourceMail] = useState(emptySourceMail);
   const [lines, setLines] = useState<DraftLine[]>([EMPTY_LINE()]);
   const [purchaseFiles, setPurchaseFiles] = useState<File[]>([]);
@@ -776,7 +802,7 @@ export function DirectTradeRecordsClient({
     clearPendingDirectTrade(window.sessionStorage);
     submissionRef.current = null;
     setPending(null);
-    router.push(`/app/trade-records/${record.id}`);
+    router.push(tradeHref(record.id, attempt.isDraft));
     router.refresh();
   }, [router, verifyOwner]);
 
@@ -829,17 +855,17 @@ export function DirectTradeRecordsClient({
     };
   }, [checkOutcome, verifyOwner]);
 
-  const loadCompanies = useCallback(async () => {
-    const companiesResponse = await fetch("/api/proxy/companies?limit=500", {
-      credentials: "include",
-    });
-    if (companiesResponse.ok) {
-      const data = (await companiesResponse.json()) as {
-        items?: CompanyListItem[];
-      };
-      setCompanies(data.items ?? []);
-    }
+  useEffect(() => {
+    const abort = new AbortController();
+    fetch("/api/proxy/reference-data/bootstrap", { signal: abort.signal })
+      .then(async response => {
+        if (!response.ok) return;
+        const data = await response.json() as { currencies: { code: string }[] };
+        if (!abort.signal.aborted) setCurrencyOptions(data.currencies);
+      }).catch(() => {});
+    return () => abort.abort();
   }, []);
+
 
   const reloadKey = buildDirectTradeRequest(query);
 
@@ -877,9 +903,6 @@ export function DirectTradeRecordsClient({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reloadKey]);
 
-  useEffect(() => {
-    void loadCompanies();
-  }, [loadCompanies]);
 
   const visibleRecords = useMemo(
     () => partitionDirectTradeRecords(records, showVoided).visible,
@@ -896,6 +919,7 @@ export function DirectTradeRecordsClient({
             patch.mode !== undefined ||
             patch.sort !== undefined ||
             patch.voided !== undefined ||
+            patch.paymentStatus !== undefined ||
             patch.trackingStage !== undefined ||
             patch.arrival !== undefined);
         const next: DirectTradeQuery = {
@@ -913,6 +937,13 @@ export function DirectTradeRecordsClient({
     },
     [router],
   );
+
+  useEffect(() => {
+    if (owner && query.paymentStatus && (!canReadPayments || (query.paymentStatus.startsWith("outgoing_") && !canReadOutgoing))) {
+      applyQuery({ paymentStatus: "" });
+    }
+  }, [owner, query.paymentStatus, canReadPayments, canReadOutgoing, applyQuery]);
+
 
   const toggleShowVoided = useCallback(
     (next: boolean) => applyQuery({ voided: next }),
@@ -981,8 +1012,20 @@ export function DirectTradeRecordsClient({
     const cleanLines = lines.filter(
       (line) => line.description.trim() && line.quantity > 0,
     );
-    if (!supplierName.trim() || cleanLines.length === 0) {
-      setError({ message: c.required });
+    const isDraft = (event.nativeEvent as SubmitEvent).submitter?.getAttribute("value") === "draft";
+    if ((!isDraft && !supplierName.trim()) || cleanLines.length === 0) {
+      setError({ message: isDraft ? draftCopy[locale].lineRequired : c.required });
+      submittingRef.current = false;
+      return;
+    }
+    const hasPurchaseMoney = [goodsAmount, additionalCost, totalAmount, ...cleanLines.map(line => line.purchaseUnitPriceText)].some(value => value.trim() !== "");
+    if ((!isDraft || hasPurchaseMoney || purchaseCurrencyCode) && !/^[A-Z]{3}$/.test(purchaseCurrencyCode)) {
+      setError({ message: draftCopy[locale].currencyRequired });
+      submittingRef.current = false;
+      return;
+    }
+    if (isDraft && (purchaseFiles.length > 0 || saleFiles.length > 0)) {
+      setError({ message: draftCopy[locale].attachments });
       submittingRef.current = false;
       return;
     }
@@ -1004,27 +1047,18 @@ export function DirectTradeRecordsClient({
     let dispatched = false;
     let attempt: PendingDirectTrade | null = null;
     try {
-      const supplier = companies.find(
-        (company) =>
-          company.displayName.toLowerCase() ===
-          supplierName.trim().toLowerCase(),
-      );
-      const customer = companies.find(
-        (company) =>
-          company.displayName.toLowerCase() ===
-          customerName.trim().toLowerCase(),
-      );
       const payload = {
+        ...(contractChoice.contractId && contractChoice),
         mode,
-        supplierCompanyId: supplier?.id,
-        supplierCompanyName: supplier ? undefined : supplierName.trim(),
-        customerCompanyId: customer?.id,
-        customerCompanyName: customer
+        supplierCompanyId: supplierId || undefined,
+        supplierCompanyName: supplierId ? undefined : supplierName.trim() || undefined,
+        customerCompanyId: customerId || undefined,
+        customerCompanyName: customerId
           ? undefined
           : customerName.trim() || undefined,
         purchaseReference: purchaseReference || undefined,
         purchaseDate: purchaseDate || undefined,
-        purchaseCurrencyCode,
+        purchaseCurrencyCode: purchaseCurrencyCode || undefined,
         purchaseGoodsAmount:
           optionalNumber(goodsAmount) ?? computedGoods?.toNumber(),
         purchaseAdditionalCost: optionalNumber(additionalCost),
@@ -1046,8 +1080,12 @@ export function DirectTradeRecordsClient({
         ),
       };
       const draftIdentity = JSON.stringify({
+        isDraft,
+        supplierId,
+        ...(contractChoice.contractId && contractChoice),
         mode,
         supplierName: supplierName.trim(),
+        customerId,
         customerName: customerName.trim(),
         purchaseReference,
         purchaseDate,
@@ -1080,7 +1118,7 @@ export function DirectTradeRecordsClient({
         draftIdentity,
         serializedPayload,
       );
-      attempt = storePendingDirectTrade(window.sessionStorage, owner, submissionRef.current);
+      attempt = storePendingDirectTrade(window.sessionStorage, owner, { ...submissionRef.current, isDraft });
       setPending(attempt);
       dispatched = true;
       const response = await postDirectTradeRecord(
@@ -1088,6 +1126,7 @@ export function DirectTradeRecordsClient({
         submissionRef.current.payload,
         submissionRef.current.key,
         owner,
+        isDraft,
       );
       if (!response.ok) {
         if (createOutcomeStillUnknown(response.status)) {
@@ -1144,7 +1183,7 @@ export function DirectTradeRecordsClient({
         submittingRef.current = false;
         return;
       }
-      router.push(`/app/trade-records/${createdRecord.id}`);
+      router.push(tradeHref(createdRecord.id, isDraft));
       router.refresh();
     } catch {
       if (createdRecord && attempt) {
@@ -1177,7 +1216,7 @@ export function DirectTradeRecordsClient({
     try {
       const verified = await verifyOwner(pending.owner);
       if (!verified || verified.generation !== identityGenerationRef.current) return;
-      const response = await postDirectTradeRecord(fetch, pending.payload, pending.key, pending.owner);
+      const response = await postDirectTradeRecord(fetch, pending.payload, pending.key, pending.owner, pending.isDraft);
       if (response.ok) {
         await confirmOutcome((await response.json()) as DirectTradeRecordItem, pending);
         return;
@@ -1304,16 +1343,10 @@ export function DirectTradeRecordsClient({
 
             <FormSection title={c.purchase}>
               <div className="grid gap-3 md:grid-cols-4">
-                <label className="md:col-span-2">
-                  <span className={labelClass}>{c.supplier} *</span>
-                  <input
-                    className={inputClass}
-                    list="direct-trade-companies"
-                    value={supplierName}
-                    onChange={(e) => setSupplierName(e.target.value)}
-                    placeholder={c.supplierHint}
-                  />
-                </label>
+                <div className="md:col-span-2">
+                  <DirectTradeSupplierField label={c.supplier} placeholder={c.supplierHint} value={supplierId} name={supplierName}
+                    onChange={(id, name) => { setSupplierId(id); setSupplierName(name); setContractChoice(emptyContractChoice); }} />
+                </div>
                 <label>
                   <span className={labelClass}>{c.purchaseRef}</span>
                   <input
@@ -1332,11 +1365,6 @@ export function DirectTradeRecordsClient({
                   />
                 </label>
               </div>
-              <datalist id="direct-trade-companies">
-                {companies.map((company) => (
-                  <option key={company.id} value={company.displayName} />
-                ))}
-              </datalist>
               <div className="mt-4 overflow-x-auto rounded-lg border border-[var(--border-1)]">
                 <table className="w-full min-w-[850px] text-sm">
                   <thead className="bg-[var(--bg-subtle)] text-left text-[11px] text-[var(--text-3)]">
@@ -1395,14 +1423,7 @@ export function DirectTradeRecordsClient({
                           />
                         </td>
                         <td className="p-2">
-                          <input
-                            aria-label={c.uom}
-                            className={inputClass}
-                            value={line.uom}
-                            onChange={(e) =>
-                              updateLine(line.key, { uom: e.target.value })
-                            }
-                          />
+                          <DirectoryField kind="unit" value={line.uom} onChange={next => updateLine(line.key, { uom: next }) } label={c.uom} />
                         </td>
                         <td className="p-2">
                           <input
@@ -1470,17 +1491,8 @@ export function DirectTradeRecordsClient({
                       }
                     />
                   </label>
-                  <label>
-                    <span className={labelClass}>{c.currency}</span>
-                    <input
-                      className={inputClass}
-                      maxLength={3}
-                      value={purchaseCurrencyCode}
-                      onChange={(e) =>
-                        setPurchaseCurrencyCode(e.target.value.toUpperCase())
-                      }
-                    />
-                  </label>
+                  <DirectTradePurchaseCurrency label={c.currency} codes={currencyOptions} value={purchaseCurrencyCode}
+                    onChange={setPurchaseCurrencyCode} />
                   <label>
                     <span className={labelClass}>{c.additional}</span>
                     <input
@@ -1518,12 +1530,7 @@ export function DirectTradeRecordsClient({
                   </label>
                   <label>
                     <span className={labelClass}>{c.incoterm}</span>
-                    <input
-                      className={inputClass}
-                      value={incoterm}
-                      onChange={(e) => setIncoterm(e.target.value)}
-                      placeholder="CIP Herzliya"
-                    />
+                    <DeliveryTermsField value={incoterm} onChange={next => setIncoterm(next)} />
                   </label>
                   <label className="col-span-2">
                     <span className={labelClass}>{c.tracking}</span>
@@ -1540,12 +1547,9 @@ export function DirectTradeRecordsClient({
                 <div className="grid grid-cols-2 gap-3">
                   <label className="col-span-2">
                     <span className={labelClass}>{c.customer}</span>
-                    <input
-                      className={inputClass}
-                      list="direct-trade-companies"
-                      value={customerName}
-                      onChange={(e) => setCustomerName(e.target.value)}
-                    />
+                    <DirectoryField kind="company" label={c.customer} value={customerId} selectedLabel={customerName}
+                      onSearchText={name => { setCustomerId(''); setCustomerName(name); setContractChoice(emptyContractChoice); }}
+                      onChange={(id, name) => { setCustomerId(id); setCustomerName(name); setContractChoice(emptyContractChoice); }} />
                   </label>
                   <label>
                     <span className={labelClass}>{c.saleRef}</span>
@@ -1581,15 +1585,7 @@ export function DirectTradeRecordsClient({
                   </label>
                   <label>
                     <span className={labelClass}>{c.currency}</span>
-                    <input
-                      className={inputClass}
-                      maxLength={3}
-                      value={saleCurrencyCode}
-                      required={saleTotalAmount.trim() !== ""}
-                      onChange={(e) =>
-                        setSaleCurrencyCode(e.target.value.toUpperCase())
-                      }
-                    />
+                    <DirectoryField kind="currency" value={saleCurrencyCode} onChange={next => setSaleCurrencyCode(next) } required={saleTotalAmount.trim() !== ""} />
                   </label>
                 </div>
               </FormSection>
@@ -1628,6 +1624,9 @@ export function DirectTradeRecordsClient({
                     onChange={(e) => setNotes(e.target.value)}
                   />
                 </label>
+                {owner?.permissions?.includes('companies.read') && owner.permissions.includes('purchase_order.write') &&
+                  <TradeContractFields locale={locale} supplierId={supplierId || undefined} customerId={customerId || undefined}
+                    canReadShipments={owner.permissions.includes('shipment.read')} value={contractChoice} onChange={setContractChoice} />}
                 <DirectTradeSourceMailFields value={sourceMail} onChange={setSourceMail} />
               </div>
             </FormSection>
@@ -1647,12 +1646,15 @@ export function DirectTradeRecordsClient({
                 )}
               </div>
             )}
-            <div className="mt-4 flex justify-end">
+            <div className="mt-4 flex flex-wrap justify-end gap-2">
               <button
                 disabled={saving || ownerLoading || !owner || Boolean(pending)}
                 className="h-9 rounded-md bg-[var(--accent)] px-5 text-sm font-medium text-white disabled:opacity-50"
               >
                 {saving ? c.saving : c.save}
+              </button>
+              <button type="submit" value="draft" disabled={saving || ownerLoading || !owner || Boolean(pending)} className="h-9 rounded-md border border-border-2 px-4 text-sm font-medium disabled:opacity-50">
+                {draftCopy[locale].save}
               </button>
             </div>
           </form>
@@ -1706,6 +1708,15 @@ export function DirectTradeRecordsClient({
                 ))}
               </select>
             </label>
+            {canReadPayments && <label className="flex flex-col gap-1 text-xs font-medium text-text-2">
+              {payment.filter}
+              <select value={query.paymentStatus ?? ""} onChange={event => applyQuery({ paymentStatus: event.target.value })} className="h-9 rounded-input border border-border-2 bg-surface px-2 text-sm text-text-1">
+                <option value="">{tracking.any}</option>
+                {paymentSides.map(side => <optgroup key={side} label={payment[side]}>
+                  {paymentStates.map(status => <option key={status} value={side + "_" + status}>{payment[side]} · {paymentStateLabel(locale, status)}</option>)}
+                </optgroup>)}
+              </select>
+            </label>}
             <label className="flex flex-col gap-1 text-xs font-medium text-[var(--text-2)]">
               {tracking.stage}
               <select value={query.trackingStage ?? ""} onChange={event => applyQuery({ trackingStage: event.target.value })} className="h-9 rounded-input border border-border-2 bg-surface px-2 text-sm text-text-1">
@@ -1727,6 +1738,7 @@ export function DirectTradeRecordsClient({
               {c.showVoided}
             </label>
           </div>
+          {!query.mode && !query.arrival && !query.trackingStage && !query.paymentStatus && !query.voided && <DirectTradeDraftList key={query.q} query={query.q} />}
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-1)] px-3 py-2 text-xs text-[var(--text-3)]">
             <span>
               {c.shownOf
@@ -1757,6 +1769,7 @@ export function DirectTradeRecordsClient({
                     <th className="p-3">{c.transport}</th>
                     <th className="p-3">{tracking.arrival}</th>
                     <th className="p-3">{tracking.stage}</th>
+                    {canReadPayments && <th className="p-3">{payment.filter}</th>}
                     <th className="p-3">{c.status}</th>
                   </tr>
                 </thead>
@@ -1798,6 +1811,12 @@ export function DirectTradeRecordsClient({
                       </td>
                       <td className="p-3 font-mono text-xs">{record.expectedArrivalDate?.slice(0, 10) ?? tracking.unknown}</td>
                       <td className="p-3">{record.trackingStage ? tracking.stages[TRACKING_STAGES.indexOf(record.trackingStage)] ?? tracking.unknown : tracking.unknown}</td>
+                      {canReadPayments && <td className="p-3">
+                        {paymentSides.map(side => {
+                          const status = record[side === "incoming" ? "incomingPaymentStatus" : "outgoingPaymentStatus"];
+                          return status && <div key={side}>{payment[side]} · {paymentStateLabel(locale, status)}</div>;
+                        })}
+                      </td>}
                       <td className="p-3">
                         <span className="rounded-full bg-[var(--bg-subtle)] px-2 py-1 text-xs">
                           {record.mode === "historical_completed"

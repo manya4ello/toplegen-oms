@@ -193,6 +193,133 @@ persistenceDescribe('BUG-233 actual guarded company HTTP/PostgreSQL contract', (
     }
   }, 30000);
 
+  it.each(['', '/api/v1'])('persists and atomically replaces company addresses via %s/companies', async prefix => {
+    const path = prefix + '/companies';
+    const token = auth(prefix ? 'public' : 'writer');
+    const address = { addressType: 'billing', line1: '8 Example St', line2: 'Suite 2',
+      city: 'Haifa', postalCode: '001204', countryCode: 'IL' };
+    const key = randomUUID();
+    const post = (addresses: unknown) => request(app.getHttpServer()).post(path).set(token)
+      .set('Idempotency-Key', key).send({ ...fullInput, addresses });
+    await post([{ ...address, postalCode: 1204 }]).expect(400).expect(({ body }) =>
+      expect(body).toMatchObject({ code: 'COMPANY_ADDRESSES_INVALID', field: 'addresses[0].postalCode' }));
+    const create = await post([{ ...address, countryCode: 'il' }]).expect(prefix ? 200 : 201);
+    if (prefix) await post([]).expect(409);
+    const id = create.body.company.id;
+    expect(create.body.company.addresses).toEqual([address]);
+    const stored = async () => (await scoped(() => prisma.crmCompany.findFirstOrThrow({ where: { id } }))).addressesJson;
+    expect(await stored()).toEqual([address]);
+    const patch = (body: object) => request(app.getHttpServer()).patch(path + '/' + id)
+      .set(token).set('Idempotency-Key', randomUUID()).send(body);
+    const second = { addressType: 'delivery', line1: '7 Example St', city: 'Eilat', countryCode: 'IL' };
+    const revised = [{ ...address, line1: '12 Example St' }, second];
+    await patch({ addresses: revised }).expect(200);
+    await patch({ notes: 'Keep address list' }).expect(200);
+    expect(await stored()).toEqual(revised);
+    for (const addresses of [null, {}, [address, { ...second, line1: '' }], [{ ...address, zipcode: 'lost' }]]) {
+      await patch({ addresses, notes: 'Must not save' }).expect(400).expect(({ body }) =>
+        expect(body.code).toBe('COMPANY_ADDRESSES_INVALID'));
+    }
+    await request(app.getHttpServer()).get(path + '/' + id).set(token).expect(200).expect(({ body }) =>
+      expect(body.company).toMatchObject({ notes: 'Keep address list', addresses: revised }));
+    await patch({ addresses: [] }).expect(200);
+    expect(await stored()).toEqual([]);
+  });
+
+  it('offers active coworkers and enforces tenant and assignment boundaries on company writes', async () => {
+    const other = randomUUID();
+    const disabled = randomUUID();
+    const ai = randomUUID();
+    const service = randomUUID();
+    const portal = randomUUID();
+    const legacyPortal = randomUUID();
+    const excluded = [other, disabled, ai, service, portal, legacyPortal];
+    await tenantContext.runUnscoped(async () => {
+      await prisma.authUser.createMany({
+        data: excluded.map((id) => ({
+          id,
+          tenantId: id === other ? otherTenantId : tenantId,
+          login: id + '@example.test',
+          displayName: 'Directory boundary',
+          isActive: id !== disabled,
+          principalType: id === ai ? 'ai' : id === service ? 'service' : 'human',
+          portalRole: id === portal ? 'viewer' : null,
+          rolesJson: id === legacyPortal ? ['customer_viewer'] : [],
+        })),
+      });
+    });
+    const server = app.getHttpServer();
+    await request(server).get('/companies/manager-options').set(auth('reader')).expect(403);
+    const hidden = await request(server)
+      .get('/companies/manager-options?q=boundary')
+      .set(auth('writer'))
+      .expect(200);
+    expect(hidden.body.items).toEqual([]);
+    const own = await request(server).get('/companies/manager-options').set(auth('assigned')).expect(200);
+    expect(own.body).toEqual({
+      selfOnly: true,
+      items: [{ id: actor.id, displayName: actor.displayName, position: null }],
+    });
+    const options = await request(server)
+      .get('/companies/manager-options?q=unassigned')
+      .set(auth('writer'))
+      .expect(200);
+    expect(options.body.items).toEqual([
+      { id: unassignedActorId, displayName: 'Unassigned Fixture', position: null },
+    ]);
+
+    const created = await request(server)
+      .post('/companies')
+      .set(auth('assigned'))
+      .send({ ...fullInput, managerUserId: null })
+      .expect(201);
+    const id = created.body.company.id;
+    const path = '/companies/' + id;
+    expect(created.body.company).toMatchObject({ managerUserId: actor.id, manager: actor.displayName });
+    await request(server).get(path).set(auth('assigned')).expect(200);
+    await request(server)
+      .patch(path)
+      .set(auth('unassigned'))
+      .send({ managerUserId: unassignedActorId })
+      .expect(404);
+    await request(server)
+      .patch(path)
+      .set(auth('reader'))
+      .send({ managerUserId: unassignedActorId })
+      .expect(403);
+    await request(server)
+      .patch(path)
+      .set(auth('assigned'))
+      .send({ managerUserId: unassignedActorId })
+      .expect(403);
+    await request(server).patch(path).set(auth('assigned')).send({ managerUserId: null }).expect(403);
+    for (const managerUserId of excluded) {
+      await request(server).patch(path).set(auth('writer')).send({ managerUserId }).expect(400);
+    }
+    await request(server).get(path).set(auth('assigned')).expect(200);
+    await request(server)
+      .patch(path)
+      .set(auth('writer'))
+      .send({ managerUserId: unassignedActorId, manager: 'Untrusted display value' })
+      .expect(200);
+    const reassigned = await request(server).get(path).set(auth('unassigned')).expect(200);
+    expect(reassigned.body.company).toMatchObject({
+      managerUserId: unassignedActorId,
+      manager: 'Unassigned Fixture',
+    });
+    await request(server).get(path).set(auth('assigned')).expect(404);
+    await request(server).patch(path).set(auth('writer')).send({ managerUserId: null }).expect(200);
+    await request(server).get(path).set(auth('unassigned')).expect(404);
+    expect(
+      await scoped(() =>
+        prisma.crmCompany.findFirstOrThrow({
+          where: { id },
+          select: { managerUserId: true, managerName: true },
+        }),
+      ),
+    ).toEqual({ managerUserId: null, managerName: '' });
+  });
+
   it('preserves omitted fields, role rows and portal memberships through partial HTTP edits and cold reload', async () => {
     const before = await snapshot();
     const original = await detail();

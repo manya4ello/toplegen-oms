@@ -1,3 +1,4 @@
+import { DirectTradeDraftService } from './direct-trade-draft.service';
 import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -2166,6 +2167,7 @@ describe('external supplier purchase order import on real PostgreSQL', () => {
           const module = await Test.createTestingModule({
             controllers: [ProcurementController],
             providers: [
+              { provide: DirectTradeDraftService, useValue: {} },
               ...controllerPorts.map((port) => ({
                 provide: port,
                 useValue:

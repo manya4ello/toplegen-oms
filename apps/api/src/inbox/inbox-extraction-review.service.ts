@@ -90,7 +90,12 @@ export class InboxExtractionReviewService {
     private readonly settings: EmailExtractionSettingsService,
   ) {}
 
-  async fenceActionLookup(tx: Db, threadId: string, messageId: string, actor: AuthUser): Promise<void> {
+  async fenceActionLookup(
+    tx: Db,
+    threadId: string,
+    messageId: string,
+    actor: AuthUser,
+  ): Promise<void> {
     this.basePermissions(actor, false);
     const currentActor = await this.authority(tx, actor, false);
     await this.context(tx, threadId, messageId, currentActor);
@@ -107,14 +112,33 @@ export class InboxExtractionReviewService {
   ): Promise<ExtractionActionSourceFence> {
     this.basePermissions(actor, write);
     const currentActor = await this.authority(tx, actor, write);
-    const { snapshot, job } = await this.context(tx, threadId, messageId, currentActor);
-    if (write) await this.access.requireThreadCapability(currentActor, threadId, 'manage', tx);
+    const { snapshot, job } = await this.context(
+      tx,
+      threadId,
+      messageId,
+      currentActor,
+    );
+    if (write)
+      await this.access.requireThreadCapability(
+        currentActor,
+        threadId,
+        'manage',
+        tx,
+      );
     await tx.$queryRaw`SELECT id FROM email_extraction_reviews WHERE "tenantId"=${actor.tenantId} AND "jobId"=${job.id}::uuid AND id=${reviewId}::uuid FOR UPDATE`;
     const review = await tx.emailExtractionReview.findFirst({
       where: { tenantId: actor.tenantId, jobId: job.id, id: reviewId },
     });
-    if (!review) throw new NotFoundException('Retained extraction review not found');
-    return { tx, actor: currentActor, snapshot, job, review, ...this.decode(review, job) };
+    if (!review)
+      throw new NotFoundException('Retained extraction review not found');
+    return {
+      tx,
+      actor: currentActor,
+      snapshot,
+      job,
+      review,
+      ...this.decode(review, job),
+    };
   }
 
   async assertActionSourceCurrent(
@@ -128,7 +152,8 @@ export class InboxExtractionReviewService {
   ): Promise<void> {
     const { tx, actor, snapshot, job, review, original } = fence;
     if (
-      job.status !== 'completed' || job.generation !== expected.expectedGeneration ||
+      job.status !== 'completed' ||
+      job.generation !== expected.expectedGeneration ||
       review.generation !== job.generation ||
       review.revision !== expected.expectedReviewRevision ||
       review.originalSnapshotHash !== expected.expectedOriginalHash ||
@@ -137,15 +162,27 @@ export class InboxExtractionReviewService {
       sourceOf(original).sourceHash !== snapshot.sourceHash ||
       ('provenance' in original && original.provenance === 'legacy'
         ? !this.sameSource(job, snapshot)
-        : review.sourceSchemaVersion !== snapshot.sourceSchemaVersion || job.sourceContentHash !== snapshot.sourceHash) ||
-      !same(job.items.map((item) => item.id).sort(), original.items.map((item) => item.id).sort())
-    ) throw this.conflict('EMAIL_ACTION_SOURCE_CHANGED');
+        : review.sourceSchemaVersion !== snapshot.sourceSchemaVersion ||
+          job.sourceContentHash !== snapshot.sourceHash) ||
+      !same(
+        job.items.map((item) => item.id).sort(),
+        original.items.map((item) => item.id).sort(),
+      )
+    )
+      throw this.conflict('EMAIL_ACTION_SOURCE_CHANGED');
     await this.verifyBytes(tx, snapshot, original, actor);
   }
 
-  async assertActionWriteAuthority(fence: ExtractionActionSourceFence): Promise<void> {
+  async assertActionWriteAuthority(
+    fence: ExtractionActionSourceFence,
+  ): Promise<void> {
     this.basePermissions(fence.actor, true);
-    await this.access.requireThreadCapability(fence.actor, fence.snapshot.threadId, 'manage', fence.tx);
+    await this.access.requireThreadCapability(
+      fence.actor,
+      fence.snapshot.threadId,
+      'manage',
+      fence.tx,
+    );
   }
 
   async getReview(
@@ -1354,48 +1391,49 @@ export class InboxExtractionReviewService {
       })),
     );
     const originalItems = await Promise.all(
-      original.items.map(async (item) => {
-        const candidates = await Promise.all(
-          (item.matchingReceipt?.candidates ?? []).map(async (saved) => {
-            const current = await tx.catalogProduct.findFirst({
-              where: { tenantId: actor.tenantId, id: saved.id, isActive: true },
-              select: { id: true, defaultName: true, internalCode: true },
-            });
-            return current
-              ? {
-                  id: current.id,
-                  defaultName: current.defaultName,
-                  internalCode: current.internalCode,
-                  score: saved.score,
-                  matchedBy: saved.matchedBy,
-                  matchKind: saved.matchKind,
-                  matchConfidence: saved.matchConfidence,
-                }
-              : null;
-          }),
-        );
-        const product = item.matchedProductId
-          ? await tx.catalogProduct.findFirst({
-              where: {
-                tenantId: actor.tenantId,
-                id: item.matchedProductId,
-                isActive: true,
-              },
-              select: { id: true, defaultName: true },
-            })
-          : null;
-        const {
-          matchingReceipt: _receipt,
-          matchedProductId: _id,
-          ...facts
-        } = item;
-        return {
-          ...facts,
-          matchedProduct: product,
-          candidates: candidates.filter((c) => c !== null),
-          matching: item.matchingReceipt?.matching ?? null,
-        };
-      }),
+      original.items.map(
+        async ({ matchingReceipt, matchedProductId, ...facts }) => {
+          const candidates = await Promise.all(
+            (matchingReceipt?.candidates ?? []).map(async (saved) => {
+              const current = await tx.catalogProduct.findFirst({
+                where: {
+                  tenantId: actor.tenantId,
+                  id: saved.id,
+                  isActive: true,
+                },
+                select: { id: true, defaultName: true, internalCode: true },
+              });
+              return current
+                ? {
+                    id: current.id,
+                    defaultName: current.defaultName,
+                    internalCode: current.internalCode,
+                    score: saved.score,
+                    matchedBy: saved.matchedBy,
+                    matchKind: saved.matchKind,
+                    matchConfidence: saved.matchConfidence,
+                  }
+                : null;
+            }),
+          );
+          const product = matchedProductId
+            ? await tx.catalogProduct.findFirst({
+                where: {
+                  tenantId: actor.tenantId,
+                  id: matchedProductId,
+                  isActive: true,
+                },
+                select: { id: true, defaultName: true },
+              })
+            : null;
+          return {
+            ...facts,
+            matchedProduct: product,
+            candidates: candidates.filter((c) => c !== null),
+            matching: matchingReceipt?.matching ?? null,
+          };
+        },
+      ),
     );
     const historyWhere: Prisma.EmailExtractionReviewRevisionWhereInput = {
       tenantId: actor.tenantId,

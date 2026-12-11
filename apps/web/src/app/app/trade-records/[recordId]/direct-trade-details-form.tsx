@@ -1,5 +1,7 @@
 'use client';
 
+import { DirectoryField, DeliveryTermsField } from '@/components/directory-field';
+
 import { useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { Button } from '@/components/button';
@@ -106,14 +108,14 @@ export function DirectTradeDetailsForm({ record }: { record: DirectTradeRecordIt
           <option value="">{tracking.unknown}</option>{TRACKING_STAGES.map((stage, stageIndex) => <option key={stage} value={stage}>{tracking.stages[stageIndex]}</option>)}
         </select> : field === 'notes' ? <textarea rows={3} className={inputClass} style={inputStyle} value={fields[field]} maxLength={LIMITS[index]}
           disabled={busy || !!pending || stale} onChange={event => setFields(value => ({ ...value, [field]: event.target.value }))} />
+          : field === 'incoterm' ? <DeliveryTermsField value={fields.incoterm} disabled={busy || !!pending || stale} onChange={incoterm => setFields(value => ({ ...value, incoterm }))} />
           : <input className={inputClass} style={inputStyle} type={field.endsWith('Date') ? 'date' : 'text'} value={fields[field]} maxLength={LIMITS[index]}
             disabled={busy || !!pending || stale} onChange={event => setFields(value => ({ ...value, [field]: event.target.value }))} />}
       </label>)}</div>
       {canCompleteSale && <div className="grid gap-3 sm:grid-cols-2">
         <label className="block text-xs"><span className="mb-1 block">{c.amount}</span><input className={inputClass} style={inputStyle} type="text" inputMode="decimal" value={saleAmount} maxLength={19}
           disabled={busy || !!pending || stale} onChange={event => setSaleAmount(event.target.value)} /></label>
-        <label className="block text-xs"><span className="mb-1 block">{c.currency}</span><input className={inputClass} style={inputStyle} type="text" value={saleCurrency} maxLength={3}
-          readOnly={!!record.saleCurrencyCode} disabled={busy || !!pending || stale} onChange={event => setSaleCurrency(event.target.value)} /></label>
+        <label className="block text-xs"><span className="mb-1 block">{c.currency}</span><DirectoryField kind="currency" value={saleCurrency} onChange={next => setSaleCurrency(next)} label={c.currency} disabled={busy || !!pending || stale || !!record.saleCurrencyCode} /></label>
       </div>}
       <label className="block text-xs"><span className="mb-1 block">{c.reason}</span><textarea className={inputClass} style={inputStyle} rows={2} value={reason} required minLength={5} maxLength={1000}
         disabled={busy || !!pending || stale} onChange={event => setReason(event.target.value)} /></label>

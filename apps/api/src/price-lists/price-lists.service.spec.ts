@@ -143,6 +143,38 @@ function sparseWorkbook(sheetXml: string): Buffer {
   return Buffer.concat([...locals, central, end]);
 }
 
+describe('supplier spreadsheet validity', () => {
+  it('preserves inclusive calendar days, typed dates and ISO instants while rejecting invalid or reversed tiers', async () => {
+    const { service } = createHarness();
+    const rows = new ExcelJS.Workbook();
+    rows.addWorksheet('Prices').addRows([
+      ['SKU', 'Product', 'From', 'Price', 'Start', 'End'],
+      ['ISO', 'Example', 1, 12, '2028-02-29', '2028-02-29'],
+      ['EXCEL', 'Example', 1, 12, new Date('2027-12-31'), new Date('2027-12-31')],
+      ['STAMP', 'Example', 1, 12, '2027-12-31T10:00:00+02:00', '2027-12-31T12:00:00Z'],
+      ['LOCALE', 'Example', 1, 12, '12/15/2027', '31/12/2027'],
+      ['OPEN', 'Example', 1, 12, null, null],
+      ['BAD', 'Example', 1, 12, '2027-02-29', '2027-03-01'],
+      ['BAD', 'Example', 5, 10, null, null],
+      ['TEXT', 'Example', 1, 12, null, 'does not expire'],
+      ['REVERSED', 'Example', 1, 12, '2027-03-02', '2027-03-01'],
+    ]);
+    const result = await service.parseFile(Buffer.from(await rows.xlsx.writeBuffer()), 'validity.xlsx', {
+      headerRow: 1, dataStartRow: 2, supplierCode: 'A', productName: 'B', unitPrice: null, currencyCode: 'USD',
+      moq: null, leadTimeDays: null, effectiveFromCol: 'E', effectiveUntilCol: 'F',
+      priceTiers: { layout: 'rows', mode: 'all_units', columns: [{ quantity: 'C', price: 'D' }] },
+    });
+    expect(result.validRows.map(row => [row.supplierCode, row.effectiveFrom?.toISOString(), row.effectiveUntil?.toISOString()])).toEqual([
+      ['ISO', '2028-02-29T00:00:00.000Z', '2028-02-29T23:59:59.999Z'],
+      ['EXCEL', '2027-12-31T00:00:00.000Z', '2027-12-31T23:59:59.999Z'],
+      ['STAMP', '2027-12-31T08:00:00.000Z', '2027-12-31T12:00:00.000Z'],
+      ['LOCALE', '2027-12-15T00:00:00.000Z', '2027-12-31T23:59:59.999Z'],
+      ['OPEN', undefined, undefined],
+    ]);
+    expect(result.errorRows.map(row => row.rowNumber).sort()).toEqual([10, 7, 8, 9].sort());
+  });
+});
+
 describe('Price-list persisted and native admission (BUG-167 U7)', () => {
   it('rejects invalid direct service intake before any durable mutation or audit', async () => {
     const { service, prisma, audit } = createHarness();

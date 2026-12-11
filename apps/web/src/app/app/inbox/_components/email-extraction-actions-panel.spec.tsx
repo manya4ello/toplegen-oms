@@ -77,6 +77,19 @@ describe('reviewed email action commands', () => {
   });
 });
 
+it.each([['en', 'Technical ID'], ['ru', 'Технический ID'], ['he', 'מזהה טכני']] as const)(
+  'uses only visible employee choices for a %s RFQ effect', (locale, technical) => {
+    const visible = '00000000-0000-4000-a000-000000000111';
+    const withheld = '00000000-0000-4000-a000-000000000222';
+    const html = renderToStaticMarkup(<ActionChanges locale={locale} users={[{ id: visible, label: 'Visible buyer' }]}
+      value={{ kind: 'rfq.create', effects: { handoff: { fromUserId: withheld, toUserId: visible } } }} />);
+    expect(html).toContain('Visible buyer');
+    expect(html).toContain(technical);
+    for (const id of [visible, withheld]) {
+      expect(html).toContain(`<bdi dir="ltr">${id}</bdi></details>`);
+    }
+  });
+
 describe('reviewed email action panel: separate consent, one write per stage, recovery by reading', () => {
   const endpoint = '/api/proxy/inbox/threads/t/messages/m/extraction';
   const c = extractionActionsCopy.en;

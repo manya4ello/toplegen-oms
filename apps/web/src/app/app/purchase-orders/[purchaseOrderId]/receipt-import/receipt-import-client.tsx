@@ -2,9 +2,14 @@
 
 import { useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
+import { AutocompleteSelect } from '@/components/autocomplete-select';
+import type { SalesOrderListItem } from '@/lib/domain';
 import type { Locale } from '@/lib/i18n';
+import { documentFields, receiptDocumentCopy, ReceiptDocumentDetails, type ReceiptDocument } from '../receipt-document';
 
 type Mapping = {
+  quantityPart?: { reference: string; quantity: string };
+  sourceRows?: number[];
   inspectionRequired?: true;
   supplierCode: string | null;
   internalSku: string | null;
@@ -17,6 +22,7 @@ type Mapping = {
 };
 
 type PreviewRow = {
+  sourceQuantity?: string;
   rowNumber: number;
   supplierCode: string;
   internalSku: string;
@@ -50,6 +56,9 @@ type Preview = {
 };
 
 type Result = {
+  quantityPart?: { reference: string; quantity: string; sourceQuantity: string };
+  sourceRows?: number[];
+  document?: ReceiptDocument;
   appliedRows: number;
   appliedQuantity: string;
   replayed: boolean;
@@ -162,6 +171,12 @@ function rowMessage(message: string, locale: Locale): string {
   return ROW_MESSAGE_TRANSLATIONS[locale][message] ?? message;
 }
 
+function salesOrderOptions(data: unknown) {
+  return (data as { items: SalesOrderListItem[] }).items.map((order) => ({
+    value: order.id, label: [order.orderNo, order.customerCompanyName].join(' · '),
+  }));
+}
+
 function nullableColumn(value: string): string | null {
   const normalized = value.trim().toUpperCase();
   return normalized || null;
@@ -193,6 +208,11 @@ async function readError(response: Response, fallback: string, locale: Locale, o
   try {
     const payload = await response.json() as { code?: string; message?: string | string[] };
     if (payload.code) onCode?.(payload.code);
+    if (payload.code === 'PO_RECEIPT_ROWS_OVERLAP') return receiptDocumentCopy[locale].overlap;
+    if (payload.code === 'PO_RECEIPT_PART_INVALID') return receiptDocumentCopy[locale].invalidPart;
+    if (payload.code === 'PO_RECEIPT_PART_EXCEEDED') return receiptDocumentCopy[locale].exceeded;
+    if (payload.code === 'PO_RECEIPT_PART_CHANGED') return receiptDocumentCopy[locale].changed;
+    if (payload.code === 'PO_RECEIPT_ROWS_INVALID') return receiptDocumentCopy[locale].invalidRows;
     if (payload.code && ERROR_COPY[locale][payload.code]) return ERROR_COPY[locale][payload.code]!;
     return Array.isArray(payload.message) ? payload.message.join(' ') : payload.message || fallback;
   } catch {
@@ -204,19 +224,27 @@ export function PurchaseOrderReceiptImportClient({
   purchaseOrderId,
   purchaseOrderNo,
   supplierName,
+  canLinkSalesOrder = false,
   locale,
 }: {
   purchaseOrderId: string;
   purchaseOrderNo: string;
   supplierName: string;
+  canLinkSalesOrder?: boolean;
   locale: Locale;
 }) {
   const c = COPY[locale];
   const [file, setFile] = useState<File | null>(null);
+  const [split, setSplit] = useState(false);
+  const [partRef, setPartRef] = useState('');
+  const [partQty, setPartQty] = useState('');
+  const [rowSelection, setRowSelection] = useState('');
   const [mapping, setMapping] = useState({ supplierCode: '', internalSku: '', quantity: '', serialNumber: '', batchNumber: '', condition: '', headerRow: 1, dataStartRow: 2 });
   const [preview, setPreview] = useState<Preview | null>(null);
   const [result, setResult] = useState<Result | null>(null);
   const [location, setLocation] = useState('Main');
+  const [document, setDocument] = useState<ReceiptDocument>({});
+  const dc = receiptDocumentCopy[locale];
   const [note, setNote] = useState('');
   const [acknowledged, setAcknowledged] = useState(false);
   const [busy, setBusy] = useState<'preview' | 'confirm' | null>(null);
@@ -235,6 +263,23 @@ export function PurchaseOrderReceiptImportClient({
       quantity: mapping.quantity.trim().toUpperCase(), serialNumber: nullableColumn(mapping.serialNumber), batchNumber: nullableColumn(mapping.batchNumber), condition: nullableColumn(mapping.condition),
       headerRow: mapping.headerRow, dataStartRow: mapping.dataStartRow,
     };
+    if (rowSelection.trim()) {
+      const rows = rowSelection.split(',').map((part) => /^\d+$/.test(part.trim()) ? Number(part.trim()) : NaN);
+      if (rows.length > 2000 || rows.some((n) => !Number.isSafeInteger(n) || n < mapped.dataStartRow) || new Set(rows).size !== rows.length) {
+        setError(dc.invalidRows);
+        setBusy(null);
+        return;
+      }
+      mapped.sourceRows = rows;
+    }
+    if (split) {
+      if (mapped.sourceRows?.length !== 1 || !partQty.trim() || !partRef.trim()) {
+        setError(dc.invalidPart);
+        setBusy(null);
+        return;
+      }
+      mapped.quantityPart = { reference: partRef.trim(), quantity: partQty.trim() };
+    }
     form.set('mappingJson', JSON.stringify(mapped));
     try {
       previewKey.current ??= crypto.randomUUID();
@@ -255,7 +300,7 @@ export function PurchaseOrderReceiptImportClient({
       const response = await fetch(`/api/proxy/purchase-orders/${purchaseOrderId}/receipt-imports/${preview.importId}/confirm`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Idempotency-Key': (confirmKey.current ??= crypto.randomUUID()) },
-        body: JSON.stringify({ previewHash: preview.previewHash, acknowledgeExcludedRows: acknowledged, location: location.trim(), note: note.trim() || undefined }),
+        body: JSON.stringify({ previewHash: preview.previewHash, acknowledgeExcludedRows: acknowledged, location: location.trim(), note: note.trim() || undefined, document: Object.keys(document).length ? document : undefined }),
       });
       if (!response.ok) {
         const message = await readError(response, c.error, locale, (code) => {
@@ -285,8 +330,11 @@ export function PurchaseOrderReceiptImportClient({
 
       <section className="rounded-lg border border-slate-200 bg-white p-5 md:p-6">
         <h2 className="text-lg font-semibold">{c.source}</h2>
-        <div className="mt-4 grid gap-4 lg:grid-cols-[minmax(16rem,1.4fr)_repeat(5,minmax(6rem,0.55fr))]">
-          <label className="text-sm font-medium text-slate-700 lg:row-span-2">{c.file}<input aria-label={c.file} type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" className={`${fieldClass} file:mr-3 file:border-0 file:bg-transparent file:font-medium`} onChange={(event) => { setFile(event.target.files?.[0] ?? null); previewKey.current = null; confirmKey.current = null; }} /></label>
+        <fieldset disabled={busy !== null} onChange={() => {
+          setPreview(null); setResult(null); setAcknowledged(false); setDocument({});
+          previewKey.current = null; confirmKey.current = null;
+        }} className="mt-4 grid gap-4 lg:grid-cols-[minmax(16rem,1.4fr)_repeat(5,minmax(6rem,0.55fr))]">
+          <label className="text-sm font-medium text-slate-700 lg:row-span-2">{c.file}<input aria-label={c.file} disabled={busy !== null} type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" className={`${fieldClass} file:mr-3 file:border-0 file:bg-transparent file:font-medium`} onChange={(event) => { setFile(event.target.files?.[0] ?? null); setRowSelection(''); setPartRef(''); setPartQty(''); setSplit(false); setDocument({}); setNote(''); setPreview(null); setResult(null); previewKey.current = null; confirmKey.current = null; }} /></label>
           {([
             ['supplierCode', c.supplier],
             ['internalSku', c.sku],
@@ -299,7 +347,20 @@ export function PurchaseOrderReceiptImportClient({
           ))}
           <label className="text-sm font-medium text-slate-700">{c.header}<input aria-label={c.header} type="number" min={1} value={mapping.headerRow} className={fieldClass} onChange={(event) => { previewKey.current = null; confirmKey.current = null; setMapping((old) => ({ ...old, headerRow: Number(event.target.value) })); }} /></label>
           <label className="text-sm font-medium text-slate-700">{c.start}<input aria-label={c.start} type="number" min={2} value={mapping.dataStartRow} className={fieldClass} onChange={(event) => { previewKey.current = null; confirmKey.current = null; setMapping((old) => ({ ...old, dataStartRow: Number(event.target.value) })); }} /></label>
-        </div>
+          <label className="grid gap-1 text-sm font-medium lg:col-span-full">{dc.sourceRows}
+            <input value={rowSelection} maxLength={12000} aria-describedby="receipt-source-rows-hint" className={fieldClass}
+              onChange={(event) => setRowSelection(event.target.value)} />
+          </label>
+          <p id="receipt-source-rows-hint" className="text-sm text-[var(--text-2)] lg:col-span-full">{dc.rowsHint}</p>
+          <label className="flex items-center gap-2 text-sm lg:col-span-full">
+            <input type="checkbox" checked={split} onChange={event => setSplit(event.target.checked)} />{dc.split}
+          </label>
+          {split && <div className="grid gap-2 sm:grid-cols-2 lg:col-span-full">
+            <p className="text-sm text-[var(--text-2)] sm:col-span-2">{dc.partHint}</p>
+            <label className="grid gap-1 text-sm">{dc.partRef}<input className={fieldClass} value={partRef} maxLength={100} onChange={event => setPartRef(event.target.value)} /></label>
+            <label className="grid gap-1 text-sm">{dc.partQty}<input inputMode="decimal" className={fieldClass} value={partQty} maxLength={32} onChange={event => setPartQty(event.target.value)} /></label>
+          </div>}
+        </fieldset>
         <button type="button" disabled={!file || busy !== null} onClick={runPreview} className="mt-5 rounded-md bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300">{busy === 'preview' ? c.previewing : c.preview}</button>
       </section>
 
@@ -316,6 +377,7 @@ export function PurchaseOrderReceiptImportClient({
             preview.mapping.batchNumber && `${c.batch} ${preview.mapping.batchNumber}`,
             preview.mapping.condition && `${c.condition} ${preview.mapping.condition}`,
           ].filter(Boolean).join(' · ')}</p>
+          {preview.mapping.quantityPart && <p className="mt-2 text-sm">{dc.partRef} · <bdi>{preview.mapping.quantityPart.reference}</bdi> · {dc.partQty} · <bdi>{preview.mapping.quantityPart.quantity} {dc.of} {preview.rows[0]?.sourceQuantity}</bdi></p>}
           <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-5">
             {([['matched', c.matched], ['unmatched', c.unmatched], ['duplicate', c.duplicate], ['invalid', c.invalid], ['excluded', c.excluded]] as const).map(([key, label]) => <div key={key} className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2"><p className="text-xs text-slate-500">{label}</p><p className="text-xl font-semibold">{preview.counts[key]}</p></div>)}
           </div>
@@ -330,6 +392,24 @@ export function PurchaseOrderReceiptImportClient({
         <section className="rounded-lg border border-slate-200 bg-white p-5 md:p-6">
           <h2 className="text-lg font-semibold">{c.confirm}</h2>
           <div className="mt-4 grid gap-4 md:grid-cols-2"><label className="text-sm font-medium text-slate-700">{c.location}<input aria-label={c.location} value={location} className={fieldClass} onChange={(event) => setLocation(event.target.value)} /></label><label className="text-sm font-medium text-slate-700">{c.note}<input aria-label={c.note} value={note} className={fieldClass} onChange={(event) => setNote(event.target.value)} /></label></div>
+          <fieldset disabled={busy !== null} className="mt-5">
+            <legend className="text-base font-semibold">{dc.heading}</legend>
+            <p className="text-sm text-[var(--text-2)]">{dc.scope}</p>
+            <div className="mt-3 grid gap-3 md:grid-cols-2">
+              {documentFields.map((key) => <label key={key} className="grid gap-1 text-sm font-medium">
+                {dc[key]}<input type={key === 'receivedOn' ? 'date' : 'text'} maxLength={250} value={document[key] ?? ''}
+                  className="min-w-0 rounded-md border border-[var(--border-2)] bg-[var(--bg-surface)] px-3 py-2 text-[var(--text-1)] focus-visible:outline-[var(--accent-border)]"
+                  onChange={(event) => setDocument({ ...document, [key]: event.target.value })} />
+              </label>)}
+              {canLinkSalesOrder && <div className="grid gap-1 text-sm font-medium">
+                <label htmlFor="receipt-sales-order">{dc.link}</label>
+                <AutocompleteSelect inputId="receipt-sales-order" endpoint="/api/proxy/sales-orders?limit=50" mapResponse={salesOrderOptions}
+                  value={document.linkedSalesOrderId ?? ''} onChange={(id) => setDocument({ ...document, linkedSalesOrderId: id || undefined })}
+                  placeholder={dc.search} clearLabel={dc.clear} loadingLabel={dc.loading} noResultsLabel={dc.empty}
+                  typeToSearchLabel={dc.search} errorLabel={dc.unavailable} />
+              </div>}
+            </div>
+          </fieldset>
           {preview.counts.excluded > 0 && <label className="mt-4 flex items-start gap-3 rounded-md border border-amber-200 bg-amber-50 px-4 py-3 text-sm leading-6 text-amber-950"><input aria-label={c.acknowledge} type="checkbox" checked={acknowledged} onChange={(event) => setAcknowledged(event.target.checked)} className="mt-1 h-4 w-4" /><span>{c.acknowledge}</span></label>}
           <button type="button" disabled={preview.counts.matched === 0 || !location.trim() || (preview.counts.excluded > 0 && !acknowledged) || busy !== null} onClick={confirm} className="mt-5 rounded-md bg-slate-950 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:bg-slate-300">{busy === 'confirm' ? c.applying : c.apply}</button>
         </section>
@@ -339,13 +419,16 @@ export function PurchaseOrderReceiptImportClient({
         <h2 className={`text-xl font-semibold ${result.reversal ? '' : 'text-emerald-950'}`}>{result.reversal ? c.reversed : c.done}</h2>
         {result.reversal && <p className="mt-2 text-sm leading-6">{c.reversedInfo}</p>}
         <p className={`mt-2 text-sm ${result.reversal ? 'text-[var(--text-2)]' : 'text-emerald-900'}`}>{(result.reversal ? c.originalResult : c.result).replace('{rows}', String(result.appliedRows)).replace('{qty}', String(result.appliedQuantity))}</p>
+        {result.sourceRows && <p className="mt-2 break-words text-sm">{dc.sourceRows} · <bdi>{result.sourceRows.join(', ')}</bdi></p>}
+        {result.quantityPart && <p className="mt-2 text-sm">{dc.partRef} · <bdi>{result.quantityPart.reference}</bdi> · <bdi>{result.quantityPart.quantity} {dc.of} {result.quantityPart.sourceQuantity}</bdi></p>}
+        <ReceiptDocumentDetails document={result.document} locale={locale} />
         {result.reversal && <dl className="mt-3 grid gap-2 text-sm">
           <div><dt className="font-medium">{c.reason}</dt><dd className="break-words">{result.reversal.reason}</dd></div>
           <div><dt className="font-medium">{c.reversedAt}</dt><dd><time dateTime={result.reversal.reversedAt}>{new Date(result.reversal.reversedAt).toLocaleString(locale)}</time></dd></div>
         </dl>}
         <div className="mt-4 flex flex-wrap gap-3">
           <Link href={`/app/purchase-orders/${purchaseOrderId}${result.reversal ? '#receipt-import-history-heading' : ''}`} className={`rounded-md px-4 py-2 text-sm font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-border)] ${result.reversal ? 'bg-[var(--accent-tint)] text-[var(--accent)]' : 'bg-emerald-800 text-white'}`}>{result.reversal ? c.history : purchaseOrderNo}</Link>
-          <button type="button" onClick={() => { setPreview(null); setResult(null); setFile(null); previewKey.current = null; confirmKey.current = null; }} className={`rounded-md border px-4 py-2 text-sm font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-border)] ${result.reversal ? 'border-[var(--border-2)] bg-[var(--bg-surface)] text-[var(--text-1)]' : 'border-emerald-300 bg-white text-emerald-900'}`}>{c.retry}</button>
+          <button type="button" onClick={() => { setPreview(null); setResult(null); setFile(null); setDocument({}); setNote(''); previewKey.current = null; confirmKey.current = null; }} className={`rounded-md border px-4 py-2 text-sm font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-border)] ${result.reversal ? 'border-[var(--border-2)] bg-[var(--bg-surface)] text-[var(--text-1)]' : 'border-emerald-300 bg-white text-emerald-900'}`}>{c.retry}</button>
         </div>
       </section>}
     </div>

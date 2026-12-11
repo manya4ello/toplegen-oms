@@ -1,3 +1,4 @@
+import { supplierTierBasis } from './supplier-price-tiers';
 import { createHash, randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { AlertsService } from '../alerts/alerts.service';
@@ -50,6 +51,7 @@ describePostgres('purchase-order commitment PostgreSQL contract', () => {
   const offerIds = [randomUUID(), randomUUID(), randomUUID()];
   const offerLineIds = Array.from({ length: 4 }, () => randomUUID());
   const awardOperationId = randomUUID();
+  const graduatedBasis = supplierTierBasis({ mode: 'graduated', tiers: [{ fromQuantity: '1', unitPrice: '45' }, { fromQuantity: '6', unitPrice: '44.99' }] }, '6', 'EUR', 'USD', '1.2');
   const originalDatabaseUrl = process.env.DATABASE_URL;
   const originalDatabaseAutoConnect = process.env.DATABASE_AUTO_CONNECT;
 
@@ -352,7 +354,8 @@ describePostgres('purchase-order commitment PostgreSQL contract', () => {
         offerId: [offerIds[0], offerIds[0], offerIds[1], offerIds[2]][index]!,
         offerLineId: offerLineIds[index]!,
         quantity: quantities[index]!,
-        unitPrice: [50, 20, 45, 45][index]!,
+        unitPrice: index === 2 ? graduatedBasis.effectiveUnitPrice : [50, 20, 45, 45][index]!,
+        ...(index === 2 ? { tierPricingBasis: graduatedBasis } : {}),
         currency: ['USD', 'USD', 'EUR', 'EUR'][index]!,
         baseCurrency: 'USD',
         supplierName:
@@ -442,12 +445,41 @@ describePostgres('purchase-order commitment PostgreSQL contract', () => {
       ].sort(),
     );
     expect(rows.flatMap((row) => row.lines)).toHaveLength(4);
+    const tierOrder = rows.find(row => row.supplierCompanyId === supplierBId)!;
+    expect(tierOrder.totalAmount).toBe('EUR 269.99');
+    const tierLine = tierOrder.lines[0]!;
+    expect(tierLine.lineTotal.toFixed()).toBe('269.99');
+    expect(tierLine.unitCost.toFixed()).toBe('44.998333');
+    expect(tierLine.sourceEvidenceJson).toMatchObject({ tierPricingBasis: graduatedBasis });
+    await prisma.procSupplierOfferLine.update({ where: { id: tierLine.sourceOfferLineId! }, data: { unitPrice: '99', priceSchedule: { mode: 'all_units', tiers: [{ fromQuantity: '1', unitPrice: '99' }] } } });
+    const retained = await service.getWorkspace(tierOrder.id, actor);
+    expect(retained.lines[0]).toMatchObject({ tierPricingBasis: graduatedBasis, lineTotal: 'EUR 269.99' });
     expect(
       rows
         .flatMap((row) => row.lines)
         .reduce((sum, line) => sum + line.quantity.toNumber(), 0),
     ).toBe(28);
     expect(await prisma.task.count({ where: { tenantId, sourceType: 'purchase_order' } })).toBe(3);
+  });
+
+  it('only reprices an amended quantity on request, preserving the award, replay safety and entered price boundaries', async () => {
+    const po = await workspaceFor(supplierBId, 'EUR');
+    const line = po.lines[0]!;
+    const staff: AuthUser = { ...actor, permissions: [...actor.permissions, 'pricing.cost.read', 'pricing.supplier_terms.read'] };
+    const request = { paymentTerms: po.purchaseOrder.paymentTerms, incoterm: po.purchaseOrder.incoterm, expectedRevision: po.purchaseOrder.revision!,
+      reason: 'Accept supplier quantity and apply the awarded price grid', repriceLines: [{ lineId: line.id, quantity: '5' }] };
+    await expect(service.amend(po.purchaseOrder.id, request, actor, randomUUID())).rejects.toMatchObject({ status: 403 });
+    await expect(service.amend(po.purchaseOrder.id, { ...request, repriceLines: [{ lineId: line.id, quantity: '7' }] }, staff, randomUUID())).rejects.toMatchObject({ status: 409 });
+    const key = randomUUID();
+    const changed = await service.amend(po.purchaseOrder.id, request, staff, key);
+    expect(changed.lines[0]).toMatchObject({ quantity: 5, lineTotal: 'EUR 225.00', tierPricingBasis: { appliedTier: { fromQuantity: '1', unitPrice: '45' } } });
+    expect(changed.purchaseOrder.totalAmount).toBe('EUR 225.00');
+    expect((await service.amend(po.purchaseOrder.id, request, staff, key)).purchaseOrder.revision).toBe(changed.purchaseOrder.revision);
+    const award = await prisma.procDemandAward.findUniqueOrThrow({ where: { id: line.demandAwardId! } });
+    expect(award.tierPricingBasis).toEqual(graduatedBasis);
+    const restored = await service.amend(po.purchaseOrder.id, { ...request, expectedRevision: changed.purchaseOrder.revision!,
+      repriceLines: [{ lineId: line.id, quantity: '6' }] }, staff, randomUUID());
+    expect(restored.lines[0]?.lineTotal).toBe('EUR 269.99');
   });
 
   it('keeps partial confirmation exceptional, then creates one payable for full confirmation', async () => {

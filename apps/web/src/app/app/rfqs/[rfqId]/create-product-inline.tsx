@@ -1,5 +1,7 @@
 'use client';
 
+import { DirectoryField } from '@/components/directory-field';
+
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 
@@ -12,6 +14,8 @@ export function CreateProductInline({ onCreated }: { onCreated?: (productId: str
     defaultName: '',
     manufacturerPartNumber: '',
     manufacturer: '',
+    category: '',
+    brand: '',
     internalCode: '',
     baseUom: 'pcs',
   });
@@ -28,10 +32,10 @@ export function CreateProductInline({ onCreated }: { onCreated?: (productId: str
         body: JSON.stringify({
           defaultName: form.defaultName.trim(),
           internalCode: form.internalCode.trim() || form.defaultName.trim().slice(0, 20).toUpperCase().replace(/\s+/g, '-'),
-          brand: form.manufacturer.trim(),
+          brand: form.brand,
           manufacturer: form.manufacturer.trim(),
           manufacturerPartNumber: form.manufacturerPartNumber.trim() || undefined,
-          category: '',
+          category: form.category,
           baseUom: form.baseUom || 'pcs',
           isActive: true,
         }),
@@ -42,7 +46,7 @@ export function CreateProductInline({ onCreated }: { onCreated?: (productId: str
       }
       const data = await res.json() as { product?: { id: string } };
       setOpen(false);
-      setForm({ defaultName: '', manufacturerPartNumber: '', manufacturer: '', internalCode: '', baseUom: 'pcs' });
+      setForm({ defaultName: '', manufacturerPartNumber: '', manufacturer: '', category: '', brand: '', internalCode: '', baseUom: 'pcs' });
       if (onCreated && data.product?.id) {
         onCreated(data.product.id, form.defaultName.trim());
       }
@@ -74,8 +78,10 @@ export function CreateProductInline({ onCreated }: { onCreated?: (productId: str
           placeholder="Product name *" className="rounded-lg border border-amber-200 bg-white px-3 py-2 text-sm" />
         <input value={form.manufacturerPartNumber} onChange={(e) => setForm((c) => ({ ...c, manufacturerPartNumber: e.target.value }))}
           placeholder="MPN (manufacturer part number)" className="rounded-lg border border-amber-200 bg-white px-3 py-2 text-sm" />
-        <input value={form.manufacturer} onChange={(e) => setForm((c) => ({ ...c, manufacturer: e.target.value }))}
-          placeholder="Manufacturer" className="rounded-lg border border-amber-200 bg-white px-3 py-2 text-sm" />
+        <DirectoryField kind="manufacturer" value={form.manufacturer} onChange={next => setForm((c) => ({ ...c, manufacturer: next }))} label="Manufacturer" />
+        <DirectoryField kind="brand" value={form.brand} onChange={brand => setForm(c => ({ ...c, brand }))} label="Brand" />
+        <DirectoryField kind="category" value={form.category} onChange={category => setForm(c => ({ ...c, category }))} label="Category" />
+        <DirectoryField kind="unit" value={form.baseUom} onChange={baseUom => setForm(c => ({ ...c, baseUom }))} label="Unit" />
         <input value={form.internalCode} onChange={(e) => setForm((c) => ({ ...c, internalCode: e.target.value }))}
           placeholder="Internal code (auto)" className="rounded-lg border border-amber-200 bg-white px-3 py-2 text-sm" />
       </div>

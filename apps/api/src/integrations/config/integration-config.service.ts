@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service';
 import { ICountClient, normalizeICountCredentials } from '../icount/icount.client';
+import { configurationRevision } from '../sync/document-mirror-evidence';
 import { decryptCredentials, encryptCredentials } from './credentials.util';
 import {
   QB_ACCOUNT_FIELDS,
@@ -160,6 +161,7 @@ export class IntegrationConfigService {
   async getCredentials(
     tenantId: string,
     provider: IntegrationProvider,
+    captureRevision?: (revision: string) => void,
   ): Promise<ICountRawCredentials> {
     const row = await this.prisma.integrationConfig.findUnique({
       where: { tenantId_provider: { tenantId, provider } },
@@ -169,6 +171,7 @@ export class IntegrationConfigService {
       throw new NotFoundException(`No active integration config for provider=${provider}`);
     }
 
+    captureRevision?.(configurationRevision(row.id, row.credentialsJson));
     return decryptCredentials<ICountRawCredentials>(row.credentialsJson);
   }
 

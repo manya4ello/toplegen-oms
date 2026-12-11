@@ -1,5 +1,7 @@
 'use client';
 
+import { DirectoryField } from '@/components/directory-field';
+
 import { useId, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -281,18 +283,7 @@ export function ContractForm({
             <label htmlFor={`${formId}-currency`} className="mb-1.5 block text-xs font-medium text-text-2">
               {copy.fields.currencyCode}
             </label>
-            <input
-              id={`${formId}-currency`}
-              value={form.currencyCode}
-              onChange={(event) =>
-                setForm((current) => ({ ...current, currencyCode: event.target.value.toUpperCase() }))
-              }
-              placeholder={copy.form.currencyPlaceholder}
-              maxLength={3}
-              aria-invalid={issue === 'currencyCode' || undefined}
-              disabled={saving}
-              className={`${CONTROL_CLASS} uppercase`}
-            />
+            <DirectoryField kind="currency" value={form.currencyCode} onChange={next => setForm((current) => ({ ...current, currencyCode: next })) } disabled={saving} inputId={`${formId}-currency`} label={copy.form.currencyPlaceholder} />
           </div>
         </fieldset>
 

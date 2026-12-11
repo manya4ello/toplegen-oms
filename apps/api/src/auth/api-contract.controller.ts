@@ -1,3 +1,5 @@
+import { supplierResponsePaths } from '../public-api/supplier-response-contract';
+import { tradeContractCreateFields, tradeContractPaths, tradeContractSchemas } from './direct-trade-contract-api-contract';
 import { documentArtifactPaths, documentArtifactSchemas } from './document-artifact-api-contract';
 import { meetingReportPaths, meetingReportSchemas } from './meeting-report-api-contract';
 import { servicePrincipalReadPaths } from './service-principal-read-api-contract';
@@ -40,8 +42,28 @@ export class ApiContractController {
       },
       security: [{ bearerAuth: [] }],
       paths: {
+        '/api/v1/reference-data/currencies': {
+          get: {
+            operationId: 'listReferenceCurrencies',
+            summary: 'Read the complete currency directory in code order',
+            'x-required-permissions': ['dashboard.read'],
+            responses: {
+              '200': jsonResponse('Currency codes, names and symbols for the staff workspace', {
+                type: 'object', additionalProperties: false, required: ['currencies'],
+                properties: { currencies: { type: 'array', items: {
+                  type: 'object', additionalProperties: false, required: ['code', 'name', 'symbol'],
+                  properties: { code: { type: 'string' }, name: { type: 'string' }, symbol: { type: 'string' } },
+                } } },
+              }),
+              '401': { $ref: '#/components/responses/Unauthorized' },
+              '403': { $ref: '#/components/responses/Forbidden' },
+            },
+          },
+        },
+        ...supplierResponsePaths(),
         ...servicePrincipalReadPaths(),
         ...meetingReportPaths(),
+        ...tradeContractPaths(),
         ...inventoryAgentPaths(),
         ...participantApiPaths(),
         ...customerPoApiPaths(),
@@ -1338,6 +1360,19 @@ function companyMutationProperties() {
     manager: { type: 'string' },
     city: { type: 'string' },
     notes: { type: 'string' },
+    addresses: {
+      type: 'array',
+      description: 'Complete address list. On PATCH, omission preserves the list and an empty list clears it.',
+      items: {
+        type: 'object', additionalProperties: false,
+        required: ['addressType', 'line1', 'city', 'countryCode'],
+        properties: {
+          addressType: { type: 'string', minLength: 1 }, line1: { type: 'string', minLength: 1 },
+          line2: { type: 'string' }, city: { type: 'string', minLength: 1 },
+          postalCode: { type: 'string' }, countryCode: { type: 'string', minLength: 1 },
+        },
+      },
+    },
     roles: {
       type: 'array',
       minItems: 1,
@@ -1462,6 +1497,7 @@ function schemas() {
     ...reviewSchemas(),
     ...inboxExtractionActionSchemas(),
     ...meetingReportSchemas(),
+    ...tradeContractSchemas(),
     ...documentArtifactSchemas(),
     InboxExtractionRequest: {
       oneOf: [
@@ -1909,7 +1945,12 @@ function schemas() {
     CreateDirectTradeRecordRequest: {
       type: 'object',
       additionalProperties: false,
+      anyOf: [
+        { type: 'object', properties: { shipmentIds: { not: {} } }, additionalProperties: true },
+        { type: 'object', required: ['contractId'], properties: { contractId: tradeContractCreateFields.contractId }, additionalProperties: true },
+      ],
       properties: {
+        ...tradeContractCreateFields,
         mode: {
           type: 'string',
           enum: ['historical_completed', 'direct_active'],
@@ -1991,12 +2032,27 @@ function schemas() {
       type: 'object',
       additionalProperties: true,
       properties: {
+        contract: ref('TradeContract'),
+        contractShipments: { type: 'array', items: ref('TradeContractShipment') },
         id: { type: 'string', format: 'uuid' },
         recordNo: { type: 'string' },
         mode: { type: 'string' },
         status: {
           type: 'string',
           enum: ['recorded', 'needs_follow_up', 'cancelled', 'voided'],
+        },
+        incomingPaymentStatus: {
+          type: 'string', enum: ['unknown', 'recorded', 'partial', 'paid', 'excess'],
+          description: 'Staff register with balances.read. Coverage uses recorded incoming payments in the sale currency.',
+        },
+        outgoingPaymentStatus: {
+          type: 'string', enum: ['unknown', 'recorded', 'partial', 'paid', 'excess'],
+          description: 'Staff register with balances.read and pricing.cost.read. Coverage uses recorded outgoing payments in the purchase currency.',
+        },
+        customerPayment: {
+          type: 'object', description: 'Service-account projection. The reason is independent of whether the trade has internal payments.',
+          properties: { status: { type: 'string', const: 'unknown' }, reason: { type: 'string', const: 'direct_trade_payment_not_disclosed' } },
+          required: ['status', 'reason'],
         },
         supplierCompanyName: { type: 'string' },
         customerCompanyName: { type: ['string', 'null'] },

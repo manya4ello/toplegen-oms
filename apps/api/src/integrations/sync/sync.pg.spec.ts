@@ -53,6 +53,17 @@ pg('iCount document refresh on PostgreSQL', () => {
     if (oldAuto === undefined) delete process.env.DATABASE_AUTO_CONNECT; else process.env.DATABASE_AUTO_CONNECT = oldAuto;
   });
 
+  it('detects a paid invoice assigned to the wrong native customer even when both remaining amounts are zero', async () => {
+    const other = await db.crmCompany.create({ data: { tenantId, legalName: 'Example second customer', displayName: 'Example second customer', externalSource: 'icount', externalId: '78' } });
+    const first = source(++nextDocNo, { totalpaid: 100, remainingsum: 0 });
+    const second = source(++nextDocNo, { client_id: '78', totalpaid: 100, remainingsum: 0 });
+    getDocuments.mockResolvedValue({ status: true, docs: [first, second] });
+    await sync.runSync(tenantId, ['documents']);
+    await db.fiscalDocument.updateMany({ where: { tenantId, docNo: first.doc_no }, data: { entityId: randomUUID(), entityType: 'sales_order', companyId: other.id } });
+    const [result] = await sync.runSync(tenantId, ['documents']);
+    expect(result?.report).toMatchObject({ outcome: 'mismatch', documentMismatchCount: 1 });
+  });
+
   it('revisits old imported documents, updates partial/payment/cancellation and preserves identity/native links', async () => {
     const docnum = ++nextDocNo;
     getDocuments.mockResolvedValue({ status: true, docs: [source(docnum)] });

@@ -90,6 +90,17 @@ describe('receipt reversal offer', () => {
       canRead canReverse={props.canReverse ?? true} locale={props.locale ?? 'en'} />);
   const reverseButton = () => screen.queryByRole('button', { name: copy.reverse });
 
+  it('reopens the receiving document separately from the posting actor and timestamp', () => {
+    renderHistory(historyOf({ sourceRows: [2, 4], recordedByName: 'System operator', document: {
+      receivedBy: 'Warehouse receiver', receivedOn: '2026-09-30', carrier: 'Carrier A',
+      customerName: 'Buyer on invoice', linkedSalesOrderId: 'so-a', linkedSalesOrderNo: 'SO-A',
+    } }));
+    for (const fact of ['Warehouse receiver', '2026-09-30', 'Carrier A', 'Buyer on invoice', '2, 4', 'System operator']) {
+      expect(screen.getByText(fact)).toBeTruthy();
+    }
+    expect(screen.getByRole('link', { name: 'SO-A' }).getAttribute('href')).toBe('/app/sales-orders/so-a');
+  });
+
   it('offers reversal for the latest unreversed import and nothing to upload', () => {
     renderHistory(history);
 

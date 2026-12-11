@@ -6,6 +6,7 @@ import type { KeyboardEvent } from "react";
 import { decideComboboxKeyAction } from "./autocomplete-keyboard";
 
 export interface AutocompleteOption {
+  key?: string;
   value: string;
   label: string;
   secondary?: string;
@@ -22,16 +23,21 @@ export function buildAutocompleteRequestUrl(endpoint: string, query: string) {
 interface AutocompleteSelectProps {
   /** API endpoint to fetch options from (appended with ?q=...) */
   endpoint?: string;
+  /** Opt-in continuation for endpoints returning { items, nextCursor }. */
+  nextPageLabel?: string;
   /** Static options (used instead of endpoint if provided) */
   options?: AutocompleteOption[];
   /** Hydrated label for a selected value that may not be in the current search page. */
   selectedOption?: AutocompleteOption | null;
   /** Transform API response to options array */
   mapResponse?: (data: unknown) => AutocompleteOption[];
+  loadOptions?: (query: string, signal: AbortSignal) => Promise<AutocompleteOption[]>;
+  errorLabel?: string;
+  hideClear?: boolean;
   /** Currently selected value */
   value: string;
   /** Called when selection changes */
-  onChange: (value: string, label: string) => void;
+  onChange: (value: string, label: string, optionKey?: string) => void;
   /** Optional controlled free text for search-and-select fields. */
   textValue?: string;
   /** Called on every typed query; selecting still uses onChange. */
@@ -46,7 +52,12 @@ interface AutocompleteSelectProps {
   disabled?: boolean;
   /** Id and validation attributes for the visible combobox input */
   inputId?: string;
+  ariaLabel?: string;
+  clearSelectionOnSearch?: boolean;
+  autoFocus?: boolean;
+  testId?: string;
   required?: boolean;
+  selectionRequiredLabel?: string;
   ariaInvalid?: boolean;
   ariaDescribedBy?: string;
   /** Localized accessible and status copy */
@@ -59,9 +70,13 @@ interface AutocompleteSelectProps {
 
 export function AutocompleteSelect({
   endpoint,
+  nextPageLabel,
   options: staticOptions,
   selectedOption,
   mapResponse,
+  loadOptions,
+  errorLabel,
+  hideClear = false,
   value,
   onChange,
   textValue,
@@ -71,7 +86,12 @@ export function AutocompleteSelect({
   className = "",
   disabled = false,
   inputId,
+  ariaLabel,
+  clearSelectionOnSearch = false,
+  autoFocus,
+  testId,
   required = false,
+  selectionRequiredLabel,
   ariaInvalid = false,
   ariaDescribedBy,
   clearLabel = "Clear selection",
@@ -86,7 +106,11 @@ export function AutocompleteSelect({
     staticOptions ?? [],
   );
   const [loading, setLoading] = useState(false);
-  const [selectedLabel, setSelectedLabel] = useState("");
+  const [failed, setFailed] = useState(false);
+  const [selection, setSelection] = useState<AutocompleteOption | null>(null);
+  const selectedLabel = selection?.value === value ? selection.label : "";
+  const [nextPage, setNextPage] = useState<{ query: string; cursor: string } | null>(null);
+  const [visibleCount, setVisibleCount] = useState(30);
   const [activeIndex, setActiveIndex] = useState(-1);
   const wrapperRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -98,16 +122,23 @@ export function AutocompleteSelect({
   // Resolve selected label on mount / value change
   useEffect(() => {
     if (!value) {
-      setSelectedLabel("");
+      setSelection(null);
       return;
     }
     const found =
       (selectedOption?.value === value ? selectedOption : null) ??
       (staticOptions ?? options).find((o) => o.value === value);
-    if (found) setSelectedLabel(found.label);
+    if (found) setSelection(previous => previous?.value === found.value && previous.label === found.label ? previous : found);
   }, [value, selectedOption, staticOptions, options]);
 
-  useEffect(() => () => requestRef.current?.controller.abort(), []);
+  useEffect(() => () => {
+    clearTimeout(debounceRef.current);
+    requestRef.current?.controller.abort();
+  }, []);
+
+  useEffect(() => {
+    inputRef.current?.setCustomValidity(required && !value && selectionRequiredLabel ? selectionRequiredLabel : "");
+  }, [value, required, selectionRequiredLabel]);
 
   // Close on outside click
   useEffect(() => {
@@ -126,38 +157,55 @@ export function AutocompleteSelect({
   }, []);
 
   const fetchOptions = useCallback(
-    async (q: string) => {
-      if (!endpoint) return;
+    async (q: string, cursor?: string) => {
+      if (!endpoint && !loadOptions) return;
       requestRef.current?.controller.abort();
       const run = (requestRef.current?.run ?? 0) + 1;
       const controller = new AbortController();
       requestRef.current = { run, controller };
       setLoading(true);
+      setFailed(false);
+      if (!cursor) setNextPage(null);
       try {
-        const res = await fetch(
-          buildAutocompleteRequestUrl(endpoint, q),
-          {
+        let continuation: string | null = null;
+        let mapped: AutocompleteOption[];
+        if (loadOptions) {
+          mapped = await loadOptions(q, controller.signal);
+        } else {
+          const url = buildAutocompleteRequestUrl(endpoint!, q);
+          const res = await fetch(cursor ? `${url}&cursor=${encodeURIComponent(cursor)}` : url, {
             credentials: "include",
             signal: controller.signal,
-          },
-        );
-        if (res.ok) {
+          });
+          if (!res.ok) throw new Error('Options unavailable');
           const data = await res.json();
-          const mapped = mapResponse ? mapResponse(data) : [];
-          if (isLatestAutocompleteRun(requestRef.current?.run, run)) setOptions(mapped);
+          mapped = mapResponse ? mapResponse(data) : [];
+          if (nextPageLabel && typeof data?.nextCursor === 'string' && data.nextCursor !== cursor) continuation = data.nextCursor;
+        }
+        if (!controller.signal.aborted && isLatestAutocompleteRun(requestRef.current?.run, run)) {
+          setOptions(previous => cursor ? [...previous, ...mapped] : mapped);
+          setNextPage(continuation ? { query: q, cursor: continuation } : null);
+          if (cursor) setVisibleCount(count => count + 30);
         }
       } catch {
-        /* ignore */
+        if (!controller.signal.aborted && isLatestAutocompleteRun(requestRef.current?.run, run)) {
+          setOptions([]);
+          setNextPage(null);
+          setFailed(true);
+        }
       }
-      if (isLatestAutocompleteRun(requestRef.current?.run, run)) setLoading(false);
+      if (!controller.signal.aborted && isLatestAutocompleteRun(requestRef.current?.run, run)) setLoading(false);
     },
-    [endpoint, mapResponse],
+    [endpoint, mapResponse, loadOptions, nextPageLabel],
   );
 
   function handleInputChange(q: string) {
+    setVisibleCount(30);
     setQuery(q);
+    setNextPage(null);
     setOpen(true);
     setActiveIndex(-1);
+    if (clearSelectionOnSearch && value) onChange("", "");
     onTextChange?.(q);
 
     if (staticOptions) {
@@ -172,15 +220,20 @@ export function AutocompleteSelect({
       return;
     }
 
-    if (endpoint) {
+    if (endpoint || loadOptions) {
+      requestRef.current?.controller.abort();
+      setOptions([]);
+      setFailed(false);
+      setLoading(true);
       if (debounceRef.current) clearTimeout(debounceRef.current);
       debounceRef.current = setTimeout(() => void fetchOptions(q), 250);
     }
   }
 
   function handleSelect(opt: AutocompleteOption) {
-    onChange(opt.value, opt.label);
-    setSelectedLabel(opt.label);
+    if (opt.key !== undefined) onChange(opt.value, opt.label, opt.key);
+    else onChange(opt.value, opt.label);
+    setSelection(opt);
     setQuery("");
     setOpen(false);
     setActiveIndex(-1);
@@ -189,7 +242,7 @@ export function AutocompleteSelect({
 
   function handleClear() {
     onChange("", "");
-    setSelectedLabel("");
+    setSelection(null);
     setQuery("");
     setActiveIndex(-1);
     inputRef.current?.focus();
@@ -201,14 +254,14 @@ export function AutocompleteSelect({
     if (onTextChange) setQuery(initialQuery);
     if (staticOptions) {
       setOptions(staticOptions);
-    } else if (endpoint && options.length === 0) {
+    } else if (loadOptions || (endpoint && options.length === 0)) {
       void fetchOptions(initialQuery);
     }
   }
 
-  const displayOptions = options.slice(0, 30);
-  const remaining = options.length - 30;
-  const selectedIndex = displayOptions.findIndex((opt) => opt.value === value);
+  const displayOptions = options.slice(0, visibleCount);
+  const remaining = options.length - visibleCount;
+  const selectedIndex = displayOptions.findIndex((opt) => opt.value === value && (!selectedOption?.key || selectedOption.key === opt.key));
   const activeOptionId =
     open && activeIndex >= 0 && activeIndex < displayOptions.length
       ? `${listboxId}-option-${activeIndex}`
@@ -225,6 +278,12 @@ export function AutocompleteSelect({
   }, [activeIndex, displayOptions.length, open]);
 
   function handleKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+    if (open && event.key === 'ArrowDown' && remaining > 0 && activeIndex === displayOptions.length - 1) {
+      event.preventDefault();
+      setVisibleCount(count => count + 30);
+      setActiveIndex(displayOptions.length);
+      return;
+    }
     const action = decideComboboxKeyAction(event, {
       open,
       activeIndex,
@@ -252,20 +311,26 @@ export function AutocompleteSelect({
   }
 
   return (
-    <div ref={wrapperRef} className={`relative ${className}`}>
+    <div ref={wrapperRef} onBlur={event => {
+      if (!event.currentTarget.contains(event.relatedTarget)) { setOpen(false); setQuery(""); setActiveIndex(-1); }
+    }} className={`relative ${className}`}>
       {name && <input type="hidden" name={name} value={value} />}
       <div className="relative">
         <input
           ref={inputRef}
+          autoFocus={autoFocus}
           id={inputId}
+          aria-label={ariaLabel}
+          data-testid={testId}
           type="text"
           value={open ? query : selectedLabel || textValue || ''}
           onChange={(e) => handleInputChange(e.target.value)}
           onFocus={handleFocus}
+
           onKeyDown={handleKeyDown}
           placeholder={selectedLabel || placeholder}
           disabled={disabled}
-          required={required}
+          required={required && !value && !textValue}
           autoComplete="off"
           role="combobox"
           aria-autocomplete="list"
@@ -278,7 +343,7 @@ export function AutocompleteSelect({
           aria-busy={loading || undefined}
           className="w-full rounded-input border border-border-1 bg-surface px-3 py-2 text-sm text-text-1 outline-none transition placeholder:text-text-3 focus-visible:ring-2 focus-visible:ring-accent-border disabled:opacity-50"
         />
-        {value && !disabled && (
+        {value && !disabled && !hideClear && (
           <button
             type="button"
             onClick={handleClear}
@@ -316,15 +381,15 @@ export function AutocompleteSelect({
           )}
           {!loading && displayOptions.length === 0 && (
             <p className="px-3 py-2 text-xs text-text-3" aria-live="polite">
-              {query ? noResultsLabel : typeToSearchLabel}
+              {failed && errorLabel ? errorLabel : query ? noResultsLabel : typeToSearchLabel}
             </p>
           )}
           {displayOptions.map((opt, index) => {
             const active = index === activeIndex;
-            const selected = opt.value === value;
+            const selected = index === selectedIndex;
             return (
               <button
-                key={opt.value}
+                key={opt.key ?? opt.value}
                 id={`${listboxId}-option-${index}`}
                 role="option"
                 aria-selected={selected}
@@ -348,10 +413,14 @@ export function AutocompleteSelect({
               </button>
             );
           })}
+          {remaining <= 0 && nextPage && !loading && <button type="button" className="border-t border-border-1 px-3 py-2 text-xs text-text-2"
+            onMouseDown={event => event.preventDefault()} onClick={() => { void fetchOptions(nextPage.query, nextPage.cursor); inputRef.current?.focus(); }}>
+            {nextPageLabel}
+          </button>}
           {remaining > 0 && (
-            <p className="border-t border-border-1 px-3 py-2 text-xs text-text-3">
+            <button type="button" className="border-t border-border-1 px-3 py-2 text-xs text-text-2" onMouseDown={event => event.preventDefault()} onClick={() => { setVisibleCount(count => count + 30); inputRef.current?.focus(); }}>
               {moreResultsLabel(remaining)}
-            </p>
+            </button>
           )}
         </div>
       )}

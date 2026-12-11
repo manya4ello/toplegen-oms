@@ -1,3 +1,5 @@
+import { supplierCatalogChanged } from '@/lib/supplier-tier-catalog';
+import { SupplierTierSummary } from "@/components/supplier-price-schedule";
 import { intakeCopy } from '@/lib/external-intake-copy';
 import { ExternalHistoryDetail, ExternalSourceEvidence } from '@/components/external-history-detail';
 import { isExternalHistory } from '@/lib/external-intake';
@@ -109,9 +111,10 @@ export default async function PurchaseOrderDetailPage({
     .filter((id): id is string => typeof id === 'string' && id.length > 0);
 
   let linePrices: LinePriceItem[] = [];
-  if (lineProductIds.length > 0) {
+  if (lineProductIds.length > 0 && workspace.purchaseOrder.supplierCompanyId) {
     try {
-      const qs = lineProductIds.map((id) => `productIds[]=${encodeURIComponent(id)}`).join('&');
+      const qs = new URLSearchParams({ supplierCompanyId: workspace.purchaseOrder.supplierCompanyId });
+      for (const id of new Set(lineProductIds)) qs.append('productIds', id);
       linePrices = await apiFetch<LinePriceItem[]>(`/price-lists/line-prices?${qs}`, {
         headers: { Authorization: `Bearer ${token}` },
       });
@@ -274,14 +277,14 @@ export default async function PurchaseOrderDetailPage({
               <div className="mt-6 grid gap-4">
                 {workspace.lines.map((line) => {
                   const lp = line.productId ? linePriceMap.get(line.productId) : undefined;
-                  const listPriceDisplay = lp?.lastKnownPrice != null && lp.lastPriceCurrencyCode
+                  const listPriceDisplay = !lp?.priceSchedule && lp?.lastKnownPrice != null && lp.lastPriceCurrencyCode
                     ? `${lp.lastPriceCurrencyCode} ${lp.lastKnownPrice}`
                     : '—';
 
                   // Compute variance badge: compare unitCost numeric vs lastKnownPrice.
                   // unitCost may be null when scrubbed (FEAT-069) — skip variance badge in that case.
                   let varianceBadge: React.ReactElement | null = null;
-                  if (lp?.lastKnownPrice != null && line.unitCost) {
+                  if (!line.tierPricingBasis && !lp?.priceSchedule && lp?.lastKnownPrice != null && line.unitCost?.startsWith(lp.lastPriceCurrencyCode + ' ')) {
                     const poUnit = parseFloat(line.unitCost.replace(/[^\d.-]/g, ''));
                     const listUnit = parseFloat(lp.lastKnownPrice);
                     if (!isNaN(poUnit) && !isNaN(listUnit) && listUnit > 0) {
@@ -312,6 +315,8 @@ export default async function PurchaseOrderDetailPage({
                         </p>
                         <p>{p.listPrice}: {listPriceDisplay}</p>
                         <p>{p.lineTotal}: {line.lineTotal}</p>
+                        {line.tierPricingBasis && <SupplierTierSummary basis={line.tierPricingBasis} currency={line.tierPricingBasis.currency}
+                          expiresAt={line.tierPricingBasis.validUntil} catalogChanged={supplierCatalogChanged(lp, line.tierPricingBasis)} />}
                         {line.landedCostPerUnit && (
                           <p className="font-medium text-amber-800">{p.landedCost}: {line.landedCostPerUnit}</p>
                         )}

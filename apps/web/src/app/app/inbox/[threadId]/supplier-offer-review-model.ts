@@ -30,6 +30,7 @@ export function revisionToCorrection(
       quotedQty: line.quotedQty,
       uom: line.uom,
       unitPrice: line.unitPrice,
+      ...(line.priceSchedule ? { priceSchedule: line.priceSchedule } : {}),
       currencyCode: line.currencyCode,
       leadTimeDays: line.leadTimeDays,
       moq: line.moq,
@@ -57,6 +58,7 @@ export function prepareCorrectionForSubmission(
       const lineCurrency = normalizedCurrency(line.currencyCode);
       return {
         ...line,
+        ...(line.priceSchedule ? { unitPrice: line.priceSchedule.tiers[0]?.unitPrice ?? null } : {}),
         currencyCode:
           line.disposition === "quoted"
             ? lineCurrency ?? currencyCode

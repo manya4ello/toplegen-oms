@@ -1,9 +1,12 @@
+import { TradeContractPanel } from '../direct-trade-contract';
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { ApiError } from "@/lib/api";
+import { DirectTradePayments } from "./direct-trade-payments";
 import { EntityAttachments } from "@/components/entity-attachments";
 import { getSessionToken } from "@/lib/session";
 import { getServerLocale } from "@/lib/server-locale";
+import { DirectTradeModePanel } from "./direct-trade-mode-panel";
 import { DirectTradeCorrectionPanel } from "./direct-trade-correction-panel";
 import { DirectTradeSourceMailPanel } from "./direct-trade-source-mail-panel";
 import { DirectTradeDetailsForm } from "./direct-trade-details-form";
@@ -244,6 +247,8 @@ export default async function DirectTradeRecordPage({
                 </table>
               </div>
             </section>
+            {permissions.includes("balances.read") && <DirectTradePayments record={record} canSeeCost={permissions.includes("pricing.cost.read")}
+              canEdit={canVoid && permissions.includes("balances.write") && record.status !== "voided" && record.status !== "cancelled"} />}
             <EntityAttachments
               entityType="direct_trade_record"
               entityId={record.id}
@@ -256,6 +261,8 @@ export default async function DirectTradeRecordPage({
             />
           </div>
           <aside className="flex flex-col gap-5">
+            {permissions.includes('companies.read') && <TradeContractPanel key={`contract-${record.id}-${record.updatedAt}`} record={record} locale={locale}
+              canWrite={canVoid} canReadShipments={permissions.includes('shipment.read')} />}
             <section className="rounded-lg border border-[var(--border-1)] bg-[var(--surface)] p-5">
               <h2 className="text-sm font-semibold">{c.purchase}</h2>
               <dl className="mt-3 grid gap-3 text-sm">
@@ -327,6 +334,9 @@ export default async function DirectTradeRecordPage({
                 </dl>
               </section>
             )}
+            {!permissionsUnavailable && <DirectTradeModePanel key={`mode-${record.id}-${record.updatedAt}`} record={record} locale={locale}
+              canChange={canVoid && permissions.includes('purchase_order.read')}
+              canPostStock={['purchase_order.read', 'inventory.read', 'inventory.write'].every(permission => permissions.includes(permission))} />}
             {canVoid && !!record.buyerNameHistory?.length && (
               <details className="rounded-lg border border-[var(--border-1)] bg-[var(--surface)] p-4 text-sm">
                 <summary className="cursor-pointer font-semibold">{c.buyerHistory}</summary>
@@ -353,7 +363,7 @@ export default async function DirectTradeRecordPage({
               </section>
             )}
             {canVoid && !['voided', 'cancelled'].includes(record.status) && <DirectTradeDetailsForm record={record} />}
-            {canCorrectFinancials && record.mode === 'historical_completed' && record.status === 'recorded' && <DirectTradeFinancialForm key={record.updatedAt} record={record} />}
+            {canCorrectFinancials && record.mode === 'historical_completed' && record.status === 'recorded' && <DirectTradeFinancialForm key={`financial-${record.id}-${record.updatedAt}`} record={record} />}
             <DirectTradeSourceMailPanel record={record} canEdit={canVoid && !["voided", "cancelled"].includes(record.status)} />
             <DirectTradeCorrectionPanel record={record} canVoid={canVoid} />
             {record.sourceActivityId && record.supplierCompanyId && (

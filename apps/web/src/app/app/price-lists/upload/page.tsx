@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import { PriceTierMapping, PriceTierMappingSummary, validTierMapping } from './price-tier-mapping';
 import { useCallback, useState, useEffect, useRef } from 'react';
 import { useSearchParams } from 'next/navigation';
 import * as XLSX from 'xlsx';
@@ -476,12 +477,12 @@ export default function PriceListUploadPage() {
                   onChange={(v) => updateMapping('productName', v)}
                   required
                 />
-                <ColSelect
+                {!mapping.priceTiers && <ColSelect
                   label="Unit price"
                   value={mapping.unitPrice}
                   onChange={(v) => updateMapping('unitPrice', v)}
                   required
-                />
+                />}
                 <fieldset className="flex flex-col gap-1">
                   <legend className="font-mono text-xs uppercase tracking-[0.18em] text-slate-500">Currency</legend>
                   <div className="flex gap-1">
@@ -617,6 +618,7 @@ export default function PriceListUploadPage() {
                 </p>
               )}
 
+              <PriceTierMapping value={mapping.priceTiers} onChange={priceTiers => setMapping(previous => ({ ...previous, priceTiers }))} />
               <div className="flex justify-between pt-2">
                 <button
                   onClick={() => setStep(1)}
@@ -625,6 +627,7 @@ export default function PriceListUploadPage() {
                   ← Back
                 </button>
                 <button
+                  disabled={!validTierMapping(mapping.priceTiers)}
                   onClick={() => setStep(3)}
                   className="rounded-full bg-slate-950 px-6 py-2 text-sm font-medium text-white hover:bg-slate-800"
                 >
@@ -658,10 +661,10 @@ export default function PriceListUploadPage() {
                   <span className="text-slate-500">Product name col</span>
                   <span className="font-medium">{mapping.productName ?? '—'}</span>
                 </div>
-                <div className="flex justify-between">
+                {mapping.priceTiers ? <PriceTierMappingSummary value={mapping.priceTiers} /> : <div className="flex justify-between">
                   <span className="text-slate-500">Unit price col</span>
                   <span className="font-medium">{mapping.unitPrice ?? '—'}</span>
-                </div>
+                </div>}
                 <div className="flex justify-between">
                   <span className="text-slate-500">Currency col</span>
                   <span className="font-medium">{mapping.currencyCode ?? '—'}</span>

@@ -1,3 +1,4 @@
+import type { SupplierPriceSchedule } from '../procurement/supplier-price-tiers';
 export interface ProductIdentifier {
   type: string;
   value: string;
@@ -6,6 +7,9 @@ export interface ProductIdentifier {
 }
 
 export interface SupplierProductLink {
+  effectiveFrom?: string | null;
+  effectiveUntil?: string | null;
+  priceSchedule?: SupplierPriceSchedule | null;
   reviewedPriceTarget?: { id: string; updatedAt: string; lastKnownPrice: string | null; currencyCode: string | null };
   supplierCompanyId: string;
   supplierCompanyName: string;
@@ -91,6 +95,9 @@ export type UpdateProductRequest = Partial<Omit<UpsertProductRequest, 'descripti
 };
 
 export interface UpsertSupplierProductLinkRequest {
+  effectiveFrom?: string | null;
+  effectiveUntil?: string | null;
+  priceSchedule?: SupplierPriceSchedule | null;
   supplierCompanyId: string;
   supplierProductCode: string;
   moq: number;

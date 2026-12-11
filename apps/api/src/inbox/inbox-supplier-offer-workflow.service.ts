@@ -1,3 +1,5 @@
+import { canReadSupplierTiers, MISSING_SUPPLIER_TIER_METHOD, projectSupplierTiers } from '../auth/supplier-tier-visibility';
+import { readSupplierPriceSchedule, supplierTierBasis, type SupplierTierBasis } from '../procurement/supplier-price-tiers';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import {
@@ -1015,10 +1017,16 @@ export class InboxSupplierOfferWorkflowService {
               message: 'Supplier offer revision is no longer editable',
               latestRevisionId: latest?.id ?? null,
               latestVersion: latest?.version ?? null,
-              latestRevision: latest ? serializeRevision(latest) : null,
+              latestRevision: latest ? (canReadSupplierTiers(actor) ? serializeRevision(latest) : projectSupplierTiers(serializeRevision(latest))) : null,
             });
           }
 
+          for (const oldLine of latest.lines ?? []) {
+            if (oldLine.priceSchedule == null) continue;
+            const replacement = body.lines.find(line => line.inquiryLineId === oldLine.inquiryLineId);
+            if (!canReadSupplierTiers(actor) || replacement?.priceSchedule === undefined)
+              throw new ConflictException('Explicitly replace or clear the complete supplier price schedule before saving');
+          }
           await this.validateCorrectionReferences(
             tx,
             tenantId,
@@ -1205,7 +1213,16 @@ export class InboxSupplierOfferWorkflowService {
           const baseCurrency =
             inquiry.demandGroup?.baseCurrency ?? currencyCode;
           const unitPriceBaseByLineId = new Map<string, Prisma.Decimal>();
+          const tierBasisByLine = new Map<string, SupplierTierBasis>();
           for (const line of quotedLines) {
+            if (line.priceSchedule != null) {
+              const fxRate = await this.currenciesService.getDecimalCrossRate(line.currencyCode!, baseCurrency, tx);
+              if (!fxRate || new Prisma.Decimal(fxRate).lte(0)) throw new ConflictException('Supplier tier exchange rate is unavailable');
+              const basis = supplierTierBasis(readSupplierPriceSchedule(line.priceSchedule), line.quotedQty!.toFixed(), line.currencyCode!, baseCurrency, fxRate);
+              tierBasisByLine.set(line.id, basis);
+              unitPriceBaseByLineId.set(line.id, new Prisma.Decimal(basis.baseLineTotal).div(line.quotedQty!).toDecimalPlaces(6));
+              continue;
+            }
             const converted =
               line.currencyCode === baseCurrency
                 ? Number(line.unitPrice)
@@ -1230,9 +1247,7 @@ export class InboxSupplierOfferWorkflowService {
             .reduce(
               (sum, line) =>
                 sum.plus(
-                  new Prisma.Decimal(line.unitPrice!).mul(
-                    new Prisma.Decimal(line.quotedQty!),
-                  ),
+                  tierBasisByLine.get(line.id)?.lineTotal ?? new Prisma.Decimal(line.unitPrice!).mul(line.quotedQty!),
                 ),
               new Prisma.Decimal(0),
             )
@@ -1283,6 +1298,7 @@ export class InboxSupplierOfferWorkflowService {
                     sku: inquiryLine.supplierProductCode,
                     description: inquiryLine.requestedText,
                     unitPrice: line.unitPrice!,
+                    ...(tierBasisByLine.has(line.id) ? { priceSchedule: tierBasisByLine.get(line.id)!.schedule, tierFxRate: tierBasisByLine.get(line.id)!.fxRate } : {}),
                     currency: line.currencyCode!,
                     unitPriceBase: unitPriceBaseByLineId.get(line.id)!,
                     leadDays: line.leadTimeDays ?? revision.leadTimeDays,
@@ -2381,11 +2397,11 @@ export class InboxSupplierOfferWorkflowService {
           const inquiryLine =
             matched && !usedInquiryLineIds.has(matched.id) ? matched : null;
           if (inquiryLine) usedInquiryLineIds.add(inquiryLine.id);
-          const disposition = !inquiryLine
+          const disposition = !inquiryLine || line.unconfirmedTiers
             ? 'unresolved'
             : line.notQuoted
               ? 'no_bid'
-              : line.unitPrice !== null && line.unitPrice > 0
+              : line.priceSchedule || (line.unitPrice !== null && line.unitPrice > 0)
                 ? 'quoted'
                 : 'unresolved';
           return {
@@ -2401,13 +2417,17 @@ export class InboxSupplierOfferWorkflowService {
             supplierProductCode: line.supplierCode || null,
             quotedQty: decimalOrNull(line.quantity),
             uom: line.uom,
-            unitPrice: decimalOrNull(line.unitPrice),
+            unitPrice: line.unconfirmedTiers ? null : decimalOrNull(line.priceSchedule?.tiers[0]!.unitPrice ?? line.unitPrice),
+            ...(line.unconfirmedTiers ? { priceSchedule: { mode: null, tiers: line.unconfirmedTiers } }
+              : line.priceSchedule ? { priceSchedule: line.priceSchedule } : {}),
             currencyCode: line.currencyCode,
             leadTimeDays: line.leadTimeDays,
             moq: decimalOrNull(line.moq),
             qtyMultiple: decimalOrNull(line.qtyMultiple),
             validUntil: dateOrNull(line.validUntil),
-            supplierNote: line.supplierNote,
+            supplierNote: line.unconfirmedTiers
+              ? [line.supplierNote, MISSING_SUPPLIER_TIER_METHOD].filter(Boolean).join('\n')
+              : line.supplierNote,
           };
         });
         const missingInquiryLines = inquiryLines
@@ -3854,6 +3874,7 @@ export class InboxSupplierOfferWorkflowService {
         id: string;
         inquiryLineId: string | null;
         disposition: string;
+        priceSchedule?: Prisma.JsonValue;
         unitPrice: Prisma.Decimal | null;
         currencyCode: string | null;
         quotedQty: Prisma.Decimal | null;
@@ -4348,6 +4369,14 @@ function serializeParse(response: {
   };
 }
 
+function revisionLineTierEvidence(stored?: Prisma.JsonValue) {
+  if (stored == null) return {};
+  if (typeof stored === 'object' && !Array.isArray(stored) && stored.mode === null) {
+    return { unconfirmedTiers: readSupplierPriceSchedule({ ...stored, mode: 'all_units' }).tiers };
+  }
+  return { priceSchedule: readSupplierPriceSchedule(stored) };
+}
+
 function serializeRevision(revision: {
   id: string;
   tenantId: string;
@@ -4373,6 +4402,7 @@ function serializeRevision(revision: {
     supplierProductCode: string | null;
     quotedQty: Prisma.Decimal | null;
     uom: string | null;
+    priceSchedule?: Prisma.JsonValue;
     unitPrice: Prisma.Decimal | null;
     currencyCode: string | null;
     leadTimeDays: number | null;
@@ -4409,6 +4439,7 @@ function serializeRevision(revision: {
       quotedQty: line.quotedQty?.toString() ?? null,
       uom: line.uom,
       unitPrice: line.unitPrice?.toString() ?? null,
+      ...revisionLineTierEvidence(line.priceSchedule),
       currencyCode: line.currencyCode,
       leadTimeDays: line.leadTimeDays,
       moq: line.moq?.toString() ?? null,
@@ -4436,6 +4467,11 @@ function normalizeCorrectionLine(
       `lines[${index}].inquiryLineId must be a UUID or null`,
     );
   }
+  const schedule = line.priceSchedule == null ? null : readSupplierPriceSchedule(line.priceSchedule);
+  const unitPrice = nullableDecimalText(line.unitPrice, `lines[${index}].unitPrice`);
+  if (schedule && (line.disposition !== 'quoted' || (unitPrice !== null && !new Prisma.Decimal(unitPrice).eq(schedule.tiers[0]!.unitPrice)))) {
+    throw new BadRequestException('The quoted unit price must match the first supplier tier');
+  }
   const description = nullableText(line.description);
   if (!description)
     throw new BadRequestException(`lines[${index}].description is required`);
@@ -4446,7 +4482,8 @@ function normalizeCorrectionLine(
     supplierProductCode: nullableText(line.supplierProductCode),
     quotedQty: nullableDecimalText(line.quotedQty, `lines[${index}].quotedQty`),
     uom: nullableText(line.uom),
-    unitPrice: nullableDecimalText(line.unitPrice, `lines[${index}].unitPrice`),
+    unitPrice: schedule?.tiers[0]!.unitPrice ?? unitPrice,
+    ...(schedule ? { priceSchedule: schedule } : {}),
     currencyCode: nullableUpper(line.currencyCode),
     leadTimeDays: nullableNonNegativeInteger(
       line.leadTimeDays,
@@ -4481,6 +4518,7 @@ function correctionLineData(
     quotedQty: decimalOrNull(line.quotedQty),
     uom: line.uom,
     unitPrice: decimalOrNull(line.unitPrice),
+    ...(line.priceSchedule ? { priceSchedule: line.priceSchedule } : {}),
     currencyCode: line.currencyCode,
     leadTimeDays: line.leadTimeDays,
     moq: decimalOrNull(line.moq),

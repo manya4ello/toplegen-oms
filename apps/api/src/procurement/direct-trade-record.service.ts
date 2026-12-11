@@ -1,3 +1,4 @@
+import { contractAcceptsLinks, contractSelect, insertTradeShipmentLinks, normalizeTradeContract, shipmentSelect, validateTradeContract, visibleContract } from './direct-trade-contract';
 import { noIdempotencyEffect } from '../common/idempotency-retention';
 import { createHash, randomUUID } from 'node:crypto';
 import {
@@ -22,10 +23,13 @@ import { PrismaService } from '../database/prisma.service';
 import { AuditService } from '../users/audit.service';
 import { EmailConnectorAccessService } from '../email/email-connector-access.service';
 import { DirectTradeSourceMailService, normalizeDirectTradeSourceMail, type UpdateDirectTradeSourceMail } from './direct-trade-source-mail';
+import { lockDirectTrade } from './direct-trade-lock';
+import { DIRECT_TRADE_MODE_CHANGED } from './direct-trade-mode.service';
 import { historicalPartyCorrection, normalizeDirectTradeDetails, type UpdateDirectTradeDetailsRequest } from './direct-trade-details';
 import { financialMoneyFields, financialSnapshot, normalizeFinancialCorrection, type FinancialCorrection, type FinancialCorrectionReceipt } from './direct-trade-financial-correction';
 import type {
   CreateDirectTradeRecordRequest,
+  DirectTradeDraftInput,
   DirectTradeRecordItem,
   DirectTradeRecordLineInput,
   DirectTradeRecordMode,
@@ -40,6 +44,12 @@ const MODES = new Set<DirectTradeRecordMode>([
   'historical_completed',
   'direct_active',
 ]);
+
+export type StoredSource = {
+  sourceThreadId: string | null;
+  sourceMessageId: string | null;
+  sourceMailJson?: Prisma.InputJsonValue;
+};
 
 type SupplierIdentity = { id: string | null; name: string };
 
@@ -87,7 +97,7 @@ export class DirectTradeRecordService {
     sort?: string,
     limit = 50,
     offset = 0,
-    tracking?: { stage?: string; arrival?: string; customerFacingSearch?: boolean },
+    tracking?: { stage?: string; arrival?: string; customerFacingSearch?: boolean; paymentStatus?: string },
     actor?: AuthUser,
   ): Promise<DirectTradeRecordPage> {
     this.requireDatabase();
@@ -103,6 +113,15 @@ export class DirectTradeRecordService {
     const customerFacingSearch = actor?.principalType === 'service' || tracking?.customerFacingSearch === true;
     const baseWhere = this.buildListWhere(tenantId, query, mode, true,
       customerFacingSearch, getPricingPermissions(actor).cost);
+    if (tracking?.paymentStatus) {
+      const filter = /^(incoming|outgoing)_(unknown|partial|paid|recorded|excess)$/.exec(tracking.paymentStatus);
+      if (!filter) throw new BadRequestException('Unsupported payment status filter');
+      if (actor?.tenantId !== tenantId || !isHumanPrincipal(actor.principalType) || actor.portalRole || actor.portalCompanyId ||
+        !actor.permissions.includes('balances.read') || (filter[1] === 'outgoing' && !getPricingPermissions(actor).cost)) {
+        throw new ForbiddenException('Payment status access denied.');
+      }
+      baseWhere[filter[1] === 'incoming' ? 'incomingPaymentStatus' : 'outgoingPaymentStatus'] = filter[2];
+    }
     if (tracking?.stage) {
       const stages = ['quoted', 'client_confirmed', 'supplier_ordered', 'shipped', 'delivered', 'closed'];
       if (!stages.includes(tracking.stage)) throw new BadRequestException('Unsupported direct trade tracking stage');
@@ -547,18 +566,25 @@ export class DirectTradeRecordService {
     const record = this.prisma.procDirectTradeRecord.findFirst({ where: { id, tenantId } });
     if (actor && canCorrectBuyerName(actor) && actor.permissions.includes('purchase_order.read')) {
       const [row, events] = await this.prisma.$transaction([record, this.prisma.authAuditEvent.findMany({
-        where: { tenantId, entityType: 'direct_trade_record', entityId: id, action: 'procurement.direct_trade_details_updated',
-          detailJson: { path: ['changes'], array_contains: [{ field: 'customerCompanyName' }] } },
+        where: { tenantId, entityType: 'direct_trade_record', entityId: id, OR: [
+          { action: 'procurement.direct_trade_details_updated', detailJson: { path: ['changes'], array_contains: [{ field: 'customerCompanyName' }] } },
+          { action: DIRECT_TRADE_MODE_CHANGED },
+        ] },
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-        select: { id: true, createdAt: true, actorLogin: true, actorUserId: true, detailJson: true },
+        select: { id: true, action: true, createdAt: true, actorLogin: true, actorUserId: true, detailJson: true },
       })], { isolationLevel: 'RepeatableRead' });
       if (!row) throw new NotFoundException('Direct trade record not found');
-      const buyerNameHistory = events.flatMap(({ detailJson, createdAt, ...event }) => {
+      const modeHistory = events.filter(event => event.action === DIRECT_TRADE_MODE_CHANGED).map(({ id, createdAt, actorLogin, detailJson }) => {
+        const detail = detailJson as unknown as { reason: string; receipt: { toMode: DirectTradeRecordMode } };
+        return { id, createdAt: createdAt.toISOString(), actorLogin, reason: detail.reason, toMode: detail.receipt.toMode };
+      });
+      const buyerNameHistory = events.flatMap(({ action, detailJson, createdAt, ...event }) => {
+        if (action === DIRECT_TRADE_MODE_CHANGED) return [];
         const detail = detailJson as { reason: string; changes: { field: string; before: string | null; after: string }[] };
         const change = detail.changes.find(entry => entry.field === 'customerCompanyName');
         return change ? [{ ...event, createdAt: createdAt.toISOString(), reason: detail.reason, before: change.before, after: change.after }] : [];
       });
-      return { ...(await this.withSource(row, actor)), buyerNameHistory };
+      return { ...(await this.withSource(row, actor)), buyerNameHistory, ...(modeHistory.length ? { modeHistory } : {}) };
     }
     const row = await record;
     if (!row) throw new NotFoundException('Direct trade record not found');
@@ -655,159 +681,190 @@ export class DirectTradeRecordService {
         return existing;
       }
 
-      if (input.saleTotalAmount !== undefined && input.saleCurrencyCode === undefined) {
-        throw noIdempotencyEffect(new BadRequestException({
-          code: 'DIRECT_TRADE_SALE_FACTS_REQUIRED',
-          message: 'A sale currency is required when recording a sale amount.',
-        }));
-      }
-
-      const supplierIdentity = await this.resolveSupplierIdentity(
-        tx,
-        tenantId,
-        input,
-        !normalizeSourceReference(input.purchaseReference),
-      );
-      await this.assertNoLiveTwin(
-        tx,
-        tenantId,
-        input,
-        undefined,
-        supplierIdentity,
-      );
-
-      const supplier = await this.resolveCompany(
-        tx,
-        tenantId,
-        supplierIdentity.id ?? undefined,
-        supplierIdentity.name,
-        'supplier',
-      );
-      const customer =
-        input.customerCompanyId || input.customerCompanyName
-          ? await this.resolveCompany(
-              tx,
-              tenantId,
-              input.customerCompanyId,
-              input.customerCompanyName,
-              'customer',
-            )
-          : null;
-      const source = input.sourceMail ?? (input.sourceThreadId || input.sourceMessageId ? {
-        kind: 'inbox' as const, threadId: input.sourceThreadId, messageId: input.sourceMessageId,
-      } : undefined);
-      const sourceData = await this.sourceMail.capture(tx, actor, source);
-      if (input.sourceActivityId) {
-        const activity = await tx.crmActivity.findFirst({
-          where: { id: input.sourceActivityId, tenantId },
-          select: { id: true },
-        });
-        if (!activity) throw new NotFoundException('Source activity not found');
-      }
-      const productIds = [
-        ...new Set(
-          input.lines
-            .map((line) => line.productId)
-            .filter((id): id is string => Boolean(id)),
-        ),
-      ];
-      if (productIds.length) {
-        const products = await tx.catalogProduct.findMany({
-          where: { tenantId, id: { in: productIds } },
-          select: { id: true },
-        });
-        if (products.length !== productIds.length) {
-          throw new NotFoundException(
-            'One or more trade line products were not found',
-          );
-        }
-      }
-
-      const year = (
-        input.purchaseDate ? new Date(input.purchaseDate) : new Date()
-      ).getUTCFullYear();
-      await tx.$executeRaw(
-        Prisma.sql`SELECT pg_advisory_xact_lock(hashtext(${`direct-trade-number:${tenantId}:${year}`}))`,
-      );
-      const prefix = `TRD-${year}-`;
-      const latest = await tx.procDirectTradeRecord.findFirst({
-        where: { tenantId, recordNo: { startsWith: prefix } },
-        orderBy: { recordNo: 'desc' },
-        select: { recordNo: true },
-      });
-      const next = latest
-        ? (Number.parseInt(latest.recordNo.slice(prefix.length), 10) || 0) + 1
-        : 1;
-      const recordNo = `${prefix}${String(next).padStart(4, '0')}`;
-      const id = randomUUID();
-      const row = await tx.procDirectTradeRecord.create({
-        data: {
-          id,
-          tenantId,
-          recordNo,
-          mode: input.mode,
-          status:
-            input.mode === 'historical_completed'
-              ? 'recorded'
-              : 'needs_follow_up',
-          supplierCompanyId: supplier.id,
-          supplierCompanyName: supplier.name,
-          customerCompanyId: customer?.id ?? null,
-          customerCompanyName: customer?.name ?? null,
-          purchaseReference: input.purchaseReference,
-          purchaseDate: input.purchaseDate
-            ? new Date(input.purchaseDate)
-            : null,
-          purchaseCurrencyCode: input.purchaseCurrencyCode,
-          purchaseGoodsAmount: this.decimal(input.purchaseGoodsAmount),
-          purchaseAdditionalCost: this.decimal(input.purchaseAdditionalCost),
-          purchaseTotalAmount: this.decimal(input.purchaseTotalAmount),
-          saleReference: input.saleReference,
-          saleDate: input.saleDate ? new Date(input.saleDate) : null,
-          saleCurrencyCode: input.saleCurrencyCode,
-          saleTotalAmount: this.decimal(input.saleTotalAmount),
-          incoterm: input.incoterm,
-          carrierName: input.carrierName,
-          trackingRef: input.trackingRef,
-          linesJson: JSON.parse(
-            JSON.stringify(input.lines),
-          ) as Prisma.InputJsonValue,
-          notes: input.notes,
-          ...sourceData,
-          sourceActivityId: input.sourceActivityId,
-          createdByUserId: actor.id,
-          createdByName: actor.displayName,
-          operationKeyHash,
-          requestHash,
-        },
-      });
-      await this.recordSourceMessageLink(tx, tenantId, row);
-      rememberedAudit = await this.audit.recordEventDurably(
-        {
-          actorUserId: actor.id,
-          actorLogin: actor.login,
-          action: 'procurement.direct_trade_record_created',
-          entityType: 'direct_trade_record',
-          entityId: id,
-          entityLabel: recordNo,
-          detail: {
-            mode: input.mode,
-            supplierCompanyName: supplier.name,
-            customerCompanyName: customer?.name ?? null,
-            carrierName: input.carrierName,
-            trackingRef: input.trackingRef,
-            lineCount: input.lines.length,
-            ...(source && { sourceMailKind: source.kind }),
-            sideEffects: 'none',
-          },
-        },
-        randomUUID(),
-        tx,
-      );
-      return row;
+      const inserted = await this.insertRecord(tx, input, actor, randomUUID(), operationKeyHash, requestHash);
+      rememberedAudit = inserted.auditEvent;
+      return inserted.row;
     });
     if (rememberedAudit) this.audit.rememberEvent(rememberedAudit);
     return this.withSource(row, actor);
+  }
+
+  // Also used by draft confirmation inside its transaction; all normal posting checks still apply.
+  async insertRecord(tx: Prisma.TransactionClient, input: CreateDirectTradeRecordRequest, actor: AuthUser,
+    id: string, operationKeyHash: string | null, requestHash: string | null, preservedSource?: StoredSource) {
+    const tenantId = actor.tenantId;
+    if (input.saleTotalAmount !== undefined && input.saleCurrencyCode === undefined) {
+      throw noIdempotencyEffect(new BadRequestException({
+        code: 'DIRECT_TRADE_SALE_FACTS_REQUIRED',
+        message: 'A sale currency is required when recording a sale amount.',
+      }));
+    }
+
+    const supplierIdentity = await this.resolveSupplierIdentity(
+      tx,
+      tenantId,
+      input,
+      !normalizeSourceReference(input.purchaseReference),
+    );
+    await this.assertNoLiveTwin(
+      tx,
+      tenantId,
+      input,
+      undefined,
+      supplierIdentity,
+    );
+
+    const supplier = await this.resolveCompany(
+      tx,
+      tenantId,
+      supplierIdentity.id ?? undefined,
+      supplierIdentity.name,
+      'supplier',
+    );
+    const { customer, sourceData } = await this.relatedFacts(tx, input, actor, supplier.id, preservedSource);
+    const year = (
+      input.purchaseDate ? new Date(input.purchaseDate) : new Date()
+    ).getUTCFullYear();
+    await tx.$executeRaw(
+      Prisma.sql`SELECT pg_advisory_xact_lock(hashtext(${`direct-trade-number:${tenantId}:${year}`}))`,
+    );
+    const prefix = `TRD-${year}-`;
+    const latest = await tx.procDirectTradeRecord.findFirst({
+      where: { tenantId, recordNo: { startsWith: prefix } },
+      orderBy: { recordNo: 'desc' },
+      select: { recordNo: true },
+    });
+    const next = latest
+      ? (Number.parseInt(latest.recordNo.slice(prefix.length), 10) || 0) + 1
+      : 1;
+    const recordNo = `${prefix}${String(next).padStart(4, '0')}`;
+    const row = await tx.procDirectTradeRecord.create({
+      data: {
+        id,
+        tenantId,
+        recordNo,
+        contractId: input.contractId,
+        mode: input.mode,
+        status:
+          input.mode === 'historical_completed'
+            ? 'recorded'
+            : 'needs_follow_up',
+        supplierCompanyId: supplier.id,
+        supplierCompanyName: supplier.name,
+        customerCompanyId: customer?.id ?? null,
+        customerCompanyName: customer?.name ?? null,
+        purchaseReference: input.purchaseReference,
+        purchaseDate: input.purchaseDate
+          ? new Date(input.purchaseDate)
+          : null,
+        purchaseCurrencyCode: input.purchaseCurrencyCode,
+        purchaseGoodsAmount: this.decimal(input.purchaseGoodsAmount),
+        purchaseAdditionalCost: this.decimal(input.purchaseAdditionalCost),
+        purchaseTotalAmount: this.decimal(input.purchaseTotalAmount),
+        saleReference: input.saleReference,
+        saleDate: input.saleDate ? new Date(input.saleDate) : null,
+        saleCurrencyCode: input.saleCurrencyCode,
+        saleTotalAmount: this.decimal(input.saleTotalAmount),
+        incoterm: input.incoterm,
+        carrierName: input.carrierName,
+        trackingRef: input.trackingRef,
+        linesJson: JSON.parse(
+          JSON.stringify(input.lines),
+        ) as Prisma.InputJsonValue,
+        notes: input.notes,
+        ...sourceData,
+        sourceActivityId: input.sourceActivityId,
+        createdByUserId: actor.id,
+        createdByName: actor.displayName,
+        operationKeyHash,
+        requestHash,
+      },
+    });
+    await insertTradeShipmentLinks(tx, tenantId, id, input.shipmentIds);
+    await this.recordSourceMessageLink(tx, tenantId, row);
+    const auditEvent = await this.audit.recordEventDurably(
+      {
+        actorUserId: actor.id,
+        actorLogin: actor.login,
+        action: 'procurement.direct_trade_record_created',
+        entityType: 'direct_trade_record',
+        entityId: id,
+        entityLabel: recordNo,
+        detail: {
+          mode: input.mode,
+          supplierCompanyName: supplier.name,
+          customerCompanyName: customer?.name ?? null,
+          carrierName: input.carrierName,
+          trackingRef: input.trackingRef,
+          lineCount: input.lines.length,
+          ...((sourceData.sourceThreadId || sourceData.sourceMailJson) && { sourceMailKind: sourceData.sourceThreadId ? 'inbox' : 'provider' }),
+          ...(input.contractId && { contractId: input.contractId, shipmentIds: input.shipmentIds ?? [] }),
+          sideEffects: 'none',
+        },
+      },
+      randomUUID(),
+      tx,
+    );
+    return { row, auditEvent };
+  }
+
+  async relatedFacts(tx: Prisma.TransactionClient, input: DirectTradeDraftInput, actor: AuthUser,
+    supplierCompanyId: string | null, preservedSource?: StoredSource) {
+    const tenantId = actor.tenantId;
+    const customer =
+      input.customerCompanyId || input.customerCompanyName
+        ? await this.resolveCompany(
+            tx,
+            tenantId,
+            input.customerCompanyId,
+            input.customerCompanyName,
+            'customer',
+          )
+        : null;
+    if (input.contractId) {
+      await validateTradeContract(tx, actor, { supplierCompanyId, customerCompanyId: customer?.id },
+        { contractId: input.contractId, shipmentIds: input.shipmentIds });
+    }
+    const source = input.sourceMail ?? (input.sourceThreadId || input.sourceMessageId ? {
+      kind: 'inbox' as const, threadId: input.sourceThreadId, messageId: input.sourceMessageId,
+    } : undefined);
+    const sourceData: StoredSource = preservedSource ?? await this.sourceMail.capture(tx, actor, source);
+    if (input.sourceActivityId) {
+      const activity = await tx.crmActivity.findFirst({
+        where: { id: input.sourceActivityId, tenantId },
+        select: { id: true },
+      });
+      if (!activity) throw new NotFoundException('Source activity not found');
+    }
+    const productIds = [
+      ...new Set(
+        input.lines
+          .map((line) => line.productId)
+          .filter((id): id is string => Boolean(id)),
+      ),
+    ];
+    if (productIds.length) {
+      const products = await tx.catalogProduct.findMany({
+        where: { tenantId, id: { in: productIds } },
+        select: { id: true },
+      });
+      if (products.length !== productIds.length) {
+        throw new NotFoundException(
+          'One or more trade line products were not found',
+        );
+      }
+    }
+
+    return { customer, sourceData };
+  }
+
+  async draftSupplier(tx: Prisma.TransactionClient, tenantId: string, input: DirectTradeDraftInput) {
+    if (!input.supplierCompanyId && !input.supplierCompanyName) return null;
+    return this.resolveSupplierIdentity(tx, tenantId, input, !normalizeSourceReference(input.purchaseReference));
+  }
+
+  sourceMailOptions(actor: AuthUser, kind: string, query?: string, threadId?: string, cursor?: string) {
+    return this.sourceMail.options(actor, kind, query, threadId, cursor);
   }
 
   async addSourceMail(id: string, raw: UpdateDirectTradeSourceMail, actor: AuthUser, idempotencyKey?: string): Promise<DirectTradeRecordItem> {
@@ -830,7 +887,7 @@ export class DirectTradeRecordService {
     const action = 'procurement.direct_trade_source_mail_added';
     let rememberedAudit: Awaited<ReturnType<AuditService['recordEventDurably']>> | null = null;
     const row = await this.prisma.$transaction(async tx => {
-      await tx.$executeRaw(Prisma.sql`SELECT pg_advisory_xact_lock(hashtextextended(${`direct-trade-void:${tenantId}:${id}`}, 0::bigint))`);
+      await lockDirectTrade(tx, tenantId, id);
       const existing = await tx.procDirectTradeRecord.findFirst({ where: { id, tenantId } });
       if (!existing) throw new NotFoundException('Direct trade record not found');
       const previous = await tx.authAuditEvent.findFirst({ where: {
@@ -906,7 +963,7 @@ export class DirectTradeRecordService {
       let rememberedAudit: Awaited<ReturnType<AuditService['recordEventDurably']>> | null = null;
       const item = await this.prisma.$transaction(async tx => {
         // Share the void/restore lock: evidence cannot change while being voided.
-        await tx.$executeRaw(Prisma.sql`SELECT pg_advisory_xact_lock(hashtextextended(${`direct-trade-void:${tenantId}:${id}`}, 0::bigint))`);
+        await lockDirectTrade(tx, tenantId, id);
         const existing = await tx.procDirectTradeRecord.findFirst({ where: { id, tenantId } });
         if (!existing) throw noIdempotencyEffect(new NotFoundException('Direct trade record not found'));
         const previous = await tx.authAuditEvent.findFirst({ where: {
@@ -1006,7 +1063,7 @@ export class DirectTradeRecordService {
     const requestHash = this.hash(stableStringify(input));
     let auditEvent: Awaited<ReturnType<AuditService['recordEventDurably']>> | null = null;
     const receipt = await this.prisma.$transaction(async tx => {
-      await tx.$executeRaw(Prisma.sql`SELECT pg_advisory_xact_lock(hashtextextended(${`direct-trade-void:${tenantId}:${id}`}, 0::bigint))`);
+      await lockDirectTrade(tx, tenantId, id);
       const row = await tx.procDirectTradeRecord.findFirst({ where: { id, tenantId } });
       if (!row) throw new NotFoundException('Direct trade record not found');
       const previous = await tx.authAuditEvent.findFirst({ where: { tenantId, actorUserId: actor.id, entityId: id, action: 'procurement.direct_trade_financial_corrected', detailJson: { path: ['operationKeyHash'], equals: operationKeyHash } } });
@@ -1028,6 +1085,9 @@ export class DirectTradeRecordService {
         const idField = role === 'supplier' ? 'supplierCompanyId' : 'customerCompanyId';
         const nameField = role === 'supplier' ? 'supplierCompanyName' : 'customerCompanyName';
         const finalId = facts[idField] ?? row[idField];
+        if (finalId !== row[idField] && await tx.procDirectTradePayment.count({ where: {
+          recordId: id, tenantId, direction: role === 'supplier' ? 'outgoing' : 'incoming', balanceEventId: { not: null },
+        } })) throw new ConflictException('The counterparty has allocated payments and cannot be replaced.');
         let finalName = facts[nameField] ?? row[nameField];
         if (facts[idField] === undefined && facts[nameField] !== undefined && finalId !== null) throw new BadRequestException('A linked company cannot be renamed by name-only correction.');
         if (facts[idField] !== undefined) {
@@ -1042,7 +1102,14 @@ export class DirectTradeRecordService {
         }
         return { id: finalId, name: finalName };
       };
-      const supplier = await party('supplier'); await party('customer');
+      const supplier = await party('supplier');
+      const customer = await party('customer');
+      if (row.contractId && (supplier.id !== row.supplierCompanyId || customer.id !== row.customerCompanyId)) {
+        const contract = await tx.crmContract.findFirstOrThrow({ where: { id: row.contractId, tenantId }, select: { kind: true, companyId: true } });
+        if (contract.companyId !== (contract.kind === 'sales' ? customer.id : supplier.id)) {
+          throw new ConflictException('The corrected trade party must match the linked contract');
+        }
+      }
       if (facts.lines !== undefined) {
         for (const productId of new Set(facts.lines.flatMap(line => line.productId ? [line.productId] : []))) {
           if (!await tx.catalogProduct.findFirst({ where: { id: productId, tenantId }, select: { id: true } })) throw new NotFoundException('Product not found in tenant');
@@ -1142,9 +1209,7 @@ export class DirectTradeRecordService {
       ReturnType<AuditService['recordEventDurably']>
     > | null = null;
     const item = await this.prisma.$transaction(async (tx) => {
-      await tx.$executeRaw(
-        Prisma.sql`SELECT pg_advisory_xact_lock(hashtextextended(${`direct-trade-void:${tenantId}:${id}`}, 0::bigint))`,
-      );
+      await lockDirectTrade(tx, tenantId, id);
       const existing = await tx.procDirectTradeRecord.findFirst({
         where: { id, tenantId },
       });
@@ -1218,9 +1283,7 @@ export class DirectTradeRecordService {
       ReturnType<AuditService['recordEventDurably']>
     > | null = null;
     const item = await this.prisma.$transaction(async (tx) => {
-      await tx.$executeRaw(
-        Prisma.sql`SELECT pg_advisory_xact_lock(hashtextextended(${`direct-trade-void:${tenantId}:${id}`}, 0::bigint))`,
-      );
+      await lockDirectTrade(tx, tenantId, id);
       const existing = await tx.procDirectTradeRecord.findFirst({
         where: { id, tenantId },
       });
@@ -1270,9 +1333,9 @@ export class DirectTradeRecordService {
     return item;
   }
 
-  private normalize(
-    raw: CreateDirectTradeRecordRequest,
-  ): CreateDirectTradeRecordRequest {
+  normalize(raw: DirectTradeDraftInput, draft?: false): CreateDirectTradeRecordRequest;
+  normalize(raw: DirectTradeDraftInput, draft: true): DirectTradeDraftInput;
+  normalize(raw: DirectTradeDraftInput, draft = false): DirectTradeDraftInput {
     if (!raw || !MODES.has(raw.mode)) {
       throw new BadRequestException(
         'mode must be historical_completed or direct_active',
@@ -1283,7 +1346,7 @@ export class DirectTradeRecordService {
       'supplierCompanyId',
     );
     const supplierCompanyName = this.clean(raw.supplierCompanyName, 300);
-    if (!supplierCompanyId && !supplierCompanyName) {
+    if (!draft && !supplierCompanyId && !supplierCompanyName) {
       throw new BadRequestException(
         'supplierCompanyId or supplierCompanyName is required',
       );
@@ -1294,7 +1357,7 @@ export class DirectTradeRecordService {
     if (lines.length < 1 || lines.length > 200) {
       throw new BadRequestException('lines must contain 1 to 200 items');
     }
-    const purchaseCurrencyCode = this.currency(
+    const purchaseCurrencyCode = draft && !raw.purchaseCurrencyCode ? undefined : this.currency(
       raw.purchaseCurrencyCode,
       'purchaseCurrencyCode',
     );
@@ -1310,7 +1373,11 @@ export class DirectTradeRecordService {
       raw.purchaseTotalAmount,
       'purchaseTotalAmount',
     );
-    if (purchaseTotalAmount === undefined) {
+    if (!purchaseCurrencyCode && (purchaseGoodsAmount !== undefined || purchaseAdditionalCost !== undefined ||
+        purchaseTotalAmount !== undefined || lines.some(line => line.purchaseUnitPrice !== undefined))) {
+      throw new BadRequestException('A purchase currency is required when recording a purchase amount or unit price.');
+    }
+    if (!draft && purchaseTotalAmount === undefined) {
       const complete = lines.length > 0 && lines.every((line) => line.purchaseUnitPrice !== undefined);
       const goods = purchaseGoodsAmount !== undefined ? new Prisma.Decimal(purchaseGoodsAmount)
         : complete ? lines.reduce((sum, line) => sum.add(new Prisma.Decimal(line.purchaseUnitPrice!).mul(line.quantity)), new Prisma.Decimal(0))
@@ -1330,6 +1397,7 @@ export class DirectTradeRecordService {
     }
     return {
       mode: raw.mode,
+      ...normalizeTradeContract(raw),
       supplierCompanyId,
       supplierCompanyName,
       customerCompanyId: this.optionalUuid(
@@ -1433,7 +1501,12 @@ export class DirectTradeRecordService {
   private async listItems(rows: ProcDirectTradeRecord[], actor?: AuthUser, tx?: Prisma.TransactionClient): Promise<DirectTradeRecordItem[]> {
     const authorizedActor = actor?.tenantId === this.tenantContext.getTenantId() ? actor : undefined;
     const readable = await this.sourceMail.readableInboxIds(authorizedActor, rows, tx);
-    return rows.map(row => this.projectInboxIds(this.toItem(row, true), readable));
+    const canSeePayments = authorizedActor && isHumanPrincipal(authorizedActor.principalType) && !authorizedActor.portalRole && !authorizedActor.portalCompanyId && authorizedActor.permissions.includes('balances.read');
+    return rows.map(row => ({
+      ...this.projectInboxIds(this.toItem(row, true), readable),
+      ...(canSeePayments && { incomingPaymentStatus: row.incomingPaymentStatus }),
+      ...(canSeePayments && getPricingPermissions(authorizedActor).cost && { outgoingPaymentStatus: row.outgoingPaymentStatus }),
+    }));
   }
 
   private projectInboxIds(item: DirectTradeRecordItem, readable: { threads: Set<string>; messages: Set<string> }): DirectTradeRecordItem {
@@ -1444,7 +1517,19 @@ export class DirectTradeRecordService {
 
   private async withSource(row: ProcDirectTradeRecord, actor?: AuthUser): Promise<DirectTradeRecordItem> {
     const source = actor?.tenantId === row.tenantId ? await this.sourceMail.view(actor, row) : null;
-    return { ...this.toItem(row, source?.kind === 'inbox'), sourceMail: source };
+    const linked = row.contractId && actor?.tenantId === row.tenantId && actor.permissions.includes('companies.read') &&
+      actor.principalType !== 'service' ? await this.prisma.crmContract.findFirst({
+        where: { ...visibleContract(actor), id: row.contractId }, select: { ...contractSelect, validFrom: true, validUntil: true },
+      }) : null;
+    const contract = linked && {
+      id: linked.id, number: linked.number, contractNo: linked.contractNo, kind: linked.kind, companyId: linked.companyId,
+      status: linked.status, acceptsNewLinks: contractAcceptsLinks(linked),
+    };
+    const shipments = contract && actor?.permissions.includes('shipment.read') ? await this.prisma.logShipment.findMany({
+      where: { tenantId: row.tenantId, tradeLinks: { some: { tenantId: row.tenantId, tradeId: row.id } } },
+      select: shipmentSelect, orderBy: { shipmentNo: 'asc' },
+    }) : [];
+    return { ...this.toItem(row, source?.kind === 'inbox'), sourceMail: source, ...(contract && { contract, contractShipments: shipments }) };
   }
 
   private toItem(row: {

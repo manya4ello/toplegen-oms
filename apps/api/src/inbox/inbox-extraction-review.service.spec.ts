@@ -1,3 +1,11 @@
+import {
+  reviewStateSchema,
+  type ExtractionReviewState,
+} from './extraction/inbox-extraction-review.types';
+import type {
+  EmailExtractionReviewRevision,
+  EmailExtractionEntityProposal,
+} from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import {
   ForbiddenException,
@@ -148,9 +156,10 @@ function harness(count = 4) {
     revision: 0,
     completedAt: job.completedAt,
     ...baseline,
+    currentStateJson: reviewStateSchema.parse(baseline.currentStateJson),
   };
-  let revisions: Array<Record<string, any>> = [],
-    proposals: Array<Record<string, any>> = [];
+  let revisions: EmailExtractionReviewRevision[] = [],
+    proposals: EmailExtractionEntityProposal[] = [];
   let permissions = [...actor.permissions];
   let currentRoles = [...actor.roles];
   const snapshot = {
@@ -163,16 +172,16 @@ function harness(count = 4) {
     message: { senderText: 'sender@example.com' },
   };
   const audit = {
-    recordEventDurably: jest.fn(async () => ({ id: randomUUID() })),
+    recordEventDurably: jest.fn(() => Promise.resolve({ id: randomUUID() })),
     rememberEvent: jest.fn(),
   };
-  const sources = { captureSnapshot: jest.fn(async () => snapshot) };
+  const sources = { captureSnapshot: jest.fn(() => Promise.resolve(snapshot)) };
   const access = { requireThreadCapability: jest.fn() };
   const tx = {
-    $queryRaw: jest.fn(async (sql: any) => {
-      const text = Array.isArray(sql) ? sql.join('') : sql.sql;
+    $queryRaw: jest.fn((sql: TemplateStringsArray | Prisma.Sql) => {
+      const text = 'raw' in sql ? sql.join('') : sql.sql;
       if (text.includes('FROM auth_users'))
-        return [
+        return Promise.resolve([
           {
             rolesJson: currentRoles,
             isActive: true,
@@ -181,101 +190,154 @@ function harness(count = 4) {
             portalCompanyId: null,
             portalRole: null,
           },
-        ];
+        ]);
       if (text.includes('FROM auth_roles'))
-        return [{ code: actor.roles[0], permissionsJson: permissions }];
+        return Promise.resolve([
+          { code: actor.roles[0], permissionsJson: permissions },
+        ]);
       if (text.includes('sales_intake_messages'))
-        return [{ id: ids.messageId }];
+        return Promise.resolve([{ id: ids.messageId }]);
       if (text.includes('FROM email_extraction_jobs'))
-        return [{ id: ids.jobId }];
-      if (text.includes('clock_timestamp')) return [{ now: new Date() }];
-      return [];
+        return Promise.resolve([{ id: ids.jobId }]);
+      if (text.includes('clock_timestamp'))
+        return Promise.resolve([{ now: new Date() }]);
+      return Promise.resolve([]);
     }),
-    emailExtractionJob: { findFirst: jest.fn(async () => job) },
+    emailExtractionJob: { findFirst: jest.fn(() => Promise.resolve(job)) },
     emailExtractionReview: {
-      findFirst: jest.fn(async ({ where }: any) =>
-        where.generation !== undefined && where.generation !== review.generation
-          ? null
-          : review,
+      findFirst: jest.fn(({ where }: { where: { generation?: number } }) =>
+        Promise.resolve(
+          where.generation !== undefined &&
+            where.generation !== review.generation
+            ? null
+            : review,
+        ),
       ),
-      findMany: jest.fn(async ({ where, take }: any) =>
-        [review]
-          .filter(
-            (r) =>
-              where.generation === undefined ||
-              r.generation < where.generation.lt,
-          )
-          .slice(0, take),
+      findMany: jest.fn(
+        ({
+          where,
+          take,
+        }: {
+          where: { generation?: { lt: number } };
+          take: number;
+        }) =>
+          Promise.resolve(
+            [review]
+              .filter(
+                (r) =>
+                  where.generation === undefined ||
+                  r.generation < where.generation.lt,
+              )
+              .slice(0, take),
+          ),
       ),
-      updateMany: jest.fn(async ({ data }: any) => {
-        review = {
-          ...review,
-          revision: review.revision + 1,
-          currentStateJson: data.currentStateJson,
-        };
-        return { count: 1 };
-      }),
+      updateMany: jest.fn(
+        ({ data }: { data: { currentStateJson: ExtractionReviewState } }) => {
+          review = {
+            ...review,
+            revision: review.revision + 1,
+            currentStateJson: data.currentStateJson,
+          };
+          return Promise.resolve({ count: 1 });
+        },
+      ),
     },
     emailExtractionReviewRevision: {
-      findFirst: jest.fn(
-        async ({ where }: any) =>
+      findFirst: jest.fn(({ where }: { where: { operationId: string } }) =>
+        Promise.resolve(
           revisions.find((r) => r.operationId === where.operationId) ?? null,
+        ),
       ),
-      findMany: jest.fn(async ({ where, take }: any) =>
-        revisions
-          .filter(
-            (r) =>
-              where.revision === undefined || r.revision < where.revision.lt,
-          )
-          .sort((a, b) => b.revision - a.revision)
-          .slice(0, take),
+      findMany: jest.fn(
+        ({
+          where,
+          take,
+        }: {
+          where: { revision?: { lt: number } };
+          take: number;
+        }) =>
+          Promise.resolve(
+            revisions
+              .filter(
+                (r) =>
+                  where.revision === undefined ||
+                  r.revision < where.revision.lt,
+              )
+              .sort((a, b) => b.revision - a.revision)
+              .slice(0, take),
+          ),
       ),
-      create: jest.fn(async ({ data }: any) => {
+      create: jest.fn(({ data }: { data: EmailExtractionReviewRevision }) => {
         revisions.push(data);
-        return data;
+        return Promise.resolve(data);
       }),
     },
     emailExtractionEntityProposal: {
-      findMany: jest.fn(async () => proposals),
+      findMany: jest.fn(() => Promise.resolve(proposals)),
       findFirst: jest.fn(
-        async ({ where }: any) =>
-          proposals.find(
-            (p) =>
-              (!where.id || p.id === where.id) &&
-              (!where.status || p.status === where.status),
-          ) ?? null,
+        ({ where }: { where: { id?: string; status?: string } }) =>
+          Promise.resolve(
+            proposals.find(
+              (p) =>
+                (!where.id || p.id === where.id) &&
+                (!where.status || p.status === where.status),
+            ) ?? null,
+          ),
       ),
-      create: jest.fn(async ({ data }: any) => {
+      create: jest.fn(({ data }: { data: EmailExtractionEntityProposal }) => {
         const value = { ...data, revision: 1, status: 'proposed' };
         proposals.push(value);
-        return value;
+        return Promise.resolve(value);
       }),
-      update: jest.fn(async ({ where, data }: any) => {
-        const index = proposals.findIndex((p) => p.id === where.tenantId_id.id);
-        proposals[index] = {
-          ...proposals[index],
-          ...data,
-          revision: proposals[index].revision + 1,
-        };
-        return proposals[index];
-      }),
+      update: jest.fn(
+        ({
+          where,
+          data,
+        }: {
+          where: { tenantId_id: { id: string } };
+          data: Partial<EmailExtractionEntityProposal>;
+        }) => {
+          const index = proposals.findIndex(
+            (p) => p.id === where.tenantId_id.id,
+          );
+          proposals[index] = {
+            ...proposals[index]!,
+            ...data,
+            revision: proposals[index]!.revision + 1,
+          };
+          return Promise.resolve(proposals[index]);
+        },
+      ),
     },
-    catalogProduct: { findFirst: jest.fn(async () => null) },
-    crmCompany: { findFirst: jest.fn(async () => null) },
-    crmContact: { findFirst: jest.fn(async () => null) },
-    crmCompanyChannel: { findMany: jest.fn(async () => []) },
+    catalogProduct: { findFirst: jest.fn(() => Promise.resolve(null)) },
+    crmCompany: {
+      findFirst: jest
+        .fn<
+          Promise<{
+            id: string;
+            displayName: string;
+            managerUserId: string;
+          } | null>,
+          [{ where: { managerUserId?: string } }]
+        >()
+        .mockResolvedValue(null),
+    },
+    crmContact: { findFirst: jest.fn(() => Promise.resolve(null)) },
+    crmCompanyChannel: { findMany: jest.fn(() => Promise.resolve([])) },
   };
   const prisma = {
     connectionEnabled: true,
-    $transaction: jest.fn(async (fn: any) => {
-      const old = structuredClone({ review, revisions, proposals });
-      try {
-        return await fn(tx);
-      } catch (error) {
-        ({ review, revisions, proposals } = old);
-        throw error;
-      }
-    }),
+    $transaction: jest.fn(
+      async (fn: (client: typeof tx) => Promise<unknown>) => {
+        const old = structuredClone({ review, revisions, proposals });
+        try {
+          return await fn(tx);
+        } catch (error) {
+          ({ review, revisions, proposals } = old);
+          throw error;
+        }
+      },
+    ),
   };
   const attachments = {
     fenceInboundIntakeSources: jest.fn(),
@@ -287,7 +349,7 @@ function harness(count = 4) {
     access as never,
     attachments as never,
     audit as never,
-    { getPolicy: jest.fn(async () => null) } as never,
+    { getPolicy: jest.fn(() => Promise.resolve(null)) } as never,
   );
   const command = (ordinal = 0, extra: Record<string, unknown> = {}) =>
     Object.fromEntries(
@@ -297,9 +359,8 @@ function harness(count = 4) {
         expectedSourceHash: sourceHash,
         expectedRevision: review.revision,
         command: 'item',
-        itemId: job.items[ordinal].id,
-        expectedItemRevision: (review.currentStateJson as any).items[ordinal]
-          .revision,
+        itemId: job.items[ordinal]!.id,
+        expectedItemRevision: review.currentStateJson.items[ordinal]!.revision,
         action: 'accept',
         productChoice: { kind: 'unresolved' },
         ...extra,
@@ -309,7 +370,13 @@ function harness(count = 4) {
     service.updateReview(ids.threadId, ids.messageId, who, value);
   const read = (query = {}) =>
     service.getReview(ids.threadId, ids.messageId, actor, query);
+  const readReady = async (query = {}) => {
+    const result = await read(query);
+    if (!('state' in result)) throw new Error('Expected a completed review');
+    return result;
+  };
   return {
+    readReady,
     actor,
     ids,
     job,
@@ -343,8 +410,10 @@ function harness(count = 4) {
 describe('manual review service boundary (transaction adapter, not PostgreSQL proof)', () => {
   it('projects the retained snapshot hash used by action preparation, not the source hash', async () => {
     const h = harness();
-    const result = await h.read();
-    expect(result.originalSnapshotHash).toBe(h.current().review.originalSnapshotHash);
+    const result = await h.readReady();
+    expect(result.originalSnapshotHash).toBe(
+      h.current().review.originalSnapshotHash,
+    );
     expect(result.originalSnapshotHash).not.toBe(result.sourceHash);
     expect(result).not.toHaveProperty('originalSnapshotJson');
     expect(result).not.toHaveProperty('currentStateJson');
@@ -352,20 +421,37 @@ describe('manual review service boundary (transaction adapter, not PostgreSQL pr
   it('pins a retained action source in its caller transaction without nesting or changing review', async () => {
     const h = harness();
     const before = structuredClone(h.current());
-    const fence = await h.service.fenceActionSource(h.tx as never, h.ids.threadId, h.ids.messageId,
-      h.actor, h.current().review.id, true);
+    const fence = await h.service.fenceActionSource(
+      h.tx as never,
+      h.ids.threadId,
+      h.ids.messageId,
+      h.actor,
+      h.current().review.id,
+      true,
+    );
     await h.service.assertActionSourceCurrent(fence, {
-      expectedGeneration: 1, expectedSourceHash: h.snapshot.sourceHash,
-      expectedOriginalHash: h.current().review.originalSnapshotHash, expectedReviewRevision: 0,
+      expectedGeneration: 1,
+      expectedSourceHash: h.snapshot.sourceHash,
+      expectedOriginalHash: h.current().review.originalSnapshotHash,
+      expectedReviewRevision: 0,
     });
     expect(fence.tx).toBe(h.tx);
     expect(h.prisma.$transaction).not.toHaveBeenCalled();
     expect(h.current()).toEqual(before);
-    expect(h.access.requireThreadCapability).toHaveBeenCalledWith(expect.objectContaining({ id: h.actor.id }), h.ids.threadId, 'manage', h.tx);
-    await expect(h.service.assertActionSourceCurrent(fence, {
-      expectedGeneration: 2, expectedSourceHash: h.snapshot.sourceHash,
-      expectedOriginalHash: h.current().review.originalSnapshotHash, expectedReviewRevision: 0,
-    })).rejects.toThrow();
+    expect(h.access.requireThreadCapability).toHaveBeenCalledWith(
+      expect.objectContaining({ id: h.actor.id }),
+      h.ids.threadId,
+      'manage',
+      h.tx,
+    );
+    await expect(
+      h.service.assertActionSourceCurrent(fence, {
+        expectedGeneration: 2,
+        expectedSourceHash: h.snapshot.sourceHash,
+        expectedOriginalHash: h.current().review.originalSnapshotHash,
+        expectedReviewRevision: 0,
+      }),
+    ).rejects.toThrow();
   });
 
   it('saves exact nullable corrections, latest quality and immutable originals', async () => {
@@ -388,7 +474,7 @@ describe('manual review service boundary (transaction adapter, not PostgreSQL pr
         productChoice: undefined,
       }),
     );
-    const result = await h.read();
+    const result = await h.readReady();
     expect(result.quality).toMatchObject({
       extracted: 4,
       confirmed: 1,
@@ -409,14 +495,14 @@ describe('manual review service boundary (transaction adapter, not PostgreSQL pr
         productChoice: undefined,
       }),
     );
-    expect((await h.read()).quality).toMatchObject({
+    expect((await h.readReady()).quality).toMatchObject({
       reviewed: 2,
       corrected: 0,
       unreviewed: 2,
     });
   });
   it('returns null denominators for empty generations', async () => {
-    const result = await harness(0).read();
+    const result = await harness(0).readReady();
     expect(result.quality).toMatchObject({
       extracted: 0,
       coverage: null,
@@ -477,9 +563,9 @@ describe('manual review service boundary (transaction adapter, not PostgreSQL pr
   });
   it('keeps company sections and history absent for product-only actors', async () => {
     const h = harness();
-    const state = h.current().review.currentStateJson as any;
+    const state = h.current().review.currentStateJson;
     state.counterparty.revision = 7;
-    const result = await h.read();
+    const result = await h.readReady();
     expect(result.state?.counterparty).toMatchObject({ status: 'withheld' });
     expect(result.counterpartyRevision).toBe(7);
     expect(result.state?.counterparty).not.toHaveProperty('choice');
@@ -528,16 +614,16 @@ describe('manual review service boundary (transaction adapter, not PostgreSQL pr
       expectedSourceHash: h.snapshot.sourceHash,
       expectedRevision: h.current().review.revision,
       command: 'proposal',
-      expectedTargetRevision: (h.current().review.currentStateJson as any)
-        .items[0].revision,
+      expectedTargetRevision:
+        h.current().review.currentStateJson.items[0]!.revision,
     });
     await h.update({
       ...base(),
       action: 'create',
-      itemId: h.job.items[0].id,
+      itemId: h.job.items[0]!.id,
       payload,
     });
-    const proposal = h.current().proposals[0];
+    const proposal = h.current().proposals[0]!;
     await h.update({
       ...base(),
       action: 'edit',
@@ -555,14 +641,14 @@ describe('manual review service boundary (transaction adapter, not PostgreSQL pr
     await h.update({
       ...base(),
       action: 'create',
-      itemId: h.job.items[0].id,
+      itemId: h.job.items[0]!.id,
       payload,
     });
     expect(h.current().proposals.map((p) => p.id)).toEqual([
       proposal.id,
       expect.any(String),
     ]);
-    expect(h.current().proposals[1].id).not.toBe(proposal.id);
+    expect(h.current().proposals[1]!.id).not.toBe(proposal.id);
     expect(h.current().proposals[0]).toMatchObject({
       revision: 3,
       status: 'withdrawn',
@@ -601,8 +687,8 @@ describe('manual review service boundary (transaction adapter, not PostgreSQL pr
     command: 'proposal',
     expectedTargetRevision:
       kind === 'product'
-        ? (h.current().review.currentStateJson as any).items[0].revision
-        : (h.current().review.currentStateJson as any).counterparty.revision,
+        ? h.current().review.currentStateJson.items[0]!.revision
+        : h.current().review.currentStateJson.counterparty.revision,
     ...(kind === 'company'
       ? { expectedSenderHash: senderMetadataHash('sender@example.com') }
       : {}),
@@ -612,25 +698,27 @@ describe('manual review service boundary (transaction adapter, not PostgreSQL pr
     h: ReturnType<typeof harness>,
     companyId = randomUUID(),
   ) => {
-    (h.job.sourceSnapshotJson.matching as any).sender = {
-      schemaVersion: 1,
-      senderHash: senderMetadataHash('sender@example.com'),
-      status: 'matched',
-      reason: null,
-      method: 'exact',
-      truncated: false,
-      retrievedRows: 1,
-      candidates: [
-        {
-          companyId,
-          companyDisplayName: 'Saved sender',
-          contactId: null,
-          contactName: null,
-          email: 'sender@example.com',
-          matchedBy: ['company_email'],
-        },
-      ],
-    };
+    Object.assign(h.job.sourceSnapshotJson.matching, {
+      sender: {
+        schemaVersion: 1,
+        senderHash: senderMetadataHash('sender@example.com'),
+        status: 'matched',
+        reason: null,
+        method: 'exact',
+        truncated: false,
+        retrievedRows: 1,
+        candidates: [
+          {
+            companyId,
+            companyDisplayName: 'Saved sender',
+            contactId: null,
+            contactName: null,
+            email: 'sender@example.com',
+            matchedBy: ['company_email'],
+          },
+        ],
+      },
+    });
     h.reseal();
   };
   it('requires a reason before a company proposal overrides a unique saved sender', async () => {
@@ -660,17 +748,17 @@ describe('manual review service boundary (transaction adapter, not PostgreSQL pr
       const reason = 'Explicit replacement rationale';
       const cmd = proposalCommand(h, kind, {
         action: 'create',
-        itemId: kind === 'product' ? h.job.items[0].id : null,
+        itemId: kind === 'product' ? h.job.items[0]!.id : null,
         payload: payloadFor(kind),
         reason,
       });
       await h.update(cmd);
       const target =
         kind === 'product'
-          ? (h.current().review.currentStateJson as any).items[0]
-          : (h.current().review.currentStateJson as any).counterparty;
+          ? h.current().review.currentStateJson.items[0]!
+          : h.current().review.currentStateJson.counterparty;
       expect(target.reason).toBe(reason);
-      const result = await h.read({ operationId: cmd.operationId });
+      const result = await h.readReady({ operationId: cmd.operationId });
       expect(result.history?.[0]).toMatchObject({ after: { reason } });
       expect(result.operation).toMatchObject({
         status: 'committed',
@@ -695,8 +783,8 @@ describe('manual review service boundary (transaction adapter, not PostgreSQL pr
         h.grantCompany();
         uniqueSender(h, canonicalId);
       } else {
-        h.job.items[0].matchStatus = 'matched';
-        h.job.items[0].matchedProductId = canonicalId as never;
+        h.job.items[0]!.matchStatus = 'matched';
+        h.job.items[0]!.matchedProductId = canonicalId as never;
         h.reseal();
       }
       h.tx.catalogProduct.findFirst.mockResolvedValue({
@@ -711,12 +799,12 @@ describe('manual review service boundary (transaction adapter, not PostgreSQL pr
       await h.update(
         proposalCommand(h, kind, {
           action: 'create',
-          itemId: kind === 'product' ? h.job.items[0].id : null,
+          itemId: kind === 'product' ? h.job.items[0]!.id : null,
           payload: payloadFor(kind),
           reason: 'Initial proposal rationale',
         }),
       );
-      const proposalId = h.current().proposals[0].id;
+      const proposalId = h.current().proposals[0]!.id;
       const choice =
         kind === 'product'
           ? { kind: 'catalog', productId: canonicalId, selection: 'manual' }
@@ -737,9 +825,8 @@ describe('manual review service boundary (transaction adapter, not PostgreSQL pr
           expectedSourceHash: h.snapshot.sourceHash,
           expectedRevision: h.current().review.revision,
           command: 'counterparty',
-          expectedCounterpartyRevision: (
-            h.current().review.currentStateJson as any
-          ).counterparty.revision,
+          expectedCounterpartyRevision:
+            h.current().review.currentStateJson.counterparty.revision,
           expectedSenderHash: senderMetadataHash('sender@example.com'),
           choice,
           reason: 'Independent choice',
@@ -756,11 +843,11 @@ describe('manual review service boundary (transaction adapter, not PostgreSQL pr
       );
       const target =
         kind === 'product'
-          ? (h.current().review.currentStateJson as any).items[0]
-          : (h.current().review.currentStateJson as any).counterparty;
-      expect(kind === 'product' ? target.productChoice : target.choice).toEqual(
-        choice,
-      );
+          ? h.current().review.currentStateJson.items[0]!
+          : h.current().review.currentStateJson.counterparty;
+      expect(
+        'productChoice' in target ? target.productChoice : target.choice,
+      ).toEqual(choice);
       expect(target.reason).toBe('Independent choice');
     },
   );
@@ -773,13 +860,16 @@ describe('manual review service boundary (transaction adapter, not PostgreSQL pr
       if (status === 'legacy-ineligible')
         h.job.sourceContentHash = 'e'.repeat(64);
       h.tx.emailExtractionReview.findMany.mockImplementation(
-        async ({ where, take }: any) =>
-          [3, 2, 1]
-            .filter(
-              (g) => where.generation === undefined || g < where.generation.lt,
-            )
-            .slice(0, take)
-            .map((generation) => ({ ...h.current().review, generation })),
+        ({ where, take }) =>
+          Promise.resolve(
+            [3, 2, 1]
+              .filter(
+                (g) =>
+                  where.generation === undefined || g < where.generation.lt,
+              )
+              .slice(0, take)
+              .map((generation) => ({ ...h.current().review, generation })),
+          ),
       );
       const first = await h.read({ limit: '1' });
       expect(first.generations).toEqual([
@@ -835,10 +925,13 @@ describe('manual review service boundary (transaction adapter, not PostgreSQL pr
       };
       if (revocation === 'manager')
         h.setCurrentRoles([...h.actor.roles, 'sales_manager']);
-      h.tx.crmCompany.findFirst.mockImplementation(async ({ where }: any) =>
-        where.managerUserId && where.managerUserId !== company.managerUserId
-          ? null
-          : (company as never),
+      h.tx.crmCompany.findFirst.mockImplementation(
+        ({ where }: { where: { managerUserId?: string } }) =>
+          Promise.resolve(
+            where.managerUserId && where.managerUserId !== company.managerUserId
+              ? null
+              : (company as never),
+          ),
       );
       if (action === 'edit' || action === 'withdraw')
         await h.update(
@@ -855,9 +948,8 @@ describe('manual review service boundary (transaction adapter, not PostgreSQL pr
         expectedSourceHash: h.snapshot.sourceHash,
         expectedRevision: h.current().review.revision,
         command: 'counterparty',
-        expectedCounterpartyRevision: (
-          h.current().review.currentStateJson as any
-        ).counterparty.revision,
+        expectedCounterpartyRevision:
+          h.current().review.currentStateJson.counterparty.revision,
         expectedSenderHash: senderMetadataHash('sender@example.com'),
         choice: {
           kind: 'company',
@@ -875,9 +967,8 @@ describe('manual review service boundary (transaction adapter, not PostgreSQL pr
               expectedSourceHash: h.snapshot.sourceHash,
               expectedRevision: h.current().review.revision,
               command: 'counterparty',
-              expectedCounterpartyRevision: (
-                h.current().review.currentStateJson as any
-              ).counterparty.revision,
+              expectedCounterpartyRevision:
+                h.current().review.currentStateJson.counterparty.revision,
               expectedSenderHash: senderMetadataHash('sender@example.com'),
               choice: { kind: 'unresolved' },
             }
@@ -886,7 +977,7 @@ describe('manual review service boundary (transaction adapter, not PostgreSQL pr
               ...(action === 'create'
                 ? { itemId: null, payload: payloadFor('company') }
                 : {
-                    proposalId: h.current().proposals[0].id,
+                    proposalId: h.current().proposals[0]!.id,
                     expectedProposalRevision: 1,
                     ...(action === 'edit'
                       ? { payload: payloadFor('company') }
@@ -897,23 +988,25 @@ describe('manual review service boundary (transaction adapter, not PostgreSQL pr
       if (revocation === 'role')
         h.setCurrentRoles([...h.actor.roles, 'sales_manager']);
       else company.managerUserId = randomUUID();
-      expect((await h.read()).state!.counterparty).toMatchObject({
+      expect((await h.readReady()).state.counterparty).toMatchObject({
         status: 'withheld',
       });
       const failure = await h.update(cmd).then(
         () => null,
-        (error) => error,
+        (error: unknown) => error,
       );
       expect(failure).toBeInstanceOf(HttpException);
-      expect([403, 404]).toContain(failure?.getStatus());
-      expect(JSON.stringify(failure?.response)).not.toContain(company.id);
-      expect(JSON.stringify(failure?.response)).not.toContain(
+      if (!(failure instanceof HttpException))
+        throw new Error('Expected a rejected HTTP operation');
+      expect([403, 404]).toContain(failure.getStatus());
+      expect(JSON.stringify(failure.getResponse())).not.toContain(company.id);
+      expect(JSON.stringify(failure.getResponse())).not.toContain(
         company.displayName,
       );
       expect(h.current()).toEqual(before);
       await h.update(h.command(0, { facts: { quantity: '3' } }));
-      expect((h.current().review.currentStateJson as any).counterparty).toEqual(
-        (before.review.currentStateJson as any).counterparty,
+      expect(h.current().review.currentStateJson.counterparty).toEqual(
+        before.review.currentStateJson.counterparty,
       );
     },
   );

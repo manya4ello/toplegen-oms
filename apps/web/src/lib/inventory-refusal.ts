@@ -8,6 +8,7 @@ import type { Locale } from './i18n';
  * `code` — never assumed, always checked field by field.
  */
 export type InventoryRefusalCode =
+  | 'DIRECT_TRADE_NOT_CURRENT'
   | 'INVENTORY_IDENTITY_REQUIRED'
   | 'INVENTORY_SERIAL_SINGLE_UNIT'
   | 'INVENTORY_SERIAL_ALREADY_HELD'
@@ -16,6 +17,7 @@ export type InventoryRefusalCode =
   | 'PRODUCT_TRACKING_LOCKED_BY_STOCK';
 
 const KNOWN_CODES: ReadonlySet<string> = new Set<InventoryRefusalCode>([
+  'DIRECT_TRADE_NOT_CURRENT',
   'INVENTORY_IDENTITY_REQUIRED',
   'INVENTORY_SERIAL_SINGLE_UNIT',
   'INVENTORY_SERIAL_ALREADY_HELD',
@@ -76,6 +78,7 @@ function missingTextHe(missing: InventoryRefusalBody['missing']): string {
 }
 
 const RU_TEMPLATES: { [K in InventoryRefusalCode]: (body: InventoryRefusalBody) => string } = {
+  DIRECT_TRADE_NOT_CURRENT: () => 'Складское движение можно записать только по текущей сделке.',
   INVENTORY_IDENTITY_REQUIRED: (body) =>
     `Товар учитывается поштучно или по партиям — укажите ${missingTextRu(body.missing)}.`,
   INVENTORY_SERIAL_SINGLE_UNIT: () =>
@@ -91,6 +94,7 @@ const RU_TEMPLATES: { [K in InventoryRefusalCode]: (body: InventoryRefusalBody) 
 };
 
 const HE_TEMPLATES: { [K in InventoryRefusalCode]: (body: InventoryRefusalBody) => string } = {
+  DIRECT_TRADE_NOT_CURRENT: () => 'ניתן לרשום תנועת מלאי רק לעסקה נוכחית.',
   INVENTORY_IDENTITY_REQUIRED: (body) =>
     `המוצר מנוהל לפי יחידות או לפי אצוות — יש לציין ${missingTextHe(body.missing)}.`,
   INVENTORY_SERIAL_SINGLE_UNIT: () =>

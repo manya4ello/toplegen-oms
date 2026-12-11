@@ -275,6 +275,7 @@ export interface CompanyListItem {
   isActive: boolean;
   roles: string[];
   manager: string;
+  managerUserId?: string | null;
   city: string;
   communicationLanguage?: string;
   legalNameLatin?: string;
@@ -297,6 +298,18 @@ export type DirectTradeSourceMail =
 export type DirectTradeSourceMailView = DirectTradeSourceMail & { threadId?: string; messageId?: string; inboxHref?: string };
 
 export interface DirectTradeRecordItem {
+  incomingPaymentStatus?: string;
+  outgoingPaymentStatus?: string;
+  contract?: { id: string; number: string; contractNo: string; kind: string; status: string; companyId: string; acceptsNewLinks?: boolean } | null;
+  contractShipments?: { id: string; shipmentNo: string; status: string }[];
+
+  modeHistory?: {
+    id: string;
+    createdAt: string;
+    actorLogin: string | null;
+    reason: string;
+    toMode: 'historical_completed' | 'direct_active';
+  }[];
   buyerNameHistory?: {
     id: string;
     createdAt: string;
@@ -374,6 +387,8 @@ export interface CompanyWorkspace {
     addresses: Array<{
       addressType: string;
       line1: string;
+      line2?: string;
+      postalCode?: string;
       city: string;
       countryCode: string;
     }>;
@@ -423,6 +438,9 @@ export interface ProductIdentifier {
 }
 
 export interface SupplierProductLink {
+  effectiveFrom?: string | null;
+  effectiveUntil?: string | null;
+  priceSchedule?: SupplierPriceSchedule | null;
   supplierCompanyId: string;
   supplierCompanyName: string;
   supplierProductCode: string;
@@ -644,7 +662,16 @@ export interface SupplierOfferSourcePreview {
   receivedAt: string;
 }
 
+export type SupplierPriceSchedule = { mode: "all_units" | "graduated"; tiers: { fromQuantity: string; unitPrice: string }[] };
+export type SupplierTierSummaryData = {
+  supplierProductId?: string | null; validUntil?: string | null;
+  schedule: SupplierPriceSchedule; quantity: string; lineTotal: string; effectiveUnitPrice: string;
+  appliedTier: SupplierPriceSchedule["tiers"][number]; nextTier: SupplierPriceSchedule["tiers"][number] | null;
+};
+
 export interface SupplierOfferRevisionLine {
+  unconfirmedTiers?: SupplierPriceSchedule['tiers'];
+  priceSchedule?: SupplierPriceSchedule;
   id: string;
   inquiryLineId: string | null;
   lineNo: number;
@@ -706,6 +733,7 @@ export interface SupplierOfferContextResult {
 }
 
 export interface CorrectSupplierOfferRevisionLineRequest {
+  priceSchedule?: SupplierPriceSchedule | null;
   inquiryLineId: string | null;
   disposition: SupplierOfferLineDisposition;
   description: string;
@@ -850,6 +878,7 @@ export interface SupplierSuggestion {
 }
 
 export interface EligibleSupplierCandidate {
+  tierPricingBasis?: SupplierTierSummaryData | null;
   supplierCompanyId: string;
   supplierCompanyName: string;
   supplierProductCode: string | null;
@@ -1103,6 +1132,7 @@ export interface PriceWaterfallStep {
 }
 
 export interface QuotationLine {
+  pricingBasisSnapshot?: { awards: { awardId: string; supplierCompanyId?: string; tierPricingBasis?: (SupplierTierSummaryData & { currency: string }) | null; supplierValidUntil: string | null }[] | null } | null;
   id: string;
   /** Durable source lineage for RFQ-derived quotations; absent on historical revisions. */
   rfqLineId?: string | null;
@@ -1775,6 +1805,8 @@ export interface PurchaseOrderConversionResult {
 }
 
 export interface LinePriceItem {
+  supplierCompanyId: string;
+  priceSchedule?: SupplierPriceSchedule | null;
   productId: string;
   lastKnownPrice: string | null;
   lastPriceCurrencyCode: string | null;
@@ -1811,6 +1843,7 @@ export interface PurchaseOrderWorkspace {
     moqWarning: string | null;
     alternativeProductName: string | null;
     isSubstitution: boolean;
+    tierPricingBasis?: (SupplierTierSummaryData & { currency: string }) | null;
     demandAwardId?: string | null;
     demandItemId?: string | null;
     sourceOfferLineId?: string | null;
@@ -1946,6 +1979,8 @@ export interface ComparisonSupplier {
 }
 
 export interface ComparisonCell {
+  tierPricingBasis?: SupplierTierSummaryData | null;
+  tierPricingIssue?: string | null;
   qualification?: { allowed: boolean; reason: string };
   offerLineId: string;
   demandItemId: string;
@@ -3167,6 +3202,7 @@ export interface DocumentTemplateDetail extends DocumentTemplateSummary {
 }
 
 export interface ColumnMapping {
+  priceTiers?: { layout: 'columns' | 'rows'; mode: SupplierPriceSchedule['mode'] | ''; columns: { quantity: string; price: string }[] };
   supplierCode: string | null;
   productName: string | null;
   unitPrice: string | null;
@@ -3199,6 +3235,7 @@ export interface PriceListImportRecord {
 }
 
 export interface UnmatchedItem {
+  priceSchedule?: SupplierPriceSchedule;
   id: string;
   rowNumber: number;
   supplierCode: string;

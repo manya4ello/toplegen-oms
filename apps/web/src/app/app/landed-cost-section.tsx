@@ -1,5 +1,7 @@
 'use client';
 
+import { DirectoryField } from '@/components/directory-field';
+
 import { useState, useCallback, useRef } from 'react';
 import { ConfirmDialog } from '@/components/confirm-dialog';
 import type {
@@ -336,15 +338,7 @@ export function LandedCostSection({ entityType, entityId, entityNo, token, canMa
             </div>
             <div>
               <label className="mb-1 block text-xs font-medium text-slate-600">Currency</label>
-              <input
-                type="text"
-                value={form.currencyCode}
-                onChange={(e) => setForm((f) => ({ ...f, currencyCode: e.target.value.toUpperCase() }))}
-                placeholder="ILS"
-                maxLength={3}
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-base text-sm focus:outline-none focus:ring-2 focus:ring-slate-950"
-                required
-              />
+              <DirectoryField kind="currency" value={form.currencyCode} onChange={next => setForm((f) => ({ ...f, currencyCode: next }))} required label="Currency" />
             </div>
           </div>
 

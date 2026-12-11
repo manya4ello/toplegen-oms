@@ -1,3 +1,4 @@
+import type { SupplierTierBasis } from '../procurement/supplier-price-tiers';
 import { assertQuotationQuantities, assertQuotationReadyForIssue, hasUnpricedRequestLines, hasUnresolvedQuotationQuantity, knownQuotationQuantity, quotationQuantityRequired } from './quotation-quantity';
 import { markQuotationMarginBreaches, quotationMarginBreaches } from './quotation-margin-floor';
 import { resolveParticipants, type ParticipantsInput } from '../common/transaction-participants';
@@ -33,6 +34,7 @@ import {
 } from './quotation-vat';
 import { VatService } from '../vat/vat.service';
 import type { VatRuleDto } from '../vat/vat.types';
+import { canReadSupplierTiers } from '../auth/supplier-tier-visibility';
 import { withScrubbedPricing } from '../auth/sensitive-pricing';
 import { AlertsService } from '../alerts/alerts.service';
 import { CurrenciesService } from '../currencies/currencies.service';
@@ -278,6 +280,21 @@ export class QuotationsService implements OnModuleInit {
         })
         .map((record) => record.quotation.id),
     );
+  }
+
+  async getRevisionSupplierTiers(quotationId: string, revisionId: string, actor: AuthUser) {
+    if (actor.tenantId !== this.tenantContext.getTenantId() || !actor.permissions.includes('quotation.read') || !canReadSupplierTiers(actor))
+      throw new ForbiddenException('Supplier pricing access is required');
+    const quotation = await this.getQuotationRecord(quotationId);
+    const revision = quotation.revisions.find(item => item.revisionId === revisionId);
+    if (!revision) throw new NotFoundException('Quotation revision not found');
+    return revision.lines.flatMap(line => {
+      const awards = line.pricingBasisSnapshot?.awards ?? [];
+      if (!awards.some(award => award.tierPricingBasis)) return [];
+      return [{ id: line.id, quantity: line.quantity, awards: awards.map(award => ({
+        awardId: award.awardId, supplierValidUntil: award.supplierValidUntil, tierPricingBasis: award.tierPricingBasis ?? null,
+      })) }];
+    });
   }
 
   async getQuotationWorkspace(
@@ -3373,6 +3390,7 @@ export class QuotationsService implements OnModuleInit {
       let weightedBaseCost = new Prisma.Decimal(0);
       const awardSnapshots: SupplierAwardPricingSnapshot[] = awards.map(
         (award) => {
+          const tierBasis = award.tierPricingBasis as SupplierTierBasis | null;
           const awardedQuantity = Number(award.quantity);
           const nativeUnitCost = Number(award.unitPrice);
           const baseUnitCostSnapshot = award.unitPriceBase;
@@ -3428,14 +3446,15 @@ export class QuotationsService implements OnModuleInit {
             supplierValidUntilMs,
           );
           weightedBaseCost = weightedBaseCost.plus(
-            new Prisma.Decimal(baseUnitCostSnapshot.toString()).times(
+            tierBasis?.baseLineTotal ?? new Prisma.Decimal(baseUnitCostSnapshot.toString()).times(
               new Prisma.Decimal(award.quantity.toString()),
             ),
           );
-          const nativeToBaseFxRate = baseUnitCost / nativeUnitCost;
+          const nativeToBaseFxRate = tierBasis ? new Prisma.Decimal(tierBasis.fxRate) : baseUnitCost / nativeUnitCost;
           const fxCapturedAt = award.createdAt.toISOString();
 
           return {
+            ...(tierBasis ? { tierPricingBasis: tierBasis } : {}),
             awardId: award.id,
             demandGroupId: award.demandGroupId,
             demandItemId: award.demandItemId,
@@ -3469,22 +3488,24 @@ export class QuotationsService implements OnModuleInit {
       return {
         rfqLine,
         awardSnapshots,
+        weightedBaseCost,
         quotationUnitCost: weightedBaseCost
           .dividedBy(totalAwarded)
           .toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP)
-          .toNumber(),
+          .toFixed(),
       };
     });
     const lines = await Promise.all(
-      validated.map(async ({ rfqLine, awardSnapshots, quotationUnitCost }) => {
+      validated.map(async ({ rfqLine, awardSnapshots, quotationUnitCost, weightedBaseCost }) => {
         const calculation = await this.pricingService.getPricingForLine(
-          quotationUnitCost,
+          awardSnapshots.some(award => award.tierPricingBasis) ? quotationUnitCost : Number(quotationUnitCost),
           undefined,
           undefined,
           clientCompanyId,
         );
-        const plannedMarginAmount =
-          (calculation.sellingPrice - quotationUnitCost) * rfqLine.quantity;
+        const sellingPrice = new Prisma.Decimal(calculation.sellingPriceDecimal ?? calculation.sellingPrice);
+        const sellingTotal = sellingPrice.times(rfqLine.quantity);
+        const plannedMarginAmount = sellingTotal.minus(weightedBaseCost);
 
         return {
           id: `qt-${rfqLine.id}`,
@@ -3493,13 +3514,13 @@ export class QuotationsService implements OnModuleInit {
           productName: rfqLine.productName,
           quantity: rfqLine.quantity,
           uom: rfqLine.uom,
-          costPrice: this.formatAmount(quotationUnitCost, quotationCurrency),
+          costPrice: this.formatAmount(new Prisma.Decimal(quotationUnitCost), quotationCurrency),
           unitPrice: this.formatAmount(
-            calculation.sellingPrice,
+            sellingPrice,
             quotationCurrency,
           ),
           lineTotal: this.formatAmount(
-            calculation.sellingPrice * rfqLine.quantity,
+            sellingTotal,
             quotationCurrency,
           ),
           marginBand:
@@ -3514,8 +3535,8 @@ export class QuotationsService implements OnModuleInit {
             source: 'proc_demand_award' as const,
             capturedAt,
             quotationCurrency,
-            quotationUnitCost: this.decimalSnapshot(quotationUnitCost),
-            plannedUnitPrice: this.decimalSnapshot(calculation.sellingPrice),
+            quotationUnitCost,
+            plannedUnitPrice: sellingPrice.toFixed(),
             quotedQuantity: this.decimalSnapshot(rfqLine.quantity),
             uom: rfqLine.uom,
             productName: rfqLine.productName,
@@ -3673,7 +3694,7 @@ export class QuotationsService implements OnModuleInit {
       costPrice: this.formatAmount(quotationUnitCost, currencyCode),
       unitPrice: this.formatAmount(plannedUnitPrice, currencyCode),
       lineTotal: this.formatAmount(
-        plannedUnitPrice * line.quantity,
+        new Prisma.Decimal(snapshot.plannedUnitPrice).times(line.quantity),
         currencyCode,
       ),
       marginBand:
@@ -3845,6 +3866,10 @@ export class QuotationsService implements OnModuleInit {
 
   private sumLines(lines: QuotationLine[], currency = 'USD'): string {
     if (hasUnresolvedQuotationQuantity(lines) || hasUnpricedRequestLines(lines)) return '';
+    if (lines.some(line => line.pricingBasisSnapshot?.awards.some(award => award.tierPricingBasis))) {
+      const total = lines.reduce((sum, line) => sum.plus(line.lineTotal.replace(/[A-Z\s]/g, '')), new Prisma.Decimal(0));
+      return this.formatAmount(total, currency);
+    }
     const total = lines.reduce((sum, line) => {
       const numeric = this.parseAmount(line.lineTotal);
       return sum + numeric;
@@ -3858,7 +3883,7 @@ export class QuotationsService implements OnModuleInit {
   // — every real call site has access to the quotation's currencyCode
   // and SHOULD pass it. Hardcoding USD here was the BUG-111 currency
   // display root cause: an EUR quotation rendered "USD 0.00" in summary.
-  private formatAmount(value: number, currency = 'USD'): string {
+  private formatAmount(value: number | Prisma.Decimal, currency = 'USD'): string {
     return `${currency} ${value.toFixed(2)}`;
   }
 

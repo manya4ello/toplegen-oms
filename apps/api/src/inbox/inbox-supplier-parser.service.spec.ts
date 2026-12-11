@@ -78,6 +78,19 @@ describe('InboxSupplierParserService', () => {
     },
   };
 
+  it.each(['graduated', null])('retains the quoted thresholds and explicit or missing mode (%s)', async mode => {
+    const { service, create } = setup();
+    const tiers = [{ fromQuantity: '1', unitPrice: '12.5' }, { fromQuantity: '20', unitPrice: '11' }];
+    create.mockResolvedValueOnce({ id: 'tier-example', choices: [{ message: { content: JSON.stringify({ lines: [{
+      inquiryLineNo: 1, priceSchedule: { mode, tiers }, supplierCode: 'A',
+    }] }) } }] });
+    const { parsed } = await service.parseEvidence(input);
+    if (mode === null) {
+      expect(parsed.lines[0]?.priceSchedule).toBeUndefined();
+      expect(parsed.lines[0]?.unconfirmedTiers).toEqual(tiers);
+    } else expect(parsed.lines[0]?.priceSchedule).toEqual({ mode, tiers });
+  });
+
   it('sends one JSON untrustedEvidence object and returns provider provenance and input hash', async () => {
     const { service, create } = setup();
 

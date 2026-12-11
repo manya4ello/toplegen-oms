@@ -5,12 +5,17 @@ import { useRouter } from 'next/navigation';
 import { Button } from '@/components/button';
 import type { InventoryBalanceItem, InventoryMovementsWorkspace, PurchaseOrderWorkspace } from '@/lib/domain';
 import type { Locale } from '@/lib/i18n';
+import { ReceiptDocumentDetails, receiptDocumentCopy, type ReceiptDocument } from './receipt-document';
 import { PURCHASE_ORDER_STATUS_LABEL } from '@/lib/labels';
 
 export type ReceiptImportHistory = {
   purchaseOrderId: string; purchaseOrderNo: string; revision: number; stateToken: string;
   imports: Array<{
     importId: string; fileName: string; attachmentId: string; appliedAt: string;
+    recordedByName?: string;
+    quantityPart?: { reference: string; quantity: string; sourceQuantity: string };
+    document?: ReceiptDocument;
+    sourceRows?: number[];
     appliedByUserId: string | null; appliedQuantity: string; appliedRows: number;
     movements: Array<{ id: string; movementNo: string; purchaseOrderLineId: string | null;
       productId: string; productName: string; quantity: string; uom: string;
@@ -228,6 +233,10 @@ export function ReceiptImportReversal({ purchaseOrderId, initialHistory, initial
             <div className="min-w-0 space-y-1">
               <p>{c.source}: <a className="break-all underline underline-offset-2 focus-visible:ring-2 focus-visible:ring-[var(--accent-border)]" href={`/api/proxy/attachments/${encodeURIComponent(item.attachmentId)}/download`}><bdi>{item.fileName}</bdi></a></p>
               <p style={{ color: 'var(--text-2)' }}>{c.applied}: {new Date(item.appliedAt).toLocaleString(locale)} · {c.rows}: {item.appliedRows} · {c.quantity}: <bdi>{item.appliedQuantity}</bdi></p>
+              {item.appliedByUserId && <p className="break-words text-[var(--text-2)]">{receiptDocumentCopy[locale].recordedBy} · <bdi>{item.recordedByName || item.appliedByUserId}</bdi></p>}
+              {item.sourceRows && <p className="break-words">{receiptDocumentCopy[locale].sourceRows} · <bdi>{item.sourceRows.join(', ')}</bdi></p>}
+              {item.quantityPart && <p className="break-words">{receiptDocumentCopy[locale].partRef} · <bdi>{item.quantityPart.reference}</bdi> · <bdi>{item.quantityPart.quantity} {receiptDocumentCopy[locale].of} {item.quantityPart.sourceQuantity}</bdi></p>}
+              <ReceiptDocumentDetails document={item.document} locale={locale} />
             </div>
             {!item.reversal && permissions.canReverse && item.isLatestUnreversed && !item.blocker && <Button destructive disabled={saving || loading || !!loadError || selected !== null} onClick={() => { setSelected(item.importId); setReason(''); setAcknowledged(false); setAttempted(false); setActionError(null); operation.current = null; }}>{c.reverse}</Button>}
           </div>

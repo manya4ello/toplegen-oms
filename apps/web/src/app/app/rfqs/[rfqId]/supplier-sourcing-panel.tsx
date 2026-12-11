@@ -1,5 +1,6 @@
 "use client";
 
+import { SupplierTierSummary } from "@/components/supplier-price-schedule";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { Button } from "@/components/button";
@@ -897,7 +898,8 @@ export function SupplierSourcingPanel({
                                         {candidate.supplierProductCode}
                                       </span>
                                     ) : null}
-                                    {candidate &&
+                                    {candidate?.tierPricingBasis && <SupplierTierSummary basis={candidate.tierPricingBasis} currency={candidate.currency ?? ""} />}
+                                    {candidate && !candidate.tierPricingBasis &&
                                     candidate.lastKnownPrice !== null ? (
                                       <span className="text-[11px] text-text-3">
                                         {formatSourcingPrice(

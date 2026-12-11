@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { ConflictException } from '@nestjs/common';
+import { ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import * as ExcelJS from 'exceljs';
 import type { AuthUser } from '../auth/auth.types';
 import { RequestContextService } from '../common/request-context.service';
@@ -12,7 +12,8 @@ import {
   createReceiptReversalFixture,
 } from '../../test/fixtures/purchase-order-receipt-reversal.fixture';
 import { PurchaseOrderReceiptImportService } from './purchase-order-receipt-import.service';
-import type { PurchaseOrderReceiptImportPreview } from './purchase-order-receipt-import.types';
+import { PurchaseOrderReceiptReversalService } from './purchase-order-receipt-reversal.service';
+import type { PurchaseOrderReceiptDocument, PurchaseOrderReceiptImportPreview } from './purchase-order-receipt-import.types';
 
 describe('purchase-order serial receipt import on PostgreSQL', () => {
   jest.setTimeout(90_000);
@@ -31,6 +32,7 @@ describe('purchase-order serial receipt import on PostgreSQL', () => {
   let base: PrismaService;
   let prisma: PrismaService;
   let importer: PurchaseOrderReceiptImportService;
+  let reversals: PurchaseOrderReceiptReversalService;
 
   beforeAll(async () => {
     if (!process.env.TEST_POSTGRES_URL || process.env.TENANT_GUARD_GLOBAL !== 'true') {
@@ -46,6 +48,7 @@ describe('purchase-order serial receipt import on PostgreSQL', () => {
       id: actor.id, tenantId, login: actor.login, displayName: actor.displayName,
       rolesJson: actor.roles, permissionsJson: actor.permissions,
     } });
+    reversals = new PurchaseOrderReceiptReversalService(prisma, context, audit, { invalidateCache: jest.fn() } as never);
     importer = new PurchaseOrderReceiptImportService(prisma, context, {
       uploadBinary: async (
         input: { entityId: string; entityLabel: string },
@@ -139,6 +142,114 @@ describe('purchase-order serial receipt import on PostgreSQL', () => {
     })));
     expect(await confirm(p)).toMatchObject({ ...result, replayed: true });
     expect(await snapshot(f.purchaseOrderId)).toEqual(after);
+  });
+
+  it('receives two customer orders from one source, reopens the evidence and keeps excluded rows available', async () => {
+    const f = await fixture('2');
+    const allowed = { ...actor, permissions: [...actor.permissions, 'sales_order.read'] } satisfies AuthUser;
+    const order = (name: string) => scoped(() => prisma.salesOrder.create({ data: {
+      tenantId, orderNo: `SO-${randomUUID()}`, status: 'confirmed', customerCompanyName: name,
+      responsibleUserName: 'Operator', currencyCode: 'USD', totalAmount: '10', promisedDate: '', linkedQuotationNo: '',
+      linkedRfqNo: '', paymentTerms: '', incoterm: '', balanceSummary: '', nextAction: '', linesJson: [],
+      fulfillmentJson: {}, linkedQuotationJson: {}, linkedShipmentsJson: [], timelineJson: [],
+    } }));
+    const a = await order('Synthetic customer A');
+    const b = await order('Synthetic customer B');
+    const workbook = new ExcelJS.Workbook();
+    const sheet = workbook.addWorksheet('Receipt');
+    sheet.addRows([['SKU', 'Qty', 'Serial', 'Alternate SKU'], [f.lines[0]!.sku, 1, 'PART-A', ''],
+      ['', 1, 'PART-B', f.lines[0]!.sku]]);
+    const buffer = Buffer.from(await workbook.xlsx.writeBuffer());
+    const file = { originalname: 'two-customers.xlsx', buffer, size: buffer.length,
+      mimetype: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' } as Express.Multer.File;
+    const part = (sourceRows?: number[], sku = 'A', reader: AuthUser = allowed) => scoped(() => importer.preview(f.purchaseOrderId, file, {
+      supplierCode: null, internalSku: sku, quantity: 'B', serialNumber: 'C', batchNumber: null,
+      headerRow: 1, dataStartRow: 2, sourceRows,
+    }, reader, randomUUID()));
+    const apply = (p: PurchaseOrderReceiptImportPreview, document: PurchaseOrderReceiptDocument, user: AuthUser = allowed) =>
+      scoped(() => importer.confirm(f.purchaseOrderId, p.importId, {
+        previewHash: p.previewHash, location: 'Warehouse', acknowledgeExcludedRows: true, document,
+      }, user, randomUUID()));
+    const whole = await part();
+    const first = await part([2, 3]);
+    expect(first.counts).toMatchObject({ matched: 1, excluded: 1 });
+    const documentA = { receivedBy: 'Dock operator', receivedOn: '2026-12-01', carrier: 'Sample carrier',
+      customerName: 'Buyer A on packing slip', customerOrderReference: 'PURCHASE-14', linkedSalesOrderId: a.id };
+    await expect(apply(first, documentA, actor)).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(apply(first, { ...documentA, linkedSalesOrderId: randomUUID() })).rejects.toBeInstanceOf(NotFoundException);
+    await expect(apply(first, { ...documentA, receivedOn: '2026-02-31' })).rejects.toThrow('calendar date');
+    expect((await snapshot(f.purchaseOrderId)).movements).toHaveLength(0);
+    const resultA = await apply(first, documentA);
+    expect(resultA).toMatchObject({ document: { ...documentA, linkedSalesOrderNo: a.orderNo, linkedCustomerName: a.customerCompanyName }, sourceRows: [2] });
+    await expect(apply(whole, documentA)).rejects.toThrow('already has a receipt');
+    await expect(part([2])).rejects.toThrow('already has a receipt');
+    await expect(apply(first, { ...documentA, carrier: 'Changed' })).rejects.toThrow('different confirmed request');
+    const second = await part([3], 'D');
+    const documentB = { linkedSalesOrderId: b.id };
+    const resultB = await apply(second, documentB);
+    expect(resultB).toMatchObject({ sourceRows: [3], document: { ...documentB, linkedSalesOrderNo: b.orderNo } });
+    expect(resultB.document?.receivedOn).toBeUndefined();
+    expect(await apply(first, documentA)).toMatchObject({ ...resultA, replayed: true });
+    expect((await part([3], 'D')).appliedResult).toMatchObject({ ...resultB, replayed: true });
+    expect((await part([2, 3])).appliedResult).toMatchObject({ ...resultA, replayed: true });
+    const history = await scoped(() => reversals.history(f.purchaseOrderId, allowed));
+    expect(history.imports.map((entry) => [entry.document, entry.sourceRows, entry.appliedByUserId, entry.recordedByName])).toEqual([
+      [resultB.document, [3], actor.id, actor.displayName], [resultA.document, [2], actor.id, actor.displayName],
+    ]);
+    const restricted = await scoped(() => reversals.history(f.purchaseOrderId, actor));
+    expect(restricted.imports[0]!.document).toBeUndefined();
+    expect(restricted.imports[1]!.document).toEqual({
+      receivedBy: documentA.receivedBy, receivedOn: documentA.receivedOn, carrier: documentA.carrier,
+      customerName: documentA.customerName, customerOrderReference: documentA.customerOrderReference,
+    });
+    expect((await part([2, 3], 'A', actor)).appliedResult?.document).toEqual(restricted.imports[1]!.document);
+    expect((await apply(first, documentA, actor)).document).toEqual(restricted.imports[1]!.document);
+    const after = await snapshot(f.purchaseOrderId);
+    expect(after.movements).toHaveLength(2);
+    expect(after.po?.status).toBe('received');
+  });
+
+  it('splits one batch row into 6 and 4 under concurrent confirmation, with stable reference replay', async () => {
+    const f = await fixture('20', false);
+    const workbook = new ExcelJS.Workbook();
+    const sheet = workbook.addWorksheet('Parts');
+    sheet.addRows([['SKU', 'Qty', 'Batch', 'Alternate qty'], [f.lines[0]!.sku, '10', 'B-1', '20']]);
+    const buffer = Buffer.from(await workbook.xlsx.writeBuffer());
+    const file = { originalname: 'parts.xlsx', buffer, size: buffer.length,
+      mimetype: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' } as Express.Multer.File;
+    const part = (reference: string, quantity: string, column = 'B') => scoped(() => importer.preview(f.purchaseOrderId, file, {
+      supplierCode: null, internalSku: 'A', quantity: column, serialNumber: null, batchNumber: 'C',
+      headerRow: 1, dataStartRow: 2, sourceRows: [2], quantityPart: { reference, quantity },
+    }, actor, randomUUID()));
+    const apply = (p: PurchaseOrderReceiptImportPreview, customerOrderReference: string) => scoped(() => importer.confirm(
+      f.purchaseOrderId, p.importId, { previewHash: p.previewHash, location: 'Main', acknowledgeExcludedRows: false,
+        document: { customerOrderReference } }, actor, randomUUID()));
+    const a = await part('A', '6');
+    const b = await part('B', '4');
+    const c = await part('C', '4');
+    expect(a.rows[0]).toMatchObject({ rowNumber: 2, batchNumber: 'B-1', sourceQuantity: '10', quantity: '6' });
+    expect((await apply(a, 'PO-1')).appliedQuantity).toBe('6');
+    await expect(part('A', '4')).rejects.toThrow('different receipt');
+    await expect(part('D', '4', 'D')).rejects.toThrow('identity differs');
+    const race = await Promise.allSettled([apply(b, 'PO-2'), apply(c, 'PO-2')]);
+    expect(race.filter(r => r.status === 'fulfilled')).toHaveLength(1);
+    expect(race.find(r => r.status === 'rejected')).toMatchObject({ reason: expect.objectContaining({ message: expect.stringContaining('combined receipts exceed') }) });
+    expect((await part('A', '6.00')).appliedResult).toMatchObject({ appliedQuantity: '6', replayed: true });
+    const history = await scoped(() => reversals.history(f.purchaseOrderId, actor));
+    expect(history.imports.map(r => [r.quantityPart?.quantity, r.quantityPart?.sourceQuantity, r.document?.customerOrderReference])).toEqual([
+      ['4', '10', 'PO-2'], ['6', '10', 'PO-1'],
+    ]);
+    expect((await snapshot(f.purchaseOrderId)).po?.lines[0]?.receivedQty.toString()).toBe('10');
+    await expect(part('E', '0.01')).rejects.toThrow('combined receipts exceed');
+    const other = await fixture('2', false);
+    const serialBook = new ExcelJS.Workbook();
+    serialBook.addWorksheet('Parts').addRows([['SKU', 'Qty', 'Serial'], [other.lines[0]!.sku, 1, 'UNIT-01']]);
+    const serialBuffer = Buffer.from(await serialBook.xlsx.writeBuffer());
+    const serialFile = { ...file, buffer: serialBuffer, size: serialBuffer.length };
+    await expect(scoped(() => importer.preview(other.purchaseOrderId, serialFile, {
+      supplierCode: null, internalSku: 'A', quantity: 'B', serialNumber: 'C', batchNumber: null,
+      headerRow: 1, dataStartRow: 2, sourceRows: [2], quantityPart: { reference: 'A', quantity: '0.5' },
+    }, actor, randomUUID()))).rejects.toThrow('non-serialized');
   });
 
   it.each([

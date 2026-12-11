@@ -350,6 +350,7 @@ describe('changing the operational register filters', () => {
     global.fetch = jest.fn(async (url: string) => {
       if (url.endsWith('/auth/me')) return jsonResponse({ user: { id: owner.userId, tenantId: owner.tenantId } });
       if (url.startsWith('/api/proxy/companies')) return jsonResponse({ items: [] });
+      if (url.endsWith('/reference-data/bootstrap')) return jsonResponse({ currencies: [] });
       const params = new URL(url, 'http://synthetic.test').searchParams;
       requests.push(params);
       const filtered = params.get(key) === value;
@@ -392,6 +393,7 @@ describe('saving a trade in the form', () => {
     const posts: Post[] = [];
     global.fetch = jest.fn().mockImplementation(async (url: string, init?: RequestInit) => {
       if (url.endsWith('/auth/me')) return jsonResponse({ user: { id: owner.userId, tenantId: owner.tenantId } });
+      if (url.endsWith('/reference-data/bootstrap')) return jsonResponse({ currencies: [{ code: 'EUR' }] });
       if (url.startsWith('/api/proxy/companies')) return jsonResponse({ items: [] });
       if (url.endsWith('/operation-lookup')) return jsonResponse({}, 404);
       if (init?.method === 'POST') {
@@ -403,6 +405,8 @@ describe('saving a trade in the form', () => {
     render(createElement(DirectTradeRecordsClient, { initialMode: 'historical_completed', initialOpen: true }));
     await screen.findByRole('button', { name: 'Save trade' });
     await user.type(screen.getByLabelText(/^Supplier( \*)?$/), 'Acme');
+    await user.click(screen.getAllByLabelText('Currency')[0]!);
+    await user.click(await screen.findByRole('option', { name: /^EUR/ }));
     await user.type(screen.getByLabelText('Item / description'), 'Bolts');
     return posts;
   }

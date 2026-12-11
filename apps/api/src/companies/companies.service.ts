@@ -2,9 +2,11 @@ import { isHistoricalSalesOrder } from '../sales-orders/sales-order-history';
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
   OnModuleInit,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -28,7 +30,7 @@ import {
   UpdateCompanyRequest,
 } from './companies.types';
 import { cloneDefaultCompanies, DEFAULT_COMPANIES } from './companies.seed';
-import { isCompanyVisibleTo } from './company-visibility';
+import { companyVisibilityWhere, isCompanyVisibleTo } from './company-visibility';
 import { lockCompanyContacts } from './contact-erasure-lock';
 import { noIdempotencyEffect } from '../common/idempotency-retention';
 
@@ -255,12 +257,86 @@ export class CompaniesService implements OnModuleInit {
     };
   }
 
-  async createCompany(
-    input: UpsertCompanyRequest,
-    actor: AuthUser,
-  ): Promise<CompanyWorkspace> {
+  private eligibleManagerWhere(): Prisma.AuthUserWhereInput {
+    return {
+      tenantId: this.tenantContext.getTenantId(),
+      isActive: true,
+      principalType: 'human',
+      portalCompanyId: null,
+      portalRole: null,
+      OR: [
+        { rolesJson: { equals: Prisma.AnyNull } },
+        {
+          NOT: [
+            { rolesJson: { array_contains: ['customer_viewer'] } },
+            { rolesJson: { array_contains: ['customer_manager'] } },
+          ],
+        },
+      ],
+    };
+  }
+
+  async managerOptions(actor: AuthUser, query = '') {
+    if (typeof query !== 'string') throw new BadRequestException('Invalid directory search');
+    if (actor.tenantId !== this.tenantContext.getTenantId() || actor.portalCompanyId || actor.portalRole) {
+      throw new ForbiddenException();
+    }
+    if (!this.prismaService.connectionEnabled)
+      throw new ServiceUnavailableException('Employee directory unavailable');
+    const own = companyVisibilityWhere(actor).managerUserId;
+    const items = await this.prismaService.authUser.findMany({
+      where: {
+        ...this.eligibleManagerWhere(),
+        ...(own && { id: actor.id }),
+        displayName: { contains: query.trim().slice(0, 120), mode: 'insensitive' },
+      },
+      select: { id: true, displayName: true, position: true },
+      orderBy: [{ displayName: 'asc' }, { id: 'asc' }],
+      take: 30,
+    });
+    return { items, selfOnly: Boolean(own) };
+  }
+
+  private async setCompanyManager(
+    company: CompanyWorkspace['company'],
+    id: string | null,
+    client: Prisma.TransactionClient | PrismaService,
+  ) {
+    if (id === null) {
+      company.managerUserId = null;
+      company.manager = '';
+      return;
+    }
+    if (typeof id !== 'string' || !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(id)) {
+      throw noIdempotencyEffect(new BadRequestException('Invalid manager ID'));
+    }
+    if (!this.prismaService.connectionEnabled)
+      throw new ServiceUnavailableException('Employee directory unavailable');
+    const manager = await client.authUser.findFirst({
+      where: { ...this.eligibleManagerWhere(), id },
+      select: { id: true, displayName: true },
+    });
+    if (!manager) throw noIdempotencyEffect(new BadRequestException('The selected employee is unavailable'));
+    company.managerUserId = manager.id;
+    company.manager = manager.displayName;
+  }
+
+  async createCompany(input: UpsertCompanyRequest, actor: AuthUser): Promise<CompanyWorkspace> {
+    const restricted = companyVisibilityWhere(actor).managerUserId !== undefined;
+    const requestedId = input.managerUserId === null && restricted ? actor.id : input.managerUserId;
+    if (restricted && requestedId !== undefined && requestedId !== actor.id)
+      throw new ForbiddenException('Only your own assignment is available');
     const workspace = this.buildCompanyWorkspace(randomUUID(), this.normalizeCompanyCreateInput(input));
-    await this.persistCompany(workspace);
+    if (requestedId !== undefined && this.prismaService.connectionEnabled) {
+      await this.prismaService.$transaction(async (tx) => {
+        await this.setCompanyManager(workspace.company, requestedId, tx);
+        await this.persistCompany(workspace, tx);
+      });
+    } else {
+      if (requestedId !== undefined)
+        await this.setCompanyManager(workspace.company, requestedId, this.prismaService);
+      await this.persistCompany(workspace);
+    }
     this.publishCommittedCompany(workspace);
     await this.auditService.recordEvent({
       actorUserId: actor.id,
@@ -289,7 +365,8 @@ export class CompaniesService implements OnModuleInit {
       city: normalized.city, notes: normalized.notes, roles: normalized.roles,
       isActive: normalized.isActive, creditLimit: normalized.creditLimit as string | null,
       creditLimitCurrency: normalized.creditLimitCurrency, defaultPaymentTerms: normalized.defaultPaymentTerms,
-      defaultIncoterm: normalized.defaultIncoterm };
+      defaultIncoterm: normalized.defaultIncoterm,
+      ...(input.addresses !== undefined && { addresses: this.normalizeAddresses(input.addresses) }) };
   }
 
   async createCompanyInTransaction(input: UpsertCompanyRequest, client: Prisma.TransactionClient): Promise<CompanyWorkspace> {
@@ -337,6 +414,12 @@ export class CompaniesService implements OnModuleInit {
     }
 
     const patch = this.normalizeCompanyPatch(input);
+    if (
+      patch.managerUserId !== undefined &&
+      !isCompanyVisibleTo({ managerUserId: patch.managerUserId }, actor)
+    ) {
+      throw noIdempotencyEffect(new ForbiddenException('Only your own assignment is available'));
+    }
     const candidate: CompanyWorkspace = {
       ...existing,
       company: { ...existing.company, ...patch },
@@ -357,9 +440,14 @@ export class CompaniesService implements OnModuleInit {
     if (this.prismaService.connectionEnabled) {
       const tenantId = this.tenantContext.getTenantId();
       await this.prismaService.$transaction(async tx => {
+        if (patch.managerUserId !== undefined)
+          await this.setCompanyManager(candidate.company, patch.managerUserId, tx);
         const updated = await tx.crmCompany.updateMany({
-          where: { id: companyId, tenantId },
-          data: this.companyPersistenceData(candidate),
+          where: { id: companyId, tenantId, ...companyVisibilityWhere(actor) },
+          data: {
+            ...this.companyPersistenceData(candidate),
+            ...(patch.managerUserId !== undefined && { managerUserId: candidate.company.managerUserId }),
+          },
         });
         if (updated.count !== 1) throw new NotFoundException('Company not found');
         if (rolesChanged) {
@@ -377,6 +465,9 @@ export class CompaniesService implements OnModuleInit {
       });
     }
 
+    if (!this.prismaService.connectionEnabled && patch.managerUserId !== undefined) {
+      await this.setCompanyManager(candidate.company, patch.managerUserId, this.prismaService);
+    }
     // The detached candidate becomes visible only after every required write commits.
     this.companies = this.companies.map(entry =>
       entry.company.id === companyId ? candidate : entry);
@@ -411,6 +502,8 @@ export class CompaniesService implements OnModuleInit {
       patch[field] = input[field].trim();
     }
     if (patch.countryCode !== undefined) patch.countryCode = patch.countryCode.toUpperCase();
+    if (input.addresses !== undefined) patch.addresses = this.normalizeAddresses(input.addresses);
+    if (input.managerUserId !== undefined) patch.managerUserId = input.managerUserId;
     if (Object.prototype.hasOwnProperty.call(input, 'isActive')) {
       if (typeof input.isActive !== 'boolean') {
         throw noIdempotencyEffect(new BadRequestException('isActive must be a boolean'));
@@ -734,7 +827,7 @@ export class CompaniesService implements OnModuleInit {
         defaultPaymentTerms: input.defaultPaymentTerms ?? null,
         defaultIncoterm: input.defaultIncoterm ?? null,
         bankAccounts: [],
-        addresses: [],
+        addresses: input.addresses ?? [],
       },
       contacts: [],
       salesContext: {
@@ -751,6 +844,37 @@ export class CompaniesService implements OnModuleInit {
         payables: '0',
       },
     };
+  }
+
+  private normalizeAddresses(value: unknown): CompanyWorkspace['company']['addresses'] {
+    const reject = (field: string, detail: string) => noIdempotencyEffect(new BadRequestException({
+      code: 'COMPANY_ADDRESSES_INVALID', field, message: field + ' ' + detail,
+    }));
+    if (!Array.isArray(value)) throw reject('addresses', 'must be an array.');
+    const required = ['addressType', 'line1', 'city', 'countryCode'] as const;
+    const optional = ['line2', 'postalCode'] as const;
+    const allowed = new Set<string>([...required, ...optional]);
+    return value.map((address, index) => {
+      const path = `addresses[${index}]`;
+      if (!address || typeof address !== 'object' || Array.isArray(address)) throw reject(path, 'must be an address object.');
+      for (const field of Object.keys(address)) {
+        if (!allowed.has(field)) throw reject(path + '.' + field, 'is unsupported.');
+      }
+      for (const field of required) {
+        if (typeof address[field] !== 'string' || !address[field].trim())
+          throw reject(path + '.' + field, 'must be a nonempty string.');
+      }
+      for (const field of optional) {
+        if (address[field] !== undefined && typeof address[field] !== 'string')
+          throw reject(path + '.' + field, 'must be a string.');
+      }
+      return {
+        addressType: address.addressType.trim(), line1: address.line1.trim(),
+        city: address.city.trim(), countryCode: address.countryCode.trim().toUpperCase(),
+        ...(address.line2 !== undefined && { line2: address.line2.trim() }),
+        ...(address.postalCode !== undefined && { postalCode: address.postalCode.trim() }),
+      };
+    });
   }
 
   private normalizeRoles(roles: string[]): string[] {
@@ -800,6 +924,7 @@ export class CompaniesService implements OnModuleInit {
       create: {
         id: company.company.id,
         tenantId: this.tenantContext.getTenantId(),
+        managerUserId: company.company.managerUserId,
         legalName: company.company.legalName,
         displayName: company.company.displayName,
         countryCode: company.company.countryCode,

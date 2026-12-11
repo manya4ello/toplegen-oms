@@ -1,5 +1,7 @@
 'use client';
 
+import { DirectoryField } from '@/components/directory-field';
+
 import { useState, useEffect } from 'react';
 
 interface Tier { id: string; name: string; sortOrder: number; }
@@ -148,7 +150,7 @@ export function PricingTiersPanel() {
             <option value="">Tier...</option>
             {allTiers.map((t) => <option key={t.id} value={t.id}>{t.contourCode}: {t.name}</option>)}
           </select>
-          <input value={newDiscBrand} onChange={(e) => setNewDiscBrand(e.target.value)} placeholder="Brand (empty=all)" className="w-36 rounded-lg border border-border-1 bg-surface-2 px-3 py-2 text-sm" />
+          <DirectoryField kind="brand" value={newDiscBrand} onChange={next => setNewDiscBrand(next)} label="Brand (empty=all)" />
           <input type="number" step="0.1" value={newDiscPct} onChange={(e) => setNewDiscPct(e.target.value)} placeholder="%" className="w-20 rounded-lg border border-border-1 bg-surface-2 px-3 py-2 text-sm" />
           <button onClick={handleSaveDiscount} className="rounded-full bg-slate-950 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800">Save</button>
         </div>

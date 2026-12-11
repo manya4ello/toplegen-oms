@@ -1,3 +1,5 @@
+import { canReadSupplierTiers } from '../auth/supplier-tier-visibility';
+import { evaluateSupplierPrice, readSupplierPriceSchedule } from './supplier-price-tiers';
 import { createHash } from 'node:crypto';
 import {
   BadRequestException,
@@ -16,6 +18,7 @@ const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export interface SupplierLinkRow {
+  priceSchedule?: Prisma.JsonValue;
   id: string;
   productId: string;
   supplierCompanyId: string;
@@ -113,8 +116,14 @@ export function sourcingCriteriaFor(
 }
 
 export function sourcingCandidate(
-  link: SupplierLinkRow,
+  link: SupplierLinkRow, quantity: string | null,
 ): EligibleSupplierCandidate {
+  const schedule = link.priceSchedule == null ? null : readSupplierPriceSchedule(link.priceSchedule);
+  let tierPricingBasis: ReturnType<typeof evaluateSupplierPrice> | null = null;
+  if (schedule && quantity) {
+    try { tierPricingBasis = evaluateSupplierPrice(schedule, quantity); }
+    catch (error) { if (!(error instanceof BadRequestException)) throw error; }
+  }
   return {
     supplierCompanyId: link.supplierCompanyId,
     supplierCompanyName: link.supplierCompany.displayName,
@@ -124,9 +133,18 @@ export function sourcingCandidate(
     moq: toNumberOrNull(link.moq),
     qtyMultiple: toNumberOrNull(link.qtyMultiple),
     leadTimeDays: link.leadTimeDays,
-    lastKnownPrice: toNumberOrNull(link.lastKnownPrice),
+    ...(schedule ? { tierPricingBasis } : {}),
+    lastKnownPrice: schedule ? (tierPricingBasis ? Number(tierPricingBasis.effectiveUnitPrice) : null) : toNumberOrNull(link.lastKnownPrice),
     currency: link.lastPriceCurrencyCode,
   };
+}
+
+export function sourcingTierView<T extends { lines: Array<{ candidates: EligibleSupplierCandidate[] }> }>(result: T, actor: AuthUser): T {
+  if (canReadSupplierTiers(actor)) return result;
+  for (const line of result.lines) {
+    for (const candidate of line.candidates) delete candidate.tierPricingBasis;
+  }
+  return result;
 }
 
 function toNumberOrNull(

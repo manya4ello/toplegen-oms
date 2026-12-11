@@ -1,3 +1,4 @@
+import { SupplierScheduleDetails } from '@/components/supplier-price-schedule';
 import Link from 'next/link';
 import { notFound, redirect } from 'next/navigation';
 import { ApiError, apiFetch } from '@/lib/api';
@@ -42,7 +43,7 @@ export default async function ProductDetailPage({
   const [referenceData, companies] = await Promise.all([
     apiFetch<ReferenceBootstrap>('/reference-data/bootstrap', {
       headers: { Authorization: `Bearer ${token}` },
-    }),
+    }).catch(() => null),
     apiFetch<{ items: CompanyListItem[] }>('/companies', {
       headers: { Authorization: `Bearer ${token}` },
     }).catch((error: unknown) => {
@@ -225,6 +226,7 @@ export default async function ProductDetailPage({
                   <p>Multiple: {link.qtyMultiple}</p>
                   <p>Lead time: {link.leadTimeDays} days</p>
                   <p>Last known price: {link.lastKnownPrice}</p>
+                  {link.priceSchedule && <SupplierScheduleDetails schedule={link.priceSchedule} currency={link.lastKnownPrice.split(' ')[0] ?? ''} />}
                 </div>
                 <SupplierLinkUpsertForm
                   productId={workspace.product.id}

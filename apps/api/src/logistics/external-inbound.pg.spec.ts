@@ -1,3 +1,4 @@
+import { DirectTradeDraftService } from '../procurement/direct-trade-draft.service';
 import { ExternalInboundService } from './external-inbound.service';
 import type { ExternalInboundInput } from './external-inbound.types';
 import { LogisticsMovementService } from './logistics-movement.service';
@@ -665,6 +666,7 @@ describe('external inbound import on real PostgreSQL', () => {
     const module = await Test.createTestingModule({
       controllers: [controller],
       providers: [
+        { provide: DirectTradeDraftService, useValue: {} },
         ...ports.map((port) => ({
           provide: port,
           useValue:

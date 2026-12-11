@@ -6,7 +6,7 @@ import type { MeetingFact, MeetingTotals } from './meeting-report.types';
 
 type Bundle = Awaited<ReturnType<MeetingReportService['bundle']>>;
 const coverageColumns = ['Records', 'Rows', 'Known ILS', 'Missing date', 'Missing amount', 'Missing currency', 'Missing rate', 'Review'];
-const sections = ['shipments', 'purchases', 'funnel'] as const;
+const sections = ['shipments', 'purchases', 'funnel', 'tradeReceipts', 'invoices', 'receipts'] as const;
 const periods = ['current', 'previous', 'unallocated'] as const;
 
 function number(value: string | null | undefined) {
@@ -43,20 +43,21 @@ export async function meetingWorkbook(bundle: Bundle, appUrl?: string): Promise<
     ['Period', bundle.report.period], ['Anchor', bundle.report.anchor], ['Calendar time zone', bundle.report.timeZone],
     ['Include UAT', bundle.report.includeUat], ['Current dates', bundle.report.current.from, bundle.report.current.to],
     ['Previous dates', bundle.report.previous.from, bundle.report.previous.to],
-    ['Issued invoices', bundle.report.invoices.status], ['Received money', bundle.report.receipts.status],
+    ['Issued invoices', bundle.report.invoices.status, 'coveredThrough' in bundle.report.invoices ? bundle.report.invoices.coveredThrough : null], ['iCount receipts', bundle.report.receipts.status, 'coveredThrough' in bundle.report.receipts ? bundle.report.receipts.coveredThrough : null],
+    ['A fiscal receipt allocated to a matching Direct Trade payment is counted on the trade payment date. Unlinked sources can overlap; compare the source subtotals separately.'],
     ['Legacy Direct Trade shipment sources', bundle.report.coverageSources.legacyDirectTradeShipments],
     ['Unallocated rows lack a date that assigns them to either period'],
     ['Known amounts and ILS totals exclude rows with missing evidence; Review figures remain included when dated and eligible'],
     ['ILS rate uses the latest eligible direct rate on or before the fact date'],
-    [], ['Window', 'Section', 'Stage', 'Status', ...coverageColumns],
+    [], ['Window', 'Section', 'Stage', 'Status', ...coverageColumns, 'Partial period through'],
   ]);
-  summaryCurrency.addRow(['Window', 'Section', 'Stage', 'Currency', 'Known original amount']);
-  groups.addRow(['Window', 'Section', 'Stage', 'Territory', 'Company', 'Country', ...coverageColumns, 'Known original amounts']);
+  summaryCurrency.addRow(['Window', 'Section', 'Stage', 'Currency', 'Known original amount', 'Partial period through']);
+  groups.addRow(['Window', 'Section', 'Stage', 'Territory', 'Company', 'Country', ...coverageColumns, 'Known original amounts', 'Partial period through']);
   for (const comparison of periods) {
     const window = bundle.report[comparison];
     for (const section of sections) {
       const view = window[section];
-      if (view.status !== 'available') {
+      if (view.status !== 'available' && view.status !== 'partial') {
         summary.addRow([comparison, section, null, view.status]);
         continue;
       }
@@ -68,22 +69,37 @@ export async function meetingWorkbook(bundle: Bundle, appUrl?: string): Promise<
         }
         continue;
       }
-      summary.addRow([comparison, section, null, view.status, ...totals(view)]);
-      for (const native of view.currencies) summaryCurrency.addRow([comparison, section, null, native.currency, number(native.amount)]);
-      for (const group of view.groups) groups.addRow([comparison, section, null, group.territory, group.name, group.countryCode, ...totals(group), group.currencies.map(amount => `${amount.currency} ${amount.amount}`).join('; ')]);
+      summary.addRow([comparison, section, null, view.status, ...totals(view), view.status === 'partial' ? view.coveredThrough : null]);
+      for (const native of view.currencies) summaryCurrency.addRow([comparison, section, null, native.currency, number(native.amount), view.status === 'partial' ? view.coveredThrough : null]);
+      if (section === 'invoices') for (const region of view.territories) groups.addRow([comparison, section, null, region.territory, 'Territory total', null, ...totals(region), region.currencies.map(amount => `${amount.currency} ${amount.amount}`).join('; '), view.status === 'partial' ? view.coveredThrough : null]);
+      for (const group of view.groups) groups.addRow([comparison, section, null, group.territory, group.name, group.countryCode, ...totals(group), group.currencies.map(amount => `${amount.currency} ${amount.amount}`).join('; '), view.status === 'partial' ? view.coveredThrough : null]);
     }
   }
 
+  for (const comparison of ['current', 'previous'] as const) {
+    const view = bundle.report[comparison].receiptReconciliation;
+    if (!('combined' in view)) continue;
+    const through = 'coveredThrough' in view ? view.coveredThrough : null;
+    for (const metric of ['linked', 'additional', 'combined'] as const) {
+      const value = view[metric];
+      summary.addRow([comparison, 'receiptReconciliation', metric, value ? view.status : 'overlap_unresolved',
+        ...(value ? totals(value) : Array(coverageColumns.length).fill(null)), through]);
+      for (const native of value?.currencies ?? []) summaryCurrency.addRow([comparison, 'receiptReconciliation', metric, native.currency, number(native.amount), through]);
+    }
+  }
   evidence.addRow(['Window', 'Section', 'Stage', 'Number', 'Source', 'Date', 'Date evidence', 'Company', 'Country', 'Territory',
-    'Quantity', 'Unit', 'Currency', 'Recorded amount', 'Known ILS', 'Rate', 'Rate date', 'Rate basis', 'Rate source', 'Review', 'UAT', 'Issues', 'Evidence reasons', 'Application link', 'Amount evidence', 'Valuation date', 'Valuation document']);
+    'Quantity', 'Unit', 'Currency', 'Recorded amount', 'Known ILS', 'Rate', 'Rate date', 'Rate basis', 'Rate source', 'Review', 'UAT', 'Issues', 'Evidence reasons', 'Application link', 'Amount evidence', 'Valuation date', 'Valuation document', 'Partial period through', 'Linked Direct Trade payment ID']);
   for (const comparison of periods) {
+    const linked = comparison === 'unallocated' ? [] : bundle.linkedReceiptRows[comparison];
+    const paymentIds = new Map(linked.map(match => [match.receipt.rowId, match.paymentId]));
     for (const section of sections) {
       const rows: MeetingFact[] | null = bundle.rows[comparison][section];
+      const view = bundle.report[comparison][section];
       for (const row of [...(rows ?? [])].sort(meetingFactOrder)) {
         evidence.addRow([comparison, section, row.stage, row.number, row.source, row.date, row.dateBasis, row.party.name,
           row.party.countryCode, row.party.territory, number(row.quantity), row.uom, row.currency, number(row.amount), number(row.ilsAmount),
           number(row.rate), row.rateDate, row.rateBasis, row.rateSource, row.review, row.uat, row.issues.join(', '), row.reasons.join(', '), internalLink(row.href, appUrl),
-          row.amountBasis, row.valuationDate, row.valuationHref ? internalLink(row.valuationHref, appUrl) : null]);
+          row.amountBasis, row.valuationDate, row.valuationHref ? internalLink(row.valuationHref, appUrl) : null, view.status === 'partial' ? view.coveredThrough : null, section === 'receipts' ? paymentIds.get(row.rowId) : null]);
       }
     }
   }

@@ -41,5 +41,8 @@ export function meetingGroupedSummary(rows: readonly MeetingFact[] | null): Meet
     return { key, name: party.name, companyId: party.id, countryCode: party.countryCode, territory: party.territory, ...meetingTotals(facts) };
   });
   groups.sort((a, b) => (a.countryCode ?? '').localeCompare(b.countryCode ?? '') || (a.name ?? '').localeCompare(b.name ?? '') || a.key.localeCompare(b.key));
-  return { status: 'available', ...meetingTotals(rows), groups };
+  const territories = (['israel', 'abroad', 'unknown_country', 'customer_unspecified'] as const).map(territory => ({
+    territory, ...meetingTotals(rows.filter(row => row.party.territory === territory)),
+  }));
+  return { status: 'available', ...meetingTotals(rows), territories, groups };
 }

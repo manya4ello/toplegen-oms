@@ -1,3 +1,4 @@
+import { supplierTierBasis } from '../procurement/supplier-price-tiers';
 import {
   BadRequestException,
   ConflictException,
@@ -2572,6 +2573,21 @@ describe('QuotationsService', () => {
           },
         ],
       });
+    });
+
+    it('preserves the recorded supplier grid in quotation revisions and withholds it from a terms-only reader', async () => {
+      const schedule = { mode: 'graduated' as const, tiers: [{ fromQuantity: '1', unitPrice: '12.5' }, { fromQuantity: '10', unitPrice: '11' }] };
+      const basis = supplierTierBasis(schedule, '10', 'USD', 'USD', '1');
+      awardsSaved([anAward({ unitPrice: basis.effectiveUnitPrice, unitPriceBase: basis.effectiveUnitPrice, tierPricingBasis: basis })]);
+      const { quotation } = await service.createFromRfq('rfq-1', actor);
+      const limited = await service.getQuotationWorkspace(quotation.id, { ...actor, permissions: ['pricing.supplier_terms.read'] });
+      expect(limited.currentRevision.lines[0]?.pricingBasisSnapshot?.awards[0]?.tierPricingBasis).toBeNull();
+      const saved = await service.getQuotationWorkspace(quotation.id);
+      const accepted = await service.getRevisionSupplierTiers(quotation.id, saved.currentRevision.revisionId, { ...actor, permissions: [...actor.permissions, 'quotation.read'] });
+      expect(accepted[0]?.awards[0]?.tierPricingBasis).toEqual(basis);
+      await expect(service.getRevisionSupplierTiers(quotation.id, saved.currentRevision.revisionId, { ...actor, permissions: ['quotation.read', 'pricing.supplier_terms.read'] })).rejects.toMatchObject({ status: 403 });
+      expect(saved.currentRevision.lines[0]?.pricingBasisSnapshot?.awards[0]?.tierPricingBasis).toEqual(basis);
+      expect(saved.currentRevision.lines[0]?.pricingBasisSnapshot?.quotationUnitCost).toBe('12.35');
     });
 
     it('hides award cost and margin from a caller without pricing permissions, and not from internal callers', async () => {

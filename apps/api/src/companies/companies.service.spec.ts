@@ -713,10 +713,13 @@ describe('partial company update', () => {
     });
 
     const fullForm = await service.updateCompany('rich', patch({
-      ...companyInput(), legalName: ' ', displayName: 'Full form', communicationLanguage: 'ignored-extra', managerUserId: 'do-not-assign',
+      ...companyInput(), legalName: ' ', displayName: 'Full form', communicationLanguage: 'ignored-extra',
     }), actor());
-    // A blank legal name mirrors the display name; the manager assignment cannot be changed through this form.
+    // A blank legal name mirrors the display name; name-only callers retain the stored assignment.
     expect(fullForm.company).toMatchObject({ legalName: 'Full form', displayName: 'Full form', managerUserId: 'assigned-user' });
+    await expect(service.updateCompany('rich', patch({ managerUserId: 'do-not-assign' }), actor()))
+      .rejects.toBeInstanceOf(BadRequestException);
+    expect((await service.getCompanyWorkspace('rich')).company.managerUserId).toBe('assigned-user');
   });
 
   it.each([

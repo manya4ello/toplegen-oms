@@ -3,6 +3,7 @@
 import { useRouter } from 'next/navigation';
 import { useRef, useState } from 'react';
 import type { CompanyWorkspace } from '@/lib/domain';
+import { CompanyFieldChoices } from './company-field-choices';
 import { useLocale } from '@/components/providers';
 import { useUnsavedChangesGuard } from '@/hooks/use-unsaved-changes-guard';
 
@@ -14,14 +15,17 @@ export function CompanyUpsertForm({
   company?: CompanyWorkspace['company'];
 }) {
   const router = useRouter();
-  const { t } = useLocale();
+  const { t, locale } = useLocale();
   const s = t.pages.companyDetail;
+  const fields = t.pages.newCompany;
+  const [cityPending, setCityPending] = useState(false);
   const [form, setForm] = useState({
     legalName: company?.legalName ?? '',
     displayName: company?.displayName ?? '',
     countryCode: company?.countryCode ?? '',
     taxId: company?.taxId ?? '',
     manager: company?.manager ?? '',
+    managerUserId: company?.managerUserId ?? null,
     city: company?.city ?? '',
     notes: company?.notes ?? '',
     roles: company?.roles ?? ['customer'],
@@ -39,34 +43,35 @@ export function CompanyUpsertForm({
     setIsPending(true);
     setError(null);
 
-    const response = await fetch(
-      company ? `/api/companies/${company.id}` : '/api/companies',
-      {
-        method: company ? 'PATCH' : 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(form),
-        credentials: 'include',
-      },
-    );
-
-    const payload = (await response.json().catch(() => null)) as
-      | { ok?: boolean; companyId?: string; message?: string }
-      | null;
-
-    if (!response.ok || (!company && !payload?.companyId) || (company && !payload?.ok)) {
-      setError(payload?.message ?? 'Unable to save company');
+    const { manager, managerUserId, countryCode, city, ...rest } = form;
+    const initial = initialForm.current;
+    // Imported text is retained verbatim until this field is explicitly changed.
+    const payload = {
+      ...rest,
+      ...(!company || countryCode !== initial.countryCode ? { countryCode } : {}),
+      ...(!company || city !== initial.city ? { city } : {}),
+      ...(!company || managerUserId !== initial.managerUserId || manager !== initial.manager ? { managerUserId } : {}),
+    };
+    try {
+      const response = await fetch(company ? `/api/companies/${company.id}` : '/api/companies', {
+        method: company ? 'PATCH' : 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload), credentials: 'include',
+      });
+      const result = await response.json().catch(() => null) as {ok?: boolean; companyId?: string; message?: string} | null;
+      if (!response.ok || (company ? !result?.ok : !result?.companyId)) {
+        setError(result?.message ?? fields.errGeneral);
+        return;
+      }
+      if (!company && result?.companyId) router.push(`/app/companies/${result.companyId}`);
+      initialForm.current = form;
+      setSaved(true);
+      router.refresh();
+      setTimeout(() => setSaved(false), 3000);
+    } catch {
+      setError(fields.errNetwork);
+    } finally {
       setIsPending(false);
-      return;
     }
-
-    if (!company && payload?.companyId) {
-      router.push(`/app/companies/${payload.companyId}`);
-    }
-
-    router.refresh();
-    setSaved(true);
-    setTimeout(() => setSaved(false), 3000);
-    setIsPending(false);
   }
 
   function toggleRole(role: string) {
@@ -81,11 +86,11 @@ export function CompanyUpsertForm({
   return (
     <div className="grid gap-3 rounded-lg border border-slate-200 bg-white p-5">
       <p className="font-mono text-xs uppercase tracking-[0.18em] text-slate-500">
-        {company ? 'Update company' : 'Create company'}
+        {fields.step1Title}
       </p>
       <div className="grid gap-3 md:grid-cols-2">
         <div className="flex flex-col gap-1">
-          <label className="px-1 text-xs text-slate-500">Название (рабочее)</label>
+          <label className="px-1 text-xs text-slate-500">{fields.fieldDisplayName}</label>
           <input
             value={form.displayName}
             onChange={(event) => setForm((current) => ({ ...current, displayName: event.target.value }))}
@@ -98,7 +103,7 @@ export function CompanyUpsertForm({
           />
         </div>
         <div className="flex flex-col gap-1">
-          <label className="px-1 text-xs text-slate-500">Официальное название (для документов)</label>
+          <label className="px-1 text-xs text-slate-500">{fields.fieldLegalName}</label>
           <input
             value={form.legalName}
             onChange={(event) => setForm((current) => ({ ...current, legalName: event.target.value }))}
@@ -110,10 +115,9 @@ export function CompanyUpsertForm({
             className="rounded-lg border border-slate-300 px-4 py-3 text-base"
           />
         </div>
-        <input value={form.countryCode} onChange={(event) => setForm((current) => ({ ...current, countryCode: event.target.value }))} placeholder="Country code" className="rounded-lg border border-slate-300 px-4 py-3 text-base" />
-        <input value={form.taxId} onChange={(event) => setForm((current) => ({ ...current, taxId: event.target.value }))} placeholder="Tax ID" className="rounded-lg border border-slate-300 px-4 py-3 text-base" />
-        <input value={form.manager} onChange={(event) => setForm((current) => ({ ...current, manager: event.target.value }))} placeholder="Manager" className="rounded-lg border border-slate-300 px-4 py-3 text-base" />
-        <input value={form.city} onChange={(event) => setForm((current) => ({ ...current, city: event.target.value }))} placeholder="City" className="rounded-lg border border-slate-300 px-4 py-3 text-base" />
+        <input value={form.taxId} onChange={(event) => setForm((current) => ({ ...current, taxId: event.target.value }))} aria-label={fields.fieldTaxId} placeholder={fields.fieldTaxId} className="rounded-lg border border-slate-300 px-4 py-3 text-base" />
+        <CompanyFieldChoices creating={!company} value={form} disabled={isPending} cityPending={cityPending}
+          onCityPending={setCityPending} onChange={patch => setForm(current => ({ ...current, ...patch }))} />
         <div className="flex flex-col gap-1">
           <label className="px-1 text-xs text-slate-500">{s.communicationLanguage}</label>
           <select value={form.communicationLanguage} onChange={(event) => setForm((current) => ({ ...current, communicationLanguage: event.target.value }))} className="rounded-lg border border-slate-300 px-4 py-3 text-base bg-white">
@@ -124,7 +128,9 @@ export function CompanyUpsertForm({
           </select>
         </div>
       </div>
-      <textarea value={form.notes} onChange={(event) => setForm((current) => ({ ...current, notes: event.target.value }))} rows={3} placeholder="Notes" className="rounded-lg border border-slate-300 px-4 py-3 text-base" />
+      <textarea value={form.notes} onChange={(event) => setForm((current) => ({ ...current, notes: event.target.value }))} rows={3}
+        aria-label={{ en: 'Notes', ru: 'Примечания', he: 'הערות' }[locale]} placeholder={{ en: 'Notes', ru: 'Примечания', he: 'הערות' }[locale]}
+        className="rounded-lg border border-slate-300 px-4 py-3 text-base" />
       <div className="flex flex-wrap gap-2">
         {ROLE_OPTIONS.map((role) => (
           <button
@@ -133,19 +139,19 @@ export function CompanyUpsertForm({
             onClick={() => toggleRole(role)}
             className={`rounded-full border px-3 py-1.5 text-xs font-medium uppercase tracking-[0.18em] ${form.roles.includes(role) ? 'border-slate-950 bg-slate-950 text-white' : 'border-slate-300 bg-slate-50 text-slate-700'}`}
           >
-            {role}
+            {role === 'customer' ? fields.roleCustomer : fields.roleSupplier}
           </button>
         ))}
       </div>
       <label className="flex items-center gap-2 text-sm text-slate-700">
         <input type="checkbox" checked={form.isActive} onChange={(event) => setForm((current) => ({ ...current, isActive: event.target.checked }))} />
-        Active
+        {s.headerActive}
       </label>
-      <button type="button" disabled={isPending} onClick={handleSubmit} className="w-fit rounded-full bg-slate-950 px-4 py-2 text-sm font-medium text-white disabled:opacity-60">
-        {isPending ? 'Saving...' : company ? 'Update company' : 'Create company'}
+      <button type="button" disabled={isPending || cityPending} onClick={handleSubmit} className="w-fit rounded-full bg-slate-950 px-4 py-2 text-sm font-medium text-white disabled:opacity-60">
+        {isPending ? t.common.saving : t.common.save}
       </button>
-      {saved ? <p className="text-sm text-emerald-600">Saved successfully.</p> : null}
-      {error ? <p className="text-sm text-red-600">{error}</p> : null}
+      {saved ? <p className="text-sm text-emerald-600">{t.common.saved}</p> : null}
+      {error ? <p className="text-sm text-red-600" role="alert">{error}</p> : null}
     </div>
   );
 }

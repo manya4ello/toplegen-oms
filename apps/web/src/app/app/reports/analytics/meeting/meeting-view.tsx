@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import type { Locale } from '@/lib/i18n';
 import type { MeetingCopy } from './meeting-copy';
 import {
-  moneyText, sourceHref, meetingIssues, meetingSections,
+  moneyText, sourceHref, meetingIssues,
   type Comparison, type Display, type Drilldown, type MeetingFunnel, type MeetingReport,
   type MeetingRows, type MeetingSection, type MeetingTotals, type Section, type Stage,
 } from './meeting-model';
@@ -87,9 +87,10 @@ function SectionSummary({ data, context, section, comparison }: {
   data: MeetingSection; context: Context; section: Section; comparison: Comparison;
 }) {
   const { copy, drillHref } = context;
-  if (data.status !== 'available') return <p>{copy[data.status]}</p>;
+  if (!('rowCount' in data)) return <p>{copy[data.status]}</p>;
   return (
     <>
+      {data.status === 'partial' && data.coveredThrough && <p>{copy.partialThrough} <ReportDate value={data.coveredThrough} locale={context.locale} /></p>}
       <p className="font-medium"><bdi>{data.documentCount}</bdi> · {copy.count}</p>
       {comparison === 'unallocated' ? null : data.rowCount ? <Amounts totals={data} context={context} /> : <p className="mt-1 text-text-2">{copy.empty}</p>}
       <Coverage totals={data} context={context} section={section} comparison={comparison} />
@@ -99,16 +100,23 @@ function SectionSummary({ data, context, section, comparison }: {
 }
 
 function PartyBreakdown({ data, comparison, section, context }: {
-  data: MeetingSection; comparison: Comparison; section: 'shipments' | 'purchases'; context: Context;
+  data: MeetingSection; comparison: Comparison; section: Exclude<Section, 'funnel'>; context: Context;
 }) {
   const { copy, locale } = context;
-  if (data.status !== 'available' || !data.groups.length) return null;
-  const title = section === 'shipments' ? copy.shipmentGroups : copy.purchaseGroups;
+  if (!('groups' in data) || !data.groups.length) return null;
+  const title = section === 'purchases' ? copy.purchaseGroups : section === 'shipments' ? copy.shipmentGroups : copy[sectionTitle[section]] + ' · ' + copy.customer;
   const regions = new Intl.DisplayNames(locale, { type: 'region' });
   return (
     <div className="space-y-2">
       <h3 className="font-medium">{copy[comparison]}</h3>
-      <ReadTable title={`${title} · ${copy[comparison]}`} headers={[section === 'shipments' ? copy.customer : copy.supplier, copy.country, copy.count, copy.currency]}>
+      {data.status === 'partial' && data.coveredThrough && <p>{copy.partialThrough} <ReportDate value={data.coveredThrough} locale={locale} /></p>}
+      {section === 'invoices' && <ReadTable title={copy.territory} headers={[copy.territory, copy.count, copy.currency]}>
+        {data.territories.map(group => <tr key={group.territory}>
+          <th scope="row" className={cell}>{copy.territories[group.territory]}</th>
+          <td className={cell}>{group.documentCount}</td><td className={cell}>{group.rowCount ? <Amounts totals={group} context={context} /> : '—'}</td>
+        </tr>)}
+      </ReadTable>}
+      <ReadTable title={`${title} · ${copy[comparison]}`} headers={[section === 'purchases' ? copy.supplier : copy.customer, copy.country, copy.count, copy.currency]}>
         {data.groups.map(group => (
           <tr key={group.key}>
             <th scope="row" className={`${cell} font-medium`}><bdi>{group.name ?? copy.unknown}</bdi></th>
@@ -127,7 +135,7 @@ function Funnel({ data, comparison, context }: { data: MeetingFunnel; comparison
   return (
     <div className="min-w-0 space-y-2" data-testid={`funnel-${comparison}`}>
       <h3 className="font-medium">{copy[comparison]}</h3>
-      {data.status === 'permission_required' ? <p>{copy.permission_required}</p> : (
+      {data.status !== 'available' ? <p>{copy[data.status]}</p> : (
         <>
           <ReadTable title={`${copy.funnelTitle} · ${copy[comparison]}`} headers={[copy.stage, copy.territory, copy.count, copy.currency]}>
             {data.stages.map(stage => <FunnelStageRows key={stage.stage} stage={stage} context={context} comparison={comparison} />)}
@@ -165,11 +173,11 @@ function FunnelStageRows({ stage, context, comparison }: {
   );
 }
 
-const sectionTitle = { shipments: 'shipmentTitle', purchases: 'purchaseTitle', funnel: 'funnelTitle' } as const;
+const sectionTitle = { invoices: 'invoiceTitle', receipts: 'receiptTitle', tradeReceipts: 'tradeReceiptTitle', shipments: 'shipmentTitle', purchases: 'purchaseTitle', funnel: 'funnelTitle' } as const;
 
 export function MeetingReportView({ data, context }: { data: MeetingReport; context: Context }) {
   const { copy, locale } = context;
-  const accounting = [['invoiceTitle', data.invoices], ['receiptTitle', data.receipts]] as const;
+
   return (
     <div className="min-w-0 space-y-8">
       <section aria-labelledby="meeting-comparison" className="space-y-3">
@@ -184,29 +192,38 @@ export function MeetingReportView({ data, context }: { data: MeetingReport; cont
         </dl>
         <p className="text-sm text-text-2">{copy.periodBoundaries} {context.display !== 'original' && copy.exchangeRatePolicy}</p>
         <ReadTable title={copy.comparison} headers={[copy.period, copy.current, copy.previous]}>
-          {(['shipments', 'purchases'] as const).map(section => (
+          {(['shipments', 'purchases', 'invoices', 'receipts', 'tradeReceipts'] as const).map(section => (
             <tr key={section}>
-              <th scope="row" className={cell}>{copy[sectionTitle[section]]}</th>
+              <th scope="row" className={cell}>{copy[sectionTitle[section]]}{(section === 'invoices' || section === 'receipts') && ' · iCount'}</th>
               {periods.map(comparison => <td key={comparison} className={cell} data-testid={`summary-${comparison}-${section}`}>
                 <SectionSummary data={data[comparison][section]} context={context} section={section} comparison={comparison} />
               </td>)}
             </tr>
           ))}
-          {accounting.map(([title, accountingData]) => (
-            <tr key={title}>
-              <th scope="row" className={cell}>{copy[title]}</th>
-              <td colSpan={2} className={cell} data-testid={`accounting-${title}`}>{copy.connectedSource} · {copy[accountingData.status]}</td>
-            </tr>
-          ))}
+          {periods.some(period => 'combined' in data[period].receiptReconciliation) && ([
+            ['linked', 'linkedReceipts'], ['additional', 'additionalReceipts'], ['combined', 'combinedReceipts'],
+          ] as const).map(([key, title]) => <tr key={key}>
+            <th scope="row" className={cell}>{copy[title]}</th>
+            {periods.map(period => {
+              const reconciliation = data[period].receiptReconciliation;
+              if (!('combined' in reconciliation)) return <td key={period} className={cell}>{copy[reconciliation.status]}</td>;
+              const totals = reconciliation[key];
+              return <td key={period} className={cell}>
+                {reconciliation.status === 'partial' && reconciliation.coveredThrough && <p>{copy.partialThrough} <ReportDate value={reconciliation.coveredThrough} locale={context.locale} /></p>}
+                {totals ? totals.rowCount ? <><p>{copy.count} · {totals.documentCount}</p><Amounts totals={totals} context={context} /></> : copy.empty : copy.unresolvedOverlap}
+              </td>;
+            })}
+          </tr>)}
         </ReadTable>
+        <p className="text-sm text-text-2">{copy.receiptOverlap}</p>
       </section>
 
-      {(['shipments', 'purchases'] as const).map(section => periods.some(comparison => {
+      {(['shipments', 'purchases', 'invoices', 'receipts', 'tradeReceipts'] as const).map(section => periods.some(comparison => {
         const summary = data[comparison][section];
-        return summary.status === 'available' && summary.groups.length > 0;
+        return 'groups' in summary && summary.groups.length > 0;
       }) && (
         <details className="min-w-0 space-y-3 rounded-input border border-border-1 bg-surface p-3" key={section}>
-          <summary className="cursor-pointer font-medium">{section === 'shipments' ? copy.shipmentGroups : copy.purchaseGroups}</summary>
+          <summary className="cursor-pointer font-medium">{section === 'purchases' ? copy.purchaseGroups : section === 'shipments' ? copy.shipmentGroups : copy[sectionTitle[section]] + ' · ' + copy.customer}</summary>
           {periods.map(comparison => <PartyBreakdown key={comparison} data={data[comparison][section]} context={context} comparison={comparison} section={section} />)}
         </details>
       ))}
@@ -223,7 +240,7 @@ export function MeetingReportView({ data, context }: { data: MeetingReport; cont
         {data.coverageSources.legacyDirectTradeShipments === 'unverified_dispatch_date' &&
           <p className="text-sm text-text-2">{copy.historicalDispatchGap}</p>}
         <div className="grid gap-3 border-y border-border-1 py-3 md:grid-cols-3">
-          {meetingSections.map(section => <div key={section} className="min-w-0" data-testid={`summary-unallocated-${section}`}>
+          {(['shipments', 'purchases', 'funnel'] as const).map(section => <div key={section} className="min-w-0" data-testid={`summary-unallocated-${section}`}>
             <h3 className="mb-1 font-medium">{copy[sectionTitle[section]]}</h3>
             <SectionSummary data={data.unallocated[section]} section={section} comparison="unallocated" context={context} />
           </div>)}
@@ -260,8 +277,9 @@ export function SourceRows({ data, drill, context }: { data: MeetingRows | null;
     <section id="meeting-source-rows" aria-labelledby="meeting-rows-title" className="scroll-mt-6 space-y-3 border-t border-border-1 pt-4" data-testid="meeting-source-rows">
       <h2 id="meeting-rows-title" className="text-lg font-semibold">{copy.rows} · {heading}</h2>
       {drill.issue && <p>{copy.byFilter} · {copy.issues[drill.issue]}</p>}
-      {!data ? <p role="alert">{copy.rowFailure}</p> : data.status === 'permission_required' ? <p>{copy.permission_required}</p> : (
+      {!data ? <p role="alert">{copy.rowFailure}</p> : data.status !== 'available' && data.status !== 'partial' ? <p>{copy[data.status]}</p> : (
         <>
+          {data.status === 'partial' && data.coveredThrough && <p>{copy.partialThrough} <ReportDate value={data.coveredThrough} locale={locale} /></p>}
           <p className="text-sm">{copy.count} · <bdi>{data.total}</bdi></p>
           {data.rows.length ? (
             <ReadTable title={heading} headers={[

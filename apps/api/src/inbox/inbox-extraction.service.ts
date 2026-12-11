@@ -47,13 +47,30 @@ import {
   extractRegexEvidence,
   REGEX_EXTRACTION_VERSION,
 } from './extraction/regex-extractor';
-import { EmailExtractionSettingsService, type EmailExtractionPolicySnapshot } from '../settings/email-extraction-settings.service';
+import {
+  EmailExtractionSettingsService,
+  type EmailExtractionPolicySnapshot,
+} from '../settings/email-extraction-settings.service';
 import { ProductMatcherService } from './extraction/product-matcher.service';
 import { CompanyMatcherService } from './extraction/company-matcher.service';
 import { InboxCandidateRerankProvider } from './extraction/inbox-candidate-rerank.provider';
-import type { MatchedInboxItem, ProductMatchCandidate } from './extraction/inbox-candidates.types';
-import { appliedPolicy, INBOX_MATCHER_VERSION, matchingStaleness, projectSenderReceipt, readMatchingReceipt, senderMetadataHash, type InboxMatchingReceipt } from './extraction/inbox-candidates-receipt';
-import { AutomationStop, type ExtractionAutomationGuard } from './extraction/inbox-extraction-automation.types';
+import type {
+  MatchedInboxItem,
+  ProductMatchCandidate,
+} from './extraction/inbox-candidates.types';
+import {
+  appliedPolicy,
+  INBOX_MATCHER_VERSION,
+  matchingStaleness,
+  projectSenderReceipt,
+  readMatchingReceipt,
+  senderMetadataHash,
+  type InboxMatchingReceipt,
+} from './extraction/inbox-candidates-receipt';
+import {
+  AutomationStop,
+  type ExtractionAutomationGuard,
+} from './extraction/inbox-extraction-automation.types';
 import { buildExtractionReviewBaseline } from './extraction/inbox-extraction-review-snapshot';
 
 const MAX_OUTPUT_TOKENS = 1_800;
@@ -61,7 +78,15 @@ const STALE_PROCESSING_AFTER_MS = 5 * 60_000;
 const PROMPT_VERSION = INBOX_SOURCE_POLICY_VERSION;
 const PREPARATION_MS = 180_000;
 type ExtractedItem = EvidencedExtractedItem;
-type MatchedItem = Omit<MatchedInboxItem, 'matching'> & { matching: MatchedInboxItem['matching'] | { schemaVersion: 1; outcome: 'unknown'; reason: 'policy_unavailable' | 'matching_deadline' } };
+type MatchedItem = Omit<MatchedInboxItem, 'matching'> & {
+  matching:
+    | MatchedInboxItem['matching']
+    | {
+        schemaVersion: 1;
+        outcome: 'unknown';
+        reason: 'policy_unavailable' | 'matching_deadline';
+      };
+};
 
 type ExtractionJobWithItems = Prisma.EmailExtractionJobGetPayload<{
   include: { items: { orderBy: { ordinal: 'asc' } } };
@@ -217,7 +242,9 @@ export class InboxExtractionService {
       });
       attempt.prepared = prepared;
       await this.assertOwned(attempt);
-      let provider: Awaited<ReturnType<AiClientFactory['getClientBundle']>> | undefined;
+      let provider:
+        | Awaited<ReturnType<AiClientFactory['getClientBundle']>>
+        | undefined;
       let completion:
         | import('openai/resources/chat/completions').ChatCompletion
         | undefined;
@@ -233,49 +260,79 @@ export class InboxExtractionService {
         const cancelled = new Promise<undefined>((resolve) => {
           onAbort = () => resolve(undefined);
           if (stopped()) onAbort();
-          else controller.signal.addEventListener('abort', onAbort, { once: true });
+          else
+            controller.signal.addEventListener('abort', onAbort, {
+              once: true,
+            });
         });
         let unavailable = false;
         try {
-          if (!stopped()) provider = await Promise.race([
-            this.aiFactory.getClientBundle('structured_extraction'), cancelled,
-          ]);
+          if (!stopped())
+            provider = await Promise.race([
+              this.aiFactory.getClientBundle('structured_extraction'),
+              cancelled,
+            ]);
         } catch {
           unavailable = true;
         } finally {
           controller.signal.removeEventListener('abort', onAbort);
         }
-        const chatRequest = provider ? {
-          model: provider.config.model,
-          messages: [
-            { role: 'system' as const, content: SYSTEM_PROMPT },
-            {
-              role: 'user' as const,
-              content: JSON.stringify({ untrustedSourceWindows: prepared.windows.map(
-                ({ sourceId, windowId, text, start, segments }) => ({ sourceId, windowId, text,
-                  ...(prepared.sourceCoverage.sources.find((s) => s.sourceId === sourceId)?.method === 'inbox-legacy-word-native-v1'
-                    ? { literalQuoteRanges: segments.filter((s) => s.kind === 'literal').map((s) => ({ start: s.start - start, end: s.end - start })) }
-                    : {}),
-                }),
-              ) }),
-            },
-          ],
-          ...buildChatCompletionTuning(provider.config.model, MAX_OUTPUT_TOKENS, 0),
-          response_format: { type: 'json_object' as const },
-        } : undefined;
+        const chatRequest = provider
+          ? {
+              model: provider.config.model,
+              messages: [
+                { role: 'system' as const, content: SYSTEM_PROMPT },
+                {
+                  role: 'user' as const,
+                  content: JSON.stringify({
+                    untrustedSourceWindows: prepared.windows.map(
+                      ({ sourceId, windowId, text, start, segments }) => ({
+                        sourceId,
+                        windowId,
+                        text,
+                        ...(prepared.sourceCoverage.sources.find(
+                          (s) => s.sourceId === sourceId,
+                        )?.method === 'inbox-legacy-word-native-v1'
+                          ? {
+                              literalQuoteRanges: segments
+                                .filter((s) => s.kind === 'literal')
+                                .map((s) => ({
+                                  start: s.start - start,
+                                  end: s.end - start,
+                                })),
+                            }
+                          : {}),
+                      }),
+                    ),
+                  }),
+                },
+              ],
+              ...buildChatCompletionTuning(
+                provider.config.model,
+                MAX_OUTPUT_TOKENS,
+                0,
+              ),
+              response_format: { type: 'json_object' as const },
+            }
+          : undefined;
         // Parent authority rows precede the job lock; errors propagate unchanged.
         // After this await there is no asynchronous gap before the paid SDK call.
         // UTF-8 request bytes conservatively cover byte-fallback tokenizers. Add the
         // explicit completion limit and a framing allowance. Keep uncertain spend charged.
-        const reserveTokens = automation && chatRequest && !stopped()
-          ? Buffer.byteLength(JSON.stringify(chatRequest), 'utf8') + MAX_OUTPUT_TOKENS + 1024 : undefined;
+        const reserveTokens =
+          automation && chatRequest && !stopped()
+            ? Buffer.byteLength(JSON.stringify(chatRequest), 'utf8') +
+              MAX_OUTPUT_TOKENS +
+              1024
+            : undefined;
         await this.assertOwned(attempt, reserveTokens);
         if (stopped()) {
           prepared.windows = [];
           prepared.inputCharCount = 0;
           prepared.inputTruncated = true;
           prepared.outcome = 'incomplete';
-          if (prepared.sourceCoverage.status === 'complete') prepared.sourceCoverage.status = 'partial';
+          if (prepared.sourceCoverage.status === 'complete')
+            prepared.sourceCoverage.status = 'partial';
           for (const source of prepared.sourceCoverage.sources) {
             if (source.outcome !== 'included') continue;
             source.outcome = 'resource_limit';
@@ -290,22 +347,28 @@ export class InboxExtractionService {
             status: 'disabled' as const,
             reason: 'AI_PROVIDER_NOT_CONFIGURED' as const,
             items: [],
-            ...this.sourceResponse({
-              ...reservation.job,
-              status: 'failed',
-              generation: attempt.generation,
-              sourceSnapshotJson: null,
-            }, snapshot),
+            ...this.sourceResponse(
+              {
+                ...reservation.job,
+                status: 'failed',
+                generation: attempt.generation,
+                sourceSnapshotJson: null,
+              },
+              snapshot,
+            ),
           };
         } else {
           // Only the SDK operation is eligible for transient classification.
           // Preparation, evidence, matching and publication never enter it.
           try {
-            completion = await provider.client.chat.completions.create(chatRequest, {
-              maxRetries: 0,
-              timeout: Math.max(1, Math.floor(remaining())),
-              signal: controller.signal,
-            });
+            completion = await provider.client.chat.completions.create(
+              chatRequest,
+              {
+                maxRetries: 0,
+                timeout: Math.max(1, Math.floor(remaining())),
+                signal: controller.signal,
+              },
+            );
           } catch (error) {
             const failureCode = transientStructuredFailure(error);
             if (!failureCode || stopped())
@@ -320,11 +383,17 @@ export class InboxExtractionService {
               scanTruncated: regex.scanTruncated,
               providerFailure: {
                 code: failureCode,
-                status: error instanceof APIError ? (error.status ?? null) : null,
+                status:
+                  error instanceof APIError && typeof error.status === 'number'
+                    ? error.status
+                    : null,
                 provider: provider.config.providerCode,
                 model: provider.config.model,
                 usage: {
-                  status: usage.inputTokens !== null && usage.outputTokens !== null ? 'known' : 'unknown',
+                  status:
+                    usage.inputTokens !== null && usage.outputTokens !== null
+                      ? 'known'
+                      : 'unknown',
                   ...usage,
                 },
               },
@@ -332,10 +401,14 @@ export class InboxExtractionService {
           }
           if (!fallback) {
             if (stopped())
-              await this.providerFailed(attempt, new Error('Extraction deadline exceeded'));
+              await this.providerFailed(
+                attempt,
+                new Error('Extraction deadline exceeded'),
+              );
             try {
               normalized = resolveExtractionEvidence(
-                completion?.choices?.[0]?.message?.content ?? '', prepared,
+                completion?.choices?.[0]?.message?.content ?? '',
+                prepared,
               );
             } catch (error) {
               await this.providerFailed(attempt, error);
@@ -346,48 +419,110 @@ export class InboxExtractionService {
       // Accepted matchers each own a fixed 3s retrieval budget. Admit one only
       // when that whole budget fits the shared preparation deadline.
       const matchingBudgetAvailable = () => !stopped() && remaining() >= 3_000;
-      const unresolvedReason = policy ? 'matching_deadline' as const : 'policy_unavailable' as const;
-      const resolved = policy && matchingBudgetAvailable() ? await this.productMatcher.matchItems(actor.tenantId, normalized, policy) : null;
-      const matched: MatchedItem[] = resolved ?? normalized.map((item) => ({ ...item,
-        matchStatus: 'not_found', matchedProductId: null, matchCandidates: [], matchCandidatesTruncated: false,
-        matching: { schemaVersion: 1, outcome: 'unknown', reason: unresolvedReason },
-      }));
+      const unresolvedReason = policy
+        ? ('matching_deadline' as const)
+        : ('policy_unavailable' as const);
+      const resolved =
+        policy && matchingBudgetAvailable()
+          ? await this.productMatcher.matchItems(
+              actor.tenantId,
+              normalized,
+              policy,
+            )
+          : null;
+      const matched: MatchedItem[] =
+        resolved ??
+        normalized.map((item) => ({
+          ...item,
+          matchStatus: 'not_found',
+          matchedProductId: null,
+          matchCandidates: [],
+          matchCandidatesTruncated: false,
+          matching: {
+            schemaVersion: 1,
+            outcome: 'unknown',
+            reason: unresolvedReason,
+          },
+        }));
       const matching: InboxMatchingReceipt = {
-        schemaVersion: 1, matcherVersion: INBOX_MATCHER_VERSION,
-        policy: appliedPolicy(policy), policyStatus: policy ? 'applied' : 'unavailable',
-        sender: matchingBudgetAvailable() ? await this.companyMatcher.matchSender(attempt.senderText, actor)
+        schemaVersion: 1,
+        matcherVersion: INBOX_MATCHER_VERSION,
+        policy: appliedPolicy(policy),
+        policyStatus: policy ? 'applied' : 'unavailable',
+        sender: matchingBudgetAvailable()
+          ? await this.companyMatcher.matchSender(attempt.senderText, actor)
           : actor.permissions.includes('companies.read')
-            ? { schemaVersion: 1, senderHash: attempt.senderHash, status: 'unknown', reason: 'matching_deadline', method: null, candidates: [], truncated: false, retrievedRows: 0 }
-            : { schemaVersion: 1, senderHash: attempt.senderHash, status: 'not_evaluated', reason: 'companies_permission_required' },
+            ? {
+                schemaVersion: 1,
+                senderHash: attempt.senderHash,
+                status: 'unknown',
+                reason: 'matching_deadline',
+                method: null,
+                candidates: [],
+                truncated: false,
+                retrievedRows: 0,
+              }
+            : {
+                schemaVersion: 1,
+                senderHash: attempt.senderHash,
+                status: 'not_evaluated',
+                reason: 'companies_permission_required',
+              },
         rerank: { status: 'not_requested', reason: null },
       };
       if (options?.rerank) {
-        if (fallback || !resolved) matching.rerank = { status: 'skipped', reason: fallback ? 'regex_fallback' : unresolvedReason };
+        if (fallback || !resolved)
+          matching.rerank = {
+            status: 'skipped',
+            reason: fallback ? 'regex_fallback' : unresolvedReason,
+          };
         else {
-          const rerank = await this.rerankProvider.rerank({ items: resolved, remainingBudgetMs: remaining(), signal: controller.signal,
+          const rerank = await this.rerankProvider.rerank({
+            items: resolved,
+            remainingBudgetMs: remaining(),
+            signal: controller.signal,
             beforeDispatch: async () => {
-              if (!(['inbox.write', 'ai.use', 'products.read'] as const).every((permission) => actor.permissions.includes(permission)))
+              if (
+                !(['inbox.write', 'ai.use', 'products.read'] as const).every(
+                  (permission) => actor.permissions.includes(permission),
+                )
+              )
                 throw new ForbiddenException('Extraction permissions required');
               await this.assertOwned(attempt);
             },
           });
           matching.rerank = rerank;
-          if (rerank.status === 'succeeded') for (const group of rerank.groups) {
-            if (group.status !== 'ranked') continue;
-            const item = matched[group.itemIndex];
-            if (!item) continue;
-            const byId = new Map(item.matchCandidates.map((candidate) => [candidate.id, candidate]));
-            item.matchCandidates = group.candidateIds.map((id) => byId.get(id)!);
-          }
+          if (rerank.status === 'succeeded')
+            for (const group of rerank.groups) {
+              if (group.status !== 'ranked') continue;
+              const item = matched[group.itemIndex];
+              if (!item) continue;
+              const byId = new Map(
+                item.matchCandidates.map((candidate) => [
+                  candidate.id,
+                  candidate,
+                ]),
+              );
+              item.matchCandidates = group.candidateIds.map(
+                (id) => byId.get(id)!,
+              );
+            }
         }
       }
       const job = await this.persistCompletedJob({
         ...attempt,
-        providerCode: completion || fallback ? provider!.config.providerCode : null,
+        providerCode:
+          completion || fallback ? provider!.config.providerCode : null,
         model: completion || fallback ? provider!.config.model : null,
         providerResponseId: completion?.id || null,
-        inputTokenCount: completion?.usage?.prompt_tokens ?? fallbackUsage?.inputTokens ?? null,
-        outputTokenCount: completion?.usage?.completion_tokens ?? fallbackUsage?.outputTokens ?? null,
+        inputTokenCount:
+          completion?.usage?.prompt_tokens ??
+          fallbackUsage?.inputTokens ??
+          null,
+        outputTokenCount:
+          completion?.usage?.completion_tokens ??
+          fallbackUsage?.outputTokens ??
+          null,
         extraction: fallback,
         matching,
         items: matched,
@@ -397,7 +532,10 @@ export class InboxExtractionService {
       if (error instanceof AutomationStop) {
         // Only an owned job may be released. Revoked mailbox access or changed
         // source can also preclude that update; its original lease then expires.
-        await this.markFailed({ ...attempt, automation: undefined }, 'AUTOMATION_' + error.outcome.toUpperCase());
+        await this.markFailed(
+          { ...attempt, automation: undefined },
+          'AUTOMATION_' + error.outcome.toUpperCase(),
+        );
       }
       throw error;
     } finally {
@@ -405,15 +543,23 @@ export class InboxExtractionService {
     }
   }
 
-  private async providerFailed(attempt: Attempt, error: unknown): Promise<never> {
-    const errorCode = error instanceof ExtractionProviderResponseError
-      ? error.code : 'PROVIDER_ERROR';
+  private async providerFailed(
+    attempt: Attempt,
+    error: unknown,
+  ): Promise<never> {
+    const errorCode =
+      error instanceof ExtractionProviderResponseError
+        ? error.code
+        : 'PROVIDER_ERROR';
     await this.markFailed(attempt, errorCode);
-    this.logger.warn(`Email item extraction failed (${errorCode}) for job ${attempt.jobId}`);
+    this.logger.warn(
+      `Email item extraction failed (${errorCode}) for job ${attempt.jobId}`,
+    );
     throw new BadGatewayException({
       code: 'EMAIL_EXTRACTION_FAILED',
       reason: errorCode,
-      message: 'Product extraction did not complete. You can retry it explicitly.',
+      message:
+        'Product extraction did not complete. You can retry it explicitly.',
     });
   }
 
@@ -556,7 +702,13 @@ export class InboxExtractionService {
   private async assertOwned(attempt: Attempt, reserveTokens?: number) {
     await this.prisma.$transaction(async (tx) => {
       if (attempt.automation) await this.fenceSources(attempt, tx);
-      else await this.access.requireThreadCapability(attempt.actor, attempt.snapshot.threadId, 'read', tx);
+      else
+        await this.access.requireThreadCapability(
+          attempt.actor,
+          attempt.snapshot.threadId,
+          'read',
+          tx,
+        );
       await this.lockJob(tx, attempt.tenantId, attempt.jobId);
       const now = await this.databaseTime(tx);
       const job = await tx.emailExtractionJob.findFirst({
@@ -573,7 +725,8 @@ export class InboxExtractionService {
       if (!job) throw this.attemptLost();
       if (attempt.automation) {
         await attempt.automation.authorize(tx, reserveTokens);
-        if (!job.leaseUntil || job.leaseUntil <= await this.databaseTime(tx)) throw this.attemptLost();
+        if (!job.leaseUntil || job.leaseUntil <= (await this.databaseTime(tx)))
+          throw this.attemptLost();
       }
     });
   }
@@ -668,7 +821,11 @@ export class InboxExtractionService {
         outputTokenCount: input.outputTokenCount,
         errorCode: null,
         sourceSnapshotJson: {
-          ...this.sources.toSnapshotJson(input.snapshot, input.prepared!, input.generation),
+          ...this.sources.toSnapshotJson(
+            input.snapshot,
+            input.prepared!,
+            input.generation,
+          ),
           ...(input.extraction ? { extraction: input.extraction } : {}),
           matching: input.matching as unknown as Prisma.InputJsonObject,
         },
@@ -702,8 +859,12 @@ export class InboxExtractionService {
                 schemaVersion: 1,
                 matcherVersion: INBOX_MATCHER_VERSION,
                 matching: item.matching as unknown as Prisma.InputJsonObject,
-                rerank: 'groups' in input.matching.rerank
-                  ? (input.matching.rerank.groups.find((group) => group.itemIndex === ordinal) as unknown as Prisma.InputJsonObject ?? null) : null,
+                rerank:
+                  'groups' in input.matching.rerank
+                    ? ((input.matching.rerank.groups.find(
+                        (group) => group.itemIndex === ordinal,
+                      ) as unknown as Prisma.InputJsonObject) ?? null)
+                    : null,
                 candidates: item.matchCandidates.map(
                   (candidate): Prisma.InputJsonObject => ({
                     id: candidate.id,
@@ -732,26 +893,26 @@ export class InboxExtractionService {
         });
         if (!job) throw new Error('Completed extraction job disappeared');
         const baseline = buildExtractionReviewBaseline(job);
-        await tx.emailExtractionReview.create({ data: {
-          tenantId: job.tenantId,
-          jobId: job.id,
-          generation: job.generation,
-          sourceSchemaVersion: job.sourceSchemaVersion!,
-          sourceContentHash: job.sourceContentHash,
-          completedAt: job.completedAt!,
-          revision: 0,
-          ...baseline,
-        } });
+        await tx.emailExtractionReview.create({
+          data: {
+            tenantId: job.tenantId,
+            jobId: job.id,
+            generation: job.generation,
+            sourceSchemaVersion: job.sourceSchemaVersion!,
+            sourceContentHash: job.sourceContentHash,
+            completedAt: job.completedAt!,
+            revision: 0,
+            ...baseline,
+          },
+        });
         return job;
       },
     );
   }
 
   private async markFailed(attempt: Attempt, errorCode: string): Promise<void> {
-    await this.inAttempt(
-      attempt,
-      { status: 'failed', errorCode },
-      async () => undefined,
+    await this.inAttempt(attempt, { status: 'failed', errorCode }, () =>
+      Promise.resolve(undefined),
     );
   }
 
@@ -835,7 +996,7 @@ export class InboxExtractionService {
       receipt?.generation === job.generation &&
       receipt?.sourceHash === snapshot.sourceHash;
     const sourceCoverage = currentReceipt
-      ? (receipt!.sourceCoverage as unknown as InboxSourceCoverage)
+      ? (receipt.sourceCoverage as unknown as InboxSourceCoverage)
       : {
           status: 'unknown' as const,
           declaredAttachmentCount: snapshot.declaredAttachmentCount,
@@ -857,11 +1018,18 @@ export class InboxExtractionService {
       ),
     };
   }
-  private async matchingPolicy(actor: AuthUser): Promise<EmailExtractionPolicySnapshot | null> {
-    try { return await this.settings.getPolicy(actor); }
-    catch (error) {
-      if (error instanceof ServiceUnavailableException &&
-          (error.getResponse() as { code?: string }).code === 'EMAIL_EXTRACTION_POLICY_UNAVAILABLE') return null;
+  private async matchingPolicy(
+    actor: AuthUser,
+  ): Promise<EmailExtractionPolicySnapshot | null> {
+    try {
+      return await this.settings.getPolicy(actor);
+    } catch (error) {
+      if (
+        error instanceof ServiceUnavailableException &&
+        (error.getResponse() as { code?: string }).code ===
+          'EMAIL_EXTRACTION_POLICY_UNAVAILABLE'
+      )
+        return null;
       throw error;
     }
   }
@@ -871,10 +1039,18 @@ export class InboxExtractionService {
     actor: AuthUser,
   ) {
     const receipt = job.sourceSnapshotJson as Prisma.JsonObject | null;
-    const matching = job.status === 'completed' && receipt?.generation === job.generation ? readMatchingReceipt(job.sourceSnapshotJson) : null;
+    const matching =
+      job.status === 'completed' && receipt?.generation === job.generation
+        ? readMatchingReceipt(job.sourceSnapshotJson)
+        : null;
     const currentPolicy = await this.matchingPolicy(actor);
     const staleness = matchingStaleness(matching, currentPolicy);
-    const sender = await projectSenderReceipt(matching?.sender, snapshot.message.senderText, actor, this.prisma);
+    const sender = await projectSenderReceipt(
+      matching?.sender,
+      snapshot.message.senderText,
+      actor,
+      this.prisma,
+    );
     return {
       status:
         job.status === 'completed' &&
@@ -883,10 +1059,18 @@ export class InboxExtractionService {
           ? 'no_text'
           : job.status,
       ...this.sourceResponse(job, snapshot),
-      matching: { schemaVersion: 1, matcherVersion: matching?.matcherVersion ?? null,
-        policy: matching?.policy ?? null, policyStatus: matching?.policyStatus ?? 'unavailable',
-        staleness, sender, rerank: matching?.rerank ?? null },
-      canRefreshMatching: job.status !== 'processing' && (staleness.status === 'stale' || sender.reason === 'sender_changed'),
+      matching: {
+        schemaVersion: 1,
+        matcherVersion: matching?.matcherVersion ?? null,
+        policy: matching?.policy ?? null,
+        policyStatus: matching?.policyStatus ?? 'unavailable',
+        staleness,
+        sender,
+        rerank: matching?.rerank ?? null,
+      },
+      canRefreshMatching:
+        job.status !== 'processing' &&
+        (staleness.status === 'stale' || sender.reason === 'sender_changed'),
       extractionId: job.id,
       inputTruncated: job.inputTruncated,
       promptVersion: job.promptVersion,
@@ -922,19 +1106,38 @@ export class InboxExtractionService {
 
 function transientStructuredFailure(error: unknown): string | null {
   if (
-    error instanceof AuthenticationError || error instanceof PermissionDeniedError ||
-    error instanceof BadRequestError || error instanceof NotFoundError ||
+    error instanceof AuthenticationError ||
+    error instanceof PermissionDeniedError ||
+    error instanceof BadRequestError ||
+    error instanceof NotFoundError ||
     error instanceof UnprocessableEntityError
-  ) return null;
-  if (error instanceof APIError && [
-    'invalid_api_key', 'authentication_error', 'permission_denied',
-    'model_not_found', 'unsupported_model', 'unsupported_parameter',
-    'content_policy_violation', 'content_filter', 'safety_violation',
-  ].includes(error.code ?? '')) return null;
+  )
+    return null;
+  if (
+    error instanceof APIError &&
+    [
+      'invalid_api_key',
+      'authentication_error',
+      'permission_denied',
+      'model_not_found',
+      'unsupported_model',
+      'unsupported_parameter',
+      'content_policy_violation',
+      'content_filter',
+      'safety_violation',
+    ].includes(error.code ?? '')
+  )
+    return null;
   if (error instanceof APIConnectionTimeoutError) return 'PROVIDER_TIMEOUT';
   if (error instanceof APIConnectionError) return 'PROVIDER_CONNECTION_FAILED';
-  if (error instanceof APIError && error.status === 429) return 'PROVIDER_RATE_LIMITED';
-  if (error instanceof APIError && error.status !== undefined && error.status >= 500 && error.status <= 599)
+  if (error instanceof APIError && error.status === 429)
+    return 'PROVIDER_RATE_LIMITED';
+  if (
+    error instanceof APIError &&
+    error.status !== undefined &&
+    error.status >= 500 &&
+    error.status <= 599
+  )
     return 'PROVIDER_UNAVAILABLE';
   return null;
 }
@@ -944,14 +1147,25 @@ function structuredFailureUsage(error: unknown): {
   outputTokens: number | null;
 } {
   const payload: unknown = error instanceof APIError ? error.error : undefined;
-  const usage: unknown = payload && typeof payload === 'object' && 'usage' in payload
-    ? payload.usage : undefined;
+  const usage: unknown =
+    payload && typeof payload === 'object' && 'usage' in payload
+      ? payload.usage
+      : undefined;
   const token = (key: string): number | null => {
-    const value: unknown = usage && typeof usage === 'object' && key in usage
-      ? (usage as Record<string, unknown>)[key] : undefined;
-    return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
+    const value: unknown =
+      usage && typeof usage === 'object' && key in usage
+        ? (usage as Record<string, unknown>)[key]
+        : undefined;
+    return typeof value === 'number' &&
+      Number.isSafeInteger(value) &&
+      value >= 0
+      ? value
+      : null;
   };
-  return { inputTokens: token('prompt_tokens'), outputTokens: token('completion_tokens') };
+  return {
+    inputTokens: token('prompt_tokens'),
+    outputTokens: token('completion_tokens'),
+  };
 }
 
 function isUniqueConstraintViolation(error: unknown): boolean {
@@ -963,7 +1177,18 @@ function isUniqueConstraintViolation(error: unknown): boolean {
   );
 }
 
-type ProductCandidate = Pick<ProductMatchCandidate, 'id' | 'internalCode' | 'defaultName' | 'manufacturerPartNumber' | 'brandName' | 'manufacturerName' | 'score' | 'matchedBy'> & Partial<ProductMatchCandidate>;
+type ProductCandidate = Pick<
+  ProductMatchCandidate,
+  | 'id'
+  | 'internalCode'
+  | 'defaultName'
+  | 'manufacturerPartNumber'
+  | 'brandName'
+  | 'manufacturerName'
+  | 'score'
+  | 'matchedBy'
+> &
+  Partial<ProductMatchCandidate>;
 function readCandidates(value: Prisma.JsonValue): {
   candidates: ProductCandidate[];
   truncated: boolean;
@@ -1013,20 +1238,31 @@ function readCandidates(value: Prisma.JsonValue): {
         manufacturerName: optionalString('manufacturerName'),
         score: candidate.score,
         matchedBy,
-        ...(candidate.matchKind === 'exact' || candidate.matchKind === 'fuzzy' ? {
-          matchKind: candidate.matchKind,
-          description: optionalString('description'),
-          matchConfidence: typeof candidate.matchConfidence === 'number' ? candidate.matchConfidence : undefined,
-          retrievalSimilarity: typeof candidate.retrievalSimilarity === 'number' ? candidate.retrievalSimilarity : undefined,
-          brandSimilarity: typeof candidate.brandSimilarity === 'number' ? candidate.brandSimilarity : null,
-        } : {}),
+        ...(candidate.matchKind === 'exact' || candidate.matchKind === 'fuzzy'
+          ? {
+              matchKind: candidate.matchKind,
+              description: optionalString('description'),
+              matchConfidence:
+                typeof candidate.matchConfidence === 'number'
+                  ? candidate.matchConfidence
+                  : undefined,
+              retrievalSimilarity:
+                typeof candidate.retrievalSimilarity === 'number'
+                  ? candidate.retrievalSimilarity
+                  : undefined,
+              brandSimilarity:
+                typeof candidate.brandSimilarity === 'number'
+                  ? candidate.brandSimilarity
+                  : null,
+            }
+          : {}),
       };
     })
     .filter((candidate): candidate is ProductCandidate => candidate !== null);
   return {
     candidates,
     truncated: value.truncated === true,
-    matching: value.schemaVersion === 1 ? value.matching ?? null : null,
-    rerank: value.schemaVersion === 1 ? value.rerank ?? null : null,
+    matching: value.schemaVersion === 1 ? (value.matching ?? null) : null,
+    rerank: value.schemaVersion === 1 ? (value.rerank ?? null) : null,
   };
 }

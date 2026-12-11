@@ -79,6 +79,46 @@ const webPath = ({ threadId }: InboxLocation) => `/app/inbox/${threadId}`;
 export class DirectTradeSourceMailService {
   constructor(private readonly prisma: PrismaService, private readonly access: EmailConnectorAccessService) {}
 
+  async options(actor: AuthUser, kind: string, query = '', threadId?: string, cursorId?: string) {
+    if (actor.principalType === 'service' || !actor.permissions.includes('inbox.read')) throw hiddenSource();
+    if (!['thread', 'message'].includes(kind) || typeof query !== 'string' || query.length > 250 ||
+        (threadId !== undefined && !UUID.test(threadId)) || (cursorId !== undefined && !UUID.test(cursorId))) throw new BadRequestException('Invalid mail search');
+    if (threadId && !await this.canReadInbox(actor, threadId)) throw hiddenSource();
+    const match = { contains: query.trim(), mode: 'insensitive' as const };
+    const items: { value: string; label: string; secondary: string }[] = [];
+    let after = cursorId;
+    while (items.length < 51) {
+      const cursor = after ? { id: { gt: after } } : {};
+      if (kind === 'thread') {
+        const rows = await this.prisma.salesIntakeThread.findMany({
+          where: { tenantId: actor.tenantId, ...cursor, OR: [{ subject: match }, { senderText: match }] },
+          select: { id: true, subject: true, senderText: true }, orderBy: { id: 'asc' }, take: 80,
+        });
+        const readable = await this.access.filterReadableThreadIds(actor, rows.map(row => row.id));
+        for (const row of rows) if (readable.has(row.id)) {
+          items.push({ value: row.id, label: [row.subject, row.senderText].filter(Boolean).join(' · ') || row.id, secondary: row.id });
+        }
+        if (rows.length < 80) break;
+        after = rows[rows.length - 1]!.id;
+      } else {
+        const rows = await this.prisma.salesIntakeMessage.findMany({
+          where: { thread: { tenantId: actor.tenantId }, ...(threadId && { threadId }), ...cursor,
+            OR: [{ senderText: match }, { thread: { subject: match } }] },
+          select: { id: true, threadId: true, senderText: true, receivedAt: true, thread: { select: { subject: true } } },
+          orderBy: { id: 'asc' }, take: 80,
+        });
+        const access = await this.readableInboxIds(actor, rows.map(row => ({ sourceThreadId: row.threadId, sourceMessageId: row.id, sourceMailJson: null })));
+        for (const row of rows) if (access.messages.has(row.id)) {
+          items.push({ value: row.id, label: [row.thread.subject, row.senderText].filter(Boolean).join(' · ') || row.id,
+            secondary: [row.receivedAt?.toISOString(), row.id].filter(Boolean).join(' · ') });
+        }
+        if (rows.length < 80) break;
+        after = rows[rows.length - 1]!.id;
+      }
+    }
+    return { items: items.slice(0, 50), nextCursor: items.length > 50 ? items[49]!.value : null };
+  }
+
   async capture(tx: Prisma.TransactionClient, actor: AuthUser, source?: DirectTradeSourceMail) {
     if (!source) return { sourceThreadId: null, sourceMessageId: null };
     if (source.kind === 'inbox') {

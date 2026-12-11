@@ -79,6 +79,28 @@ export class PiiPortalErasureService {
         revokeResets: exclusive ? 'all-portal-user' : 'selected-tenant', anonymizeGlobalIdentity: exclusive, revokePassword: exclusive, advanceEpoch: exclusive },
       ...(exclusive ? {} : { reason: 'shared_global_identity_preserved' }) };
   }
+  async options(jobId: string, q: string, actor: AuthUser) {
+    return this.prisma.$transaction(async db => {
+      const current = await this.actor(db, actor);
+      const job = await this.job(db, jobId, current);
+      if (!job.targetEmail) return { items: [] };
+      const member = await db.portalUserTenant.findFirst({
+        where: { tenantId: current.tenantId, portalUser: { email: job.targetEmail } },
+        select: { id: true, portalUserId: true, companyId: true, companyName: true, portalUser: { select: { name: true, email: true } } },
+      });
+      if (!member) return { items: [] };
+      const company = member.companyId ? await db.crmCompany.findFirst({
+        where: { id: member.companyId, tenantId: current.tenantId }, select: { managerUserId: true, displayName: true },
+      }) : null;
+      if ((member.companyId && !company) || !CompaniesService.isVisibleTo(company ?? { managerUserId: null }, current)) return { items: [] };
+      const label = [member.portalUser.name, company?.displayName || member.companyName].filter(Boolean).join(' · ');
+      const terms = [label, member.portalUser.email].join(' ').toLowerCase();
+      return { items: terms.includes(q.trim().toLowerCase()) ? [{
+        value: member.portalUserId, key: member.id, label: label || member.portalUser.email, secondary: [member.portalUser.email, member.id].join(' · '),
+      }] : [] };
+    });
+  }
+
   async review(jobId: string, input: unknown, actor: AuthUser) {
     const body = input as { kind?: string; portalUserId?: string; membershipId?: string } | null;
     if (!body || body.kind !== PORTAL_OPERATION_KIND || typeof body.portalUserId !== 'string' || !UUID.test(body.portalUserId)

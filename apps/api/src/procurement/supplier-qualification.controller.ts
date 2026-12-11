@@ -51,15 +51,19 @@ export class SupplierQualificationController {
       this.db.procSupplierQualificationCheck.findMany({ where: { tenantId, supplierCompanyId: supplierId },
         orderBy: {createdAt:'desc'}, take: 30 }),
     ]);
-    const [products, people] = await Promise.all([
+    const [products, people, categoryRows] = await Promise.all([
       this.db.catalogProduct.findMany({ where: { tenantId, id: { in: scopes.filter((s) => s.kind === 'product').map((s) => s.value) } },
         select: { id: true, defaultName: true } }),
       this.db.authUser.findMany({ where: { tenantId, id: { in: [...new Set(decisions.map((d) => d.actorId))] } },
         select: { id: true, displayName: true } }),
+      actor.permissions.includes('settings.manage') ? this.db.catalogProduct.groupBy({
+        by: ['categoryName'], where: { tenantId, categoryName: { not: null } }, orderBy: { categoryName: 'asc' },
+      }) : [],
     ]);
     const productNames = new Map(products.map((p) => [p.id, p.defaultName]));
     const names = new Map(people.map((p) => [p.id, p.displayName]));
-    return { scopes: scopes.map((scope) => ({ ...scope, label: productNames.get(scope.value) ?? scope.value })),
+    const categories = categoryRows.flatMap(row => row.categoryName?.trim() ? [row.categoryName] : []);
+    return { categories, scopes: scopes.map((scope) => ({ ...scope, label: productNames.get(scope.value) ?? scope.value })),
       decisions: decisions.map((decision) => ({ ...decision, actorName: names.get(decision.actorId) ?? decision.actorId })), checks };
   }
 

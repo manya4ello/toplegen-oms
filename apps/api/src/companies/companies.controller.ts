@@ -71,6 +71,12 @@ export class CompaniesController {
     );
   }
 
+  @Get('manager-options')
+  @RequirePermissions('companies.write')
+  managerOptions(@CurrentUser() actor: AuthUser, @Query('q') query?: string) {
+    return this.companiesService.managerOptions(actor, query);
+  }
+
   @Get(':id')
   @RequirePermissions('companies.read')
   getCompany(@Param('id') id: string, @CurrentUser() actor: AuthUser) {

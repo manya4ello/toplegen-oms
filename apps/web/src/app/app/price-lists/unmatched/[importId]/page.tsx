@@ -1,7 +1,10 @@
 'use client';
 
+import { DirectoryField } from '@/components/directory-field';
+
 import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { PriceTierReadout } from '../../upload/price-tier-mapping';
 import { useLocale } from '@/components/providers';
 import type { Dict } from '@/lib/i18n';
 import type { PaginatedUnmatchedItems, UnmatchedItem } from '@/lib/domain';
@@ -279,6 +282,8 @@ export default function UnmatchedItemsPage({
                       <div><p className="text-[11px] font-semibold uppercase tracking-[0.025em]" style={{ color: 'var(--text-3)' }}>{copy.price}</p><p className="mt-1 font-mono text-sm tabular-nums" dir="ltr">{item.unitPrice.toFixed(2)} {item.currencyCode}</p></div>
                     </div>
 
+                    {item.priceSchedule && <PriceTierReadout schedule={item.priceSchedule} currency={item.currencyCode} />}
+
                     <div className="mt-3 flex flex-wrap gap-1 rounded-md p-1" style={{ background: 'var(--bg-surface-2)' }}>
                       {(['existing', 'create'] as const).map((candidate) => (
                         <button
@@ -297,7 +302,7 @@ export default function UnmatchedItemsPage({
                       <div className="mt-3">
                         <label className="text-xs font-medium" htmlFor={`product-${item.id}`}>{copy.productId}</label>
                         <div className="mt-1 flex flex-col gap-2 sm:flex-row">
-                          <input id={`product-${item.id}`} dir="ltr" value={productIdInputs[item.id] ?? ''} onChange={(event) => setProductIdInputs((previous) => ({ ...previous, [item.id]: event.target.value }))} className="h-8 min-w-0 flex-1 rounded-md border bg-[var(--bg-surface)] px-3 text-sm outline-none focus:ring-2 focus:ring-[var(--accent-border)]" style={{ borderColor: 'var(--border-2)' }} placeholder="UUID" />
+                          <DirectoryField kind="product" value={productIdInputs[item.id] ?? ''} onChange={next => setProductIdInputs((previous) => ({ ...previous, [item.id]: next }))} inputId={`product-${item.id}`} />
                           <button type="button" onClick={() => void handleMatch(item)} disabled={isLinking} className="h-8 rounded-md bg-[var(--accent)] px-3 text-[12.5px] font-medium text-white hover:bg-[var(--accent-hover)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-border)] disabled:cursor-not-allowed disabled:opacity-50">{isLinking ? copy.linking : copy.link}</button>
                         </div>
                       </div>

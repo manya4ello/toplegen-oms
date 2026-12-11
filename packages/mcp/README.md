@@ -1,4 +1,8 @@
 
+### Currency directory
+
+With a staff account that has `dashboard.read`, tenant MCP clients can call `list_currencies` without arguments to read the full currency directory configured for this Toplegen installation. The response contains `currencies`, with the `code`, `name` and `symbol` of each entry. An empty directory returns an empty array.
+
 ### Transaction participant tools (FEAT-131)
 
 Tenant tools add `confirm_rfq_participants`, `confirm_quotation_participants`, `get_quotation_conversion_preview`, and `confirm_quotation_conversion`. Explicit mutations require `confirmed: true`, exact native version/revision proof, six canonical company UUIDs where applicable, and a caller-supplied stable `idempotencyKey`. Read current state after an uncertain response; explicitly replay only the identical request/key. No automatic POST/PATCH retries or guessed historical roles. The conversion preview exposes accepted customer totals and roles, never cost prices. Tenant tools are not registered for portal credentials.

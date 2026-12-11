@@ -1,3 +1,6 @@
+import { DirectTradeDraftService } from './direct-trade-draft.service';
+import { DirectTradeSourceMailService } from './direct-trade-source-mail';
+import { EmailConnectorAccessService } from '../email/email-connector-access.service';
 import { createHash, randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import type { Response } from 'express';
@@ -33,11 +36,13 @@ describePostgres('direct trade correction PostgreSQL contract', () => {
   const originalDatabaseAutoConnect = process.env.DATABASE_AUTO_CONNECT;
   let prisma: PrismaService;
   let service: DirectTradeRecordService;
+  let drafts: DirectTradeDraftService;
 
   const cleanupTenantRecords = async () => {
     if (!prisma?.connectionEnabled) return;
     await prisma.apiIdempotencyKey.deleteMany({ where: { tenantId } });
     await prisma.authAuditEvent.deleteMany({ where: { tenantId } });
+    await prisma.procDirectTradeDraft.deleteMany({ where: { tenantId } });
     await prisma.procDirectTradeRecord.deleteMany({ where: { tenantId } });
   };
 
@@ -87,6 +92,8 @@ describePostgres('direct trade correction PostgreSQL contract', () => {
       audit,
       new IdempotencyService(prisma),
     );
+    drafts = new DirectTradeDraftService(prisma, tenantContext as never, service,
+      new DirectTradeSourceMailService(prisma, new EmailConnectorAccessService(prisma)), audit, new IdempotencyService(prisma));
   });
 
   afterAll(async () => {
@@ -124,6 +131,83 @@ describePostgres('direct trade correction PostgreSQL contract', () => {
       },
     ],
   };
+
+  it('keeps a draft outside turnover and confirms the same ID exactly once after staff add the facts', async () => {
+    const activity = await prisma.crmActivity.create({ data: { tenantId, companyId: supplierCompanyId,
+      date: new Date(), title: 'RFQ evidence', type: 'note', createdBy: actor.id } });
+    const raw = { mode: 'historical_completed' as const, purchaseReference: 'Draft-181-A', customerCompanyName: 'Example Buyer',
+      lines: request.lines, sourceActivityId: activity.id };
+    const key = randomUUID();
+    await expect(drafts.create({ ...raw, purchaseCurrencyCode: 'USD', purchaseTotalAmount: 0 }, actor, randomUUID()))
+      .rejects.toMatchObject({ status: 403 });
+    const first = await drafts.create(raw, actor, key);
+    expect(first).toMatchObject({ status: 'draft', lines: raw.lines, sourceActivityId: activity.id });
+    expect(first).not.toHaveProperty('purchaseCurrencyCode');
+    expect(first).not.toHaveProperty('supplierCompanyId');
+    expect(await drafts.create(raw, actor, key, true)).toEqual(first);
+    expect(await drafts.get(first.id, actor)).toEqual(first);
+    expect((await drafts.list(actor, 'Example Buyer', 5, 0)).items).toEqual([first]);
+    expect((await drafts.list(actor, 'Historical cutting-tool', 5, 0)).total).toBe(1);
+    await expect(drafts.create({ ...raw, notes: 'Different payload' }, actor, key)).rejects.toMatchObject({ status: 409 });
+    await expect(drafts.confirm(first.id, first.updatedAt, actor, randomUUID())).rejects.toMatchObject({ status: 400 });
+    for (const facts of [{ purchaseGoodsAmount: 0 }, { purchaseAdditionalCost: 0 }, { purchaseTotalAmount: 0 },
+      { lines: [{ ...raw.lines[0], purchaseUnitPrice: 0 }] }]) {
+      await expect(drafts.create({ ...raw, ...facts }, actor, randomUUID())).rejects.toMatchObject({ status: 400 });
+    }
+    expect(await prisma.procDirectTradeRecord.count({ where: { tenantId } })).toBe(0);
+    expect(await prisma.logInventoryMovement.count({ where: { tenantId } })).toBe(0);
+    expect(await prisma.finBalanceEntry.count({ where: { tenantId } })).toBe(0);
+    const changed = await drafts.update(first.id, { expectedUpdatedAt: first.updatedAt, supplierCompanyId }, actor, randomUUID());
+    expect(changed).toMatchObject({ id: first.id, lines: raw.lines, supplierCompanyId, sourceActivityId: activity.id });
+    await expect(drafts.update(first.id, { expectedUpdatedAt: first.updatedAt, purchaseCurrencyCode: 'USD' }, actor, randomUUID()))
+      .rejects.toMatchObject({ status: 409 });
+    const withCost = { ...actor, permissions: [...actor.permissions, 'pricing.cost.read' as const] };
+    const priced = await drafts.update(first.id, { expectedUpdatedAt: changed.updatedAt, purchaseCurrencyCode: 'USD',
+      lines: [{ ...raw.lines[0], purchaseUnitPrice: 7 }] }, withCost, randomUUID());
+    await expect(drafts.update(first.id, { expectedUpdatedAt: priced.updatedAt, purchaseCurrencyCode: 'EUR' }, actor, randomUUID()))
+      .rejects.toMatchObject({ status: 403 });
+    await expect(drafts.update(first.id, { expectedUpdatedAt: priced.updatedAt, lines: raw.lines }, actor, randomUUID()))
+      .rejects.toMatchObject({ status: 403 });
+    expect(await drafts.get(first.id, actor)).toMatchObject({ lines: [{ purchaseUnitPrice: null }] });
+    const limitedEdit = await drafts.update(first.id, { expectedUpdatedAt: priced.updatedAt, supplierCompanyId }, actor, randomUUID());
+    expect(limitedEdit).toMatchObject({ lines: [{ purchaseUnitPrice: null }] });
+    await expect(drafts.confirm(first.id, limitedEdit.updatedAt, actor, randomUUID())).rejects.toMatchObject({ status: 403 });
+    const [a, b] = await Promise.all([drafts.confirm(first.id, limitedEdit.updatedAt, withCost, randomUUID()),
+      drafts.confirm(first.id, limitedEdit.updatedAt, withCost, randomUUID())]);
+    expect(a).toEqual(b);
+    expect(a).toMatchObject({ id: first.id, purchaseTotalAmount: '35', purchaseCurrencyCode: 'USD',
+      customerCompanyName: raw.customerCompanyName, supplierCompanyId, sourceActivityId: activity.id });
+    expect(await prisma.procDirectTradeRecord.count({ where: { tenantId } })).toBe(1);
+    expect((await drafts.list(actor, undefined, 5, 0)).total).toBe(0);
+    expect(await drafts.create(raw, actor, key, true)).toMatchObject({ id: first.id, status: 'confirmed', recordNo: a.recordNo });
+  });
+
+  it('saves known currency alone and refuses unknown or cross-tenant parties and evidence', async () => {
+    const raw = { mode: 'direct_active' as const, customerCompanyName: 'Buyer', lines: request.lines, purchaseCurrencyCode: 'EUR' };
+    const first = await drafts.create(raw, actor, randomUUID());
+    expect(first).toMatchObject({ purchaseCurrencyCode: 'EUR', status: 'draft' });
+    const unpriced = { ...request.lines[0], quantity: 2 };
+    await expect(drafts.update(first.id, { expectedUpdatedAt: first.updatedAt, lines: [unpriced] }, actor, randomUUID()))
+      .resolves.toMatchObject({ lines: [unpriced] });
+    const other = randomUUID();
+    const company = await prisma.crmCompany.create({ data: { tenantId: other, displayName: 'Foreign tenant supplier', legalName: 'Foreign tenant supplier Ltd.' } });
+    const activity = await prisma.crmActivity.create({ data: { tenantId: other, companyId: company.id,
+      date: new Date(), title: 'Foreign activity', type: 'note', createdBy: actor.id } });
+    try {
+      for (const facts of [{ supplierCompanyId: company.id }, { customerCompanyId: company.id }, { sourceActivityId: activity.id }]) {
+        await expect(drafts.create({ ...raw, ...facts }, actor, randomUUID())).rejects.toMatchObject({ status: 404 });
+      }
+      const foreignDraft = await prisma.procDirectTradeDraft.create({ data: { id: randomUUID(), tenantId: other, payload: {},
+        searchText: 'Foreign document', createdByUserId: actor.id, operationKeyHash: 'foreign', requestHash: 'foreign' } });
+      await expect(drafts.get(foreignDraft.id, actor)).rejects.toMatchObject({ status: 404 });
+      expect((await drafts.list(actor, 'Foreign document', 5, 0)).total).toBe(0);
+      await expect(drafts.get(first.id, { ...actor, tenantId: other })).rejects.toMatchObject({ status: 403 });
+      await expect(drafts.get(first.id, { ...actor, principalType: 'service' })).rejects.toMatchObject({ status: 403 });
+    } finally {
+      await prisma.procDirectTradeDraft.deleteMany({ where: { tenantId: other } });
+      await prisma.crmCompany.deleteMany({ where: { id: company.id, tenantId: other } });
+    }
+  });
 
   it('corrects the free-text buyer created on a Current trade and retains the full audit after readback', async () => {
     const original = await service.create({ ...request, mode: 'direct_active', customerCompanyName: 'Buyer pending verification' }, actor, randomUUID());

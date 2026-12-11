@@ -261,7 +261,7 @@ export class PublicApiController {
       'PATCH',
       `/api/v1/rfqs/${id}`,
       body,
-      async () => this.rfqsService.updateRfq(id, body, actor),
+      async () => this.rfqsService.updateRfq(id, body, actor, '/api/v1'),
     );
   }
 
@@ -438,6 +438,7 @@ export class PublicApiController {
       taxId: body.taxId?.trim() ?? '',
       manager: body.manager?.trim() ?? '',
       city: body.city?.trim() ?? '',
+      ...(body.addresses !== undefined && { addresses: body.addresses }),
       notes: body.notes?.trim() ?? '',
       roles: this.normalizeCompanyRoles(body.roles),
       isActive: body.isActive ?? true,

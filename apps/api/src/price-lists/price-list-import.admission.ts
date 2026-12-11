@@ -55,6 +55,7 @@ export function admitPriceListMapping(value: unknown): ColumnMapping {
   const keys = new Set([
     ...columnKeys,
     'currencyCode',
+    'priceTiers',
     'headerRow',
     'dataStartRow',
   ]);
@@ -77,6 +78,23 @@ export function admitPriceListMapping(value: unknown): ColumnMapping {
     if (typeof column !== 'string')
       invalid(`${key} must be a column string or null`);
     columnNumber(column);
+  }
+  if (mapping.priceTiers !== undefined) {
+    const spec = mapping.priceTiers as NonNullable<ColumnMapping['priceTiers']>;
+    if (!spec || !['columns', 'rows'].includes(spec.layout) || !['all_units', 'graduated'].includes(spec.mode)) {
+      invalid('Choose the supplier tier layout and pricing method');
+    }
+    if (!Array.isArray(spec.columns) || !spec.columns.length || spec.columns.length > 100 ||
+        (spec.layout === 'rows' && spec.columns.length !== 1)) invalid('Invalid quantity and price column pairs');
+    const used = new Set<number>();
+    for (const pair of spec.columns) {
+      if (!pair || typeof pair.quantity !== 'string' || typeof pair.price !== 'string') invalid('Map each quantity and price column');
+      for (const col of [pair.quantity, pair.price]) {
+        const index = columnNumber(col);
+        if (used.has(index)) invalid('Each tier column must be distinct');
+        used.add(index);
+      }
+    }
   }
   const currency = mapping.currencyCode;
   if (currency !== null && currency !== undefined) {

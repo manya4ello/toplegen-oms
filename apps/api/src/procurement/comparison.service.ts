@@ -1,3 +1,4 @@
+import { readSupplierPriceSchedule, supplierTierBasis, type SupplierTierBasis } from './supplier-price-tiers';
 import { assertExecutableSalesOrder } from '../sales-orders/sales-order-history';
 import { checkPurchasingQualification, previewQualifications, qualificationProducts } from './supplier-qualification';
 /**
@@ -264,17 +265,40 @@ export class ProcurementComparisonService {
     const basePrice = (line: typeof offerLines[number]) =>
       line.currency === group.baseCurrency ? line.unitPrice : line.unitPriceBase;
 
+    const tierPreviews = new Map<string, { basis: SupplierTierBasis | null; unavailable: string | null }>();
+    const quantityById = new Map(group.items.map(item => {
+      const remaining = new Prisma.Decimal(item.needQty).minus(item.awardedQty);
+      return [item.id, remaining.gt(0) ? remaining.toFixed() : item.needQty.toString()];
+    }));
+    for (const line of offerLines) {
+      if (line.priceSchedule == null) continue;
+      const quantity = quantityById.get(line.demandItemId ?? '');
+      try {
+        if (!quantity || !line.tierFxRate) throw new BadRequestException('Supplier quantity or exchange rate is unavailable');
+        tierPreviews.set(line.id, { basis: supplierTierBasis(readSupplierPriceSchedule(line.priceSchedule), quantity, line.currency, group.baseCurrency, line.tierFxRate), unavailable: null });
+      } catch (error) {
+        if (!(error instanceof BadRequestException)) throw error;
+        tierPreviews.set(line.id, { basis: null, unavailable: error.message });
+      }
+    }
+
     const suppliers: ComparisonSupplier[] = offers.map((offer) => {
       const linesForOffer = linesByOffer.get(offer.id) ?? [];
       const mixedCurrencies = linesForOffer.some((line) => line.currency !== offer.currencyCode);
       let total: Prisma.Decimal | null = new Prisma.Decimal(0);
       for (const line of linesForOffer) {
+        const preview = tierPreviews.get(line.id);
+        if (preview) {
+          if (!preview.basis) { total = null; break; }
+          total = total.add(mixedCurrencies ? preview.basis.baseLineTotal : preview.basis.lineTotal);
+          continue;
+        }
         const price = mixedCurrencies ? basePrice(line) : line.unitPrice;
         if (price == null) {
           total = null;
           break;
         }
-        const quantity = itemById.get(line.demandItemId ?? '')?.needQty ?? 0;
+        const quantity = quantityById.get(line.demandItemId ?? '') ?? '0';
         total = total.add(new Prisma.Decimal(price).mul(quantity));
       }
       const leadTimes = linesForOffer
@@ -297,7 +321,9 @@ export class ProcurementComparisonService {
     const cells: ComparisonCell[] = offerLines
       .filter((line) => line.demandItemId !== null)
       .map((line) => {
-          const unitPrice = Number(line.unitPrice);
+          const preview = tierPreviews.get(line.id);
+          const basis = preview?.basis;
+          const unitPrice = Number(basis?.effectiveUnitPrice ?? line.unitPrice);
           const snapshot = basePrice(line);
           const unitPriceBase = snapshot == null ? null : Number(snapshot);
           const offerExpiry = offerById.get(line.offerId)?.validUntil;
@@ -309,7 +335,8 @@ export class ProcurementComparisonService {
             offerId: line.offerId,
             unitPrice,
             currency: line.currency,
-            unitPriceBase,
+            unitPriceBase: preview ? (basis ? new Prisma.Decimal(basis.baseLineTotal).div(basis.quantity).toNumber() : null) : unitPriceBase,
+            ...(preview ? { tierPricingBasis: basis ?? null, tierPricingIssue: preview.unavailable } : {}),
             leadDays: line.leadDays,
             moq: line.moq ? Number(line.moq) : null,
             multiples: line.multiples ? Number(line.multiples) : null,
@@ -522,7 +549,9 @@ export class ProcurementComparisonService {
             `Award quantity for line ${line.id} must be a multiple of ${multiples.toString()}`,
           );
         }
-        const unitPrice = new Prisma.Decimal(line.unitPrice);
+        if (line.priceSchedule != null && !line.tierFxRate) throw new ConflictException('Supplier tier exchange rate is unavailable');
+        const basis = line.priceSchedule == null ? null : supplierTierBasis(readSupplierPriceSchedule(line.priceSchedule), award.quantity.toFixed(), line.currency, group.baseCurrency, line.tierFxRate!);
+        const unitPrice = new Prisma.Decimal(basis?.effectiveUnitPrice ?? line.unitPrice);
         if (unitPrice.lte(0)) {
           throw new ConflictException(
             `Supplier offer line ${line.id} has invalid non-positive unit price`,
@@ -533,7 +562,7 @@ export class ProcurementComparisonService {
             `Supplier offer line ${line.id} has invalid currency`,
           );
         }
-        const unitPriceBase =
+        const unitPriceBase = basis ? new Prisma.Decimal(basis.baseLineTotal).div(award.quantity).toDecimalPlaces(6) :
           line.currency === group.baseCurrency
             ? unitPrice
             : line.unitPriceBase === null
@@ -558,6 +587,7 @@ export class ProcurementComparisonService {
           offerId: line.offerId,
           offerLineId: line.id,
           quantity: award.quantity,
+          ...(basis ? { tierPricingBasis: { ...basis, supplierProductId: line.alternativeProductId ?? line.productId ?? line.demandItem.productId, validUntil: validUntil?.toISOString() ?? null } } : {}),
           unitPrice,
           currency: line.currency,
           unitPriceBase,

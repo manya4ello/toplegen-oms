@@ -41,6 +41,20 @@ postgres('portal RFQ quantity PostgreSQL contract', () => {
     expect(lines.map(line => line.quantity?.toNumber() ?? null)).toEqual([null, 0.0001, 1_000_000_000]);
     expect(lines.map(line => line.uomCode)).toEqual(['pcs', 'pcs', 'pcs']);
   });
+  it('offers configured units to an ordering portal member and persists the selected unit', async () => {
+    const code = 'case-' + randomUUID().slice(0, 8);
+    await prisma.refUnitOfMeasure.create({ data: { code } });
+    try {
+      await expect(service.getRfqUnits({ ...principal, canPlaceOrders: false })).rejects.toThrow('RFQ creation is unavailable');
+      const directory = await service.getRfqUnits(principal);
+      expect(directory.units).toContain(code);
+      const result = await service.createRfq({ lines: [{ requestedText: 'Precision sleeve', uomCode: code }] } as never, principal, randomUUID());
+      const line = await prisma.salesRfqLine.findFirstOrThrow({ where: { rfqId: result.id } });
+      expect(line.uomCode).toBe(code);
+    } finally {
+      await prisma.refUnitOfMeasure.delete({ where: { code } });
+    }
+  });
   it('rejects explicit invalid demand before capture or PostgreSQL writes', async () => {
     const count = await prisma.salesRfq.count({ where: { tenantId } });
     capture.receive.mockClear();

@@ -51,7 +51,11 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-function completion(label = 'WINNER', empty = false, description: string | null = null) {
+function completion(
+  label = 'WINNER',
+  empty = false,
+  description: string | null = null,
+) {
   return {
     id: `provider-${label}`,
     usage: { prompt_tokens: 21, completion_tokens: 7 },
@@ -186,10 +190,17 @@ describePostgres('FEAT-066 inbox extraction PostgreSQL contract', () => {
 
   function harness(client: PrismaService = prisma) {
     const provider = jest.fn().mockResolvedValue(completion());
-    const access = jest.fn().mockResolvedValue(undefined);
+    const access = jest
+      .fn<
+        Promise<unknown>,
+        Parameters<EmailConnectorAccessService['requireThreadCapability']>
+      >()
+      .mockResolvedValue(undefined);
     const available = jest.fn().mockResolvedValue(true);
     const authority = { requireThreadCapability: access };
-    const attachments = { fenceInboundIntakeSources: async () => undefined };
+    const attachments = {
+      fenceInboundIntakeSources: () => Promise.resolve(undefined),
+    };
     const sources = new InboxExtractionSourceService(
       client,
       attachments as never,
@@ -207,7 +218,13 @@ describePostgres('FEAT-066 inbox extraction PostgreSQL contract', () => {
     const products = new ProductMatcherService(client, context as never);
     const rerank = new InboxCandidateRerankProvider(factory as never);
     const service = new InboxExtractionService(
-      { requireThreadCapability: (threadId: string, user: AuthUser, capability: 'read') => access(user, threadId, capability) } as never,
+      {
+        requireThreadCapability: (
+          threadId: string,
+          user: AuthUser,
+          capability: 'read',
+        ) => access(user, threadId, capability),
+      } as never,
       client,
       factory as never,
       sources,
@@ -218,13 +235,25 @@ describePostgres('FEAT-066 inbox extraction PostgreSQL contract', () => {
       new CompanyMatcherService(client, context as never),
       rerank,
     );
-    return { service, provider, access, available, products, rerank, factory, sources };
+    return {
+      service,
+      provider,
+      access,
+      available,
+      products,
+      rerank,
+      factory,
+      sources,
+    };
   }
 
   async function snapshot(messageId: string) {
     return prisma.emailExtractionJob.findUniqueOrThrow({
       where: { tenantId_messageId: { tenantId, messageId } },
-      include: { items: { orderBy: { ordinal: 'asc' } }, reviews: { orderBy: { generation: 'asc' } } },
+      include: {
+        items: { orderBy: { ordinal: 'asc' } },
+        reviews: { orderBy: { generation: 'asc' } },
+      },
     });
   }
 
@@ -250,25 +279,81 @@ describePostgres('FEAT-066 inbox extraction PostgreSQL contract', () => {
     let queue: InboxExtractionQueueService;
     let access: EmailConnectorAccessService;
     let auth: AuthService;
-    const policyData = { tenantId, connectorId, actorId: actor.id, dailyTokenLimit: 1_000_000,
-      automatic: true, bulk: true, enabledSince: new Date(Date.now() - 1000) };
+    const policyData = {
+      tenantId,
+      connectorId,
+      actorId: actor.id,
+      dailyTokenLimit: 1_000_000,
+      automatic: true,
+      bulk: true,
+      enabledSince: new Date(Date.now() - 1000),
+    };
     beforeAll(async () => {
-      await prisma.authRole.create({ data: { code: role, displayName: role, tenantId, description: 'Synthetic coordinator operator', permissionsJson: actor.permissions } });
-      await prisma.authUser.create({ data: { id: actor.id, tenantId, displayName: 'Synthetic reviewer',
-        login: randomUUID(), rolesJson: [role], isActive: true } });
-      await prisma.emailConnector.create({ data: { id: connectorId, tenantId, provider: 'SMTP_IMAP', ownership: 'ORGANIZATION',
-        providerMailboxId: randomUUID(), canonicalEmail: 'fixture@example.test', lifecycle: 'ACTIVE' } });
-      await prisma.emailConnectorGrant.create({ data: { tenantId, connectorId, userId: actor.id, canRead: true } });
-      access = new (jest.requireActual('../email/email-connector-access.service').EmailConnectorAccessService)(prisma);
+      await prisma.authRole.create({
+        data: {
+          code: role,
+          displayName: role,
+          tenantId,
+          description: 'Synthetic coordinator operator',
+          permissionsJson: actor.permissions,
+        },
+      });
+      await prisma.authUser.create({
+        data: {
+          id: actor.id,
+          tenantId,
+          displayName: 'Synthetic reviewer',
+          login: randomUUID(),
+          rolesJson: [role],
+          isActive: true,
+        },
+      });
+      await prisma.emailConnector.create({
+        data: {
+          id: connectorId,
+          tenantId,
+          provider: 'SMTP_IMAP',
+          ownership: 'ORGANIZATION',
+          providerMailboxId: randomUUID(),
+          canonicalEmail: 'fixture@example.test',
+          lifecycle: 'ACTIVE',
+        },
+      });
+      await prisma.emailConnectorGrant.create({
+        data: { tenantId, connectorId, userId: actor.id, canRead: true },
+      });
+      access = new (jest.requireActual<
+        typeof import('../email/email-connector-access.service')
+      >('../email/email-connector-access.service').EmailConnectorAccessService)(
+        prisma,
+      );
     });
     beforeEach(async () => {
       process.env.INBOX_EXTRACTION_AUTOMATION = 'true';
-      await prisma.tenant.update({ where: { id: tenantId }, data: { aiEnabled: true } });
-      await prisma.emailExtractionAutomationPolicy.deleteMany({ where: { tenantId } });
+      await prisma.tenant.update({
+        where: { id: tenantId },
+        data: { aiEnabled: true },
+      });
+      await prisma.emailExtractionAutomationPolicy.deleteMany({
+        where: { tenantId },
+      });
       await prisma.emailExtractionAutomationPolicy.create({ data: policyData });
-      auth = new AuthService(prisma, {} as never, {} as never, context, {} as never, {} as never);
+      auth = new AuthService(
+        prisma,
+        {} as never,
+        {} as never,
+        context,
+        {} as never,
+        {} as never,
+      );
       await auth.reloadFromDb();
-      queue = new InboxExtractionQueueService(prisma, context, access, auth, new AuditService(prisma, context, new RequestContextService()));
+      queue = new InboxExtractionQueueService(
+        prisma,
+        context,
+        access,
+        auth,
+        new AuditService(prisma, context, new RequestContextService()),
+      );
     });
     afterAll(() => {
       if (flag === undefined) delete process.env.INBOX_EXTRACTION_AUTOMATION;
@@ -277,76 +362,185 @@ describePostgres('FEAT-066 inbox extraction PostgreSQL contract', () => {
     function automationHarness() {
       const h = harness();
       h.access.mockImplementation(access.requireThreadCapability.bind(access));
-      const worker = new InboxExtractionWorkerService(prisma, context, { isSingleCompany: true, selectedTenantId: tenantId } as never,
-        auth, access, h.service);
+      const worker = new InboxExtractionWorkerService(
+        prisma,
+        context,
+        { isSingleCompany: true, selectedTenantId: tenantId } as never,
+        auth,
+        access,
+        h.service,
+      );
       return { h, worker };
     }
     function admit(f: { threadId: string; messageId: string }) {
-      return prisma.$transaction(tx => admitExtraction(tx, tenantId, f, 'automatic'));
+      return prisma.$transaction((tx) =>
+        admitExtraction(tx, tenantId, f, 'automatic'),
+      );
     }
     function bulk(f: { threadId: string; messageId: string }) {
       const messages = [{ threadId: f.threadId, messageId: f.messageId }];
-      return context.run(tenantId, () => queue.enqueueBulk(actor, { messages }));
+      return context.run(tenantId, () =>
+        queue.enqueueBulk(actor, { messages }),
+      );
     }
     function receipt(f: { threadId: string; messageId: string }) {
-      return context.run(tenantId, () => queue.receipt(actor, f.threadId, f.messageId));
+      return context.run(tenantId, () =>
+        queue.receipt(actor, f.threadId, f.messageId),
+      );
     }
 
     it('configures through an audited compare-and-set, preserving reservations across pause/resume', async () => {
-      const admin = { ...actor, permissions: [...actor.permissions, 'settings.manage' as const] };
-      await prisma.emailExtractionAutomationPolicy.delete({ where: { tenantId } });
-      const values = { actorId: actor.id, connectorId, dailyTokenLimit: 10_000, automatic: false, bulk: true, expectedEnabledSince: null };
-      await expect(context.run(tenantId, () => queue.configure(actor, values))).rejects.toBeInstanceOf(ForbiddenException);
+      const admin = {
+        ...actor,
+        permissions: [...actor.permissions, 'settings.manage' as const],
+      };
+      await prisma.emailExtractionAutomationPolicy.delete({
+        where: { tenantId },
+      });
+      const values = {
+        actorId: actor.id,
+        connectorId,
+        dailyTokenLimit: 10_000,
+        automatic: false,
+        bulk: true,
+        expectedEnabledSince: null,
+      };
+      await expect(
+        context.run(tenantId, () => queue.configure(actor, values)),
+      ).rejects.toBeInstanceOf(ForbiddenException);
       process.env.INBOX_EXTRACTION_AUTOMATION = 'false';
-      await expect(context.run(tenantId, () => queue.configure(admin, values))).rejects.toBeInstanceOf(ForbiddenException);
+      await expect(
+        context.run(tenantId, () => queue.configure(admin, values)),
+      ).rejects.toBeInstanceOf(ForbiddenException);
       process.env.INBOX_EXTRACTION_AUTOMATION = 'true';
-      const first = await context.run(tenantId, () => queue.configure(admin, values));
-      await expect(context.run(tenantId, () => queue.configure(admin, values))).rejects.toBeInstanceOf(ConflictException);
+      const first = await context.run(tenantId, () =>
+        queue.configure(admin, values),
+      );
+      await expect(
+        context.run(tenantId, () => queue.configure(admin, values)),
+      ).rejects.toBeInstanceOf(ConflictException);
       const f = await fixture({ connectorId });
       await bulk(f);
-      await prisma.emailExtractionAutomationPolicy.update({ where: { tenantId }, data: { reservedTokens: 3500 } });
+      await prisma.emailExtractionAutomationPolicy.update({
+        where: { tenantId },
+        data: { reservedTokens: 3500 },
+      });
       await context.run(tenantId, () => queue.pause(admin));
       const { policy } = await context.run(tenantId, () => queue.policy(admin));
-      expect(policy).toMatchObject({ automatic: false, bulk: false, reservedTokens: 3500 });
+      expect(policy).toMatchObject({
+        automatic: false,
+        bulk: false,
+        reservedTokens: 3500,
+      });
       expect(await receipt(f)).toMatchObject({ status: 'cancelled' });
-      expect(policy!.enabledSince.getTime()).toBeGreaterThan(first.enabledSince.getTime());
-      await context.run(tenantId, () => queue.configure(admin, { ...values, expectedEnabledSince: policy!.enabledSince.toISOString() }));
-      expect(await bulk(f)).toMatchObject({ messages: [{ status: 'cancelled' }] });
-      expect(await prisma.authAuditEvent.count({ where: { tenantId, entityType: 'email_extraction_automation' } })).toBeGreaterThanOrEqual(3);
+      expect(policy!.enabledSince.getTime()).toBeGreaterThan(
+        first.enabledSince.getTime(),
+      );
+      await context.run(tenantId, () =>
+        queue.configure(admin, {
+          ...values,
+          expectedEnabledSince: policy!.enabledSince.toISOString(),
+        }),
+      );
+      expect(await bulk(f)).toMatchObject({
+        messages: [{ status: 'cancelled' }],
+      });
+      expect(
+        await prisma.authAuditEvent.count({
+          where: { tenantId, entityType: 'email_extraction_automation' },
+        }),
+      ).toBeGreaterThanOrEqual(3);
     });
 
     it('rolls back the whole batch on an inaccessible reference and checks the ten-message bound', async () => {
       const local = await fixture({ connectorId });
       const foreign = await fixture({ foreign: true, connectorId });
-      const refs = [local, foreign].map(({ threadId, messageId }) => ({ threadId, messageId }));
-      await expect(context.run(tenantId, () => queue.enqueueBulk(actor, { messages: refs }))).rejects.toBeInstanceOf(NotFoundException);
-      await expect(context.run(tenantId, () => queue.enqueueBulk(actor, { messages: Array.from({ length: 11 }, () => refs[0]) }))).rejects.toThrow('1 to 10');
-      expect(await prisma.emailExtractionAutomationTask.count({ where: { tenantId } })).toBe(0);
+      const refs = [local, foreign].map(({ threadId, messageId }) => ({
+        threadId,
+        messageId,
+      }));
+      await expect(
+        context.run(tenantId, () =>
+          queue.enqueueBulk(actor, { messages: refs }),
+        ),
+      ).rejects.toBeInstanceOf(NotFoundException);
+      await expect(
+        context.run(tenantId, () =>
+          queue.enqueueBulk(actor, {
+            messages: Array.from({ length: 11 }, () => refs[0]),
+          }),
+        ),
+      ).rejects.toThrow('1 to 10');
+      expect(
+        await prisma.emailExtractionAutomationTask.count({
+          where: { tenantId },
+        }),
+      ).toBe(0);
     });
 
     it('records queue saturation and permits explicit bulk recovery before any paid dispatch', async () => {
       const f = await fixture({ connectorId });
-      const messages = Array.from({ length: 50 }, () => ({ id: randomUUID(), threadId: f.threadId, direction: 'incoming', bodyText: BODY, receivedAt: new Date() }));
+      const messages = Array.from({ length: 50 }, () => ({
+        id: randomUUID(),
+        threadId: f.threadId,
+        direction: 'incoming',
+        bodyText: BODY,
+        receivedAt: new Date(),
+      }));
       await prisma.salesIntakeMessage.createMany({ data: messages });
-      await prisma.emailExtractionAutomationTask.createMany({ data: messages.map(message => ({ tenantId, messageId: message.id,
-        threadId: f.threadId, actorId: actor.id, connectorId, mode: 'automatic', bodyHash: '1'.repeat(64), sourceVersion: 'fixture' })) });
+      await prisma.emailExtractionAutomationTask.createMany({
+        data: messages.map((message) => ({
+          tenantId,
+          messageId: message.id,
+          threadId: f.threadId,
+          actorId: actor.id,
+          connectorId,
+          mode: 'automatic',
+          bodyHash: '1'.repeat(64),
+          sourceVersion: 'fixture',
+        })),
+      });
       expect(await admit(f)).toBe('queue_full');
-      expect(await receipt(f)).toMatchObject({ status: 'queue_full', reservedTokens: 0 });
-      await prisma.emailExtractionAutomationTask.updateMany({ where: { tenantId, messageId: messages[0]!.id }, data: { status: 'cancelled' } });
+      expect(await receipt(f)).toMatchObject({
+        status: 'queue_full',
+        reservedTokens: 0,
+      });
+      await prisma.emailExtractionAutomationTask.updateMany({
+        where: { tenantId, messageId: messages[0]!.id },
+        data: { status: 'cancelled' },
+      });
       expect(await admit(f)).toBe('queue_full');
       expect(await bulk(f)).toMatchObject({ messages: [{ status: 'queued' }] });
     });
 
     it('admits only on first successful ordinary seal, resumes admission after a pre-seal failure and never scans sealed history', async () => {
-      const ingest = new InboxEmailAttachmentService(prisma, context, {} as never, {} as never, {} as never);
+      const ingest = new InboxEmailAttachmentService(
+        prisma,
+        context,
+        {} as never,
+        {} as never,
+        {} as never,
+      );
       const f = await fixture({ connectorId, unsealed: true });
-      const options = { threadId: f.threadId, messageId: f.messageId, provider: 'imap' as const, connectorId,
-        providerMessageId: randomUUID(), ownerUserId: actor.id, attachments: [], ordinaryArrival: true };
+      const options = {
+        threadId: f.threadId,
+        messageId: f.messageId,
+        provider: 'imap' as const,
+        connectorId,
+        providerMessageId: randomUUID(),
+        ownerUserId: actor.id,
+        attachments: [],
+        ordinaryArrival: true,
+      };
       await context.run(tenantId, () => ingest.ingest(options));
       await context.run(tenantId, () => ingest.ingest(options));
       expect(await receipt(f)).toMatchObject({ status: 'queued' });
       const off = await fixture({ connectorId, unsealed: true });
-      const other = { ...options, threadId: off.threadId, messageId: off.messageId };
+      const other = {
+        ...options,
+        threadId: off.threadId,
+        messageId: off.messageId,
+      };
       process.env.INBOX_EXTRACTION_AUTOMATION = 'false';
       await context.run(tenantId, () => ingest.ingest(other));
       process.env.INBOX_EXTRACTION_AUTOMATION = 'true';
@@ -362,7 +556,10 @@ describePostgres('FEAT-066 inbox extraction PostgreSQL contract', () => {
       await pending.started;
       await bulk(f);
       await worker.runOne();
-      expect(await receipt(f)).toMatchObject({ status: 'existing_job', reservedTokens: 0 });
+      expect(await receipt(f)).toMatchObject({
+        status: 'existing_job',
+        reservedTokens: 0,
+      });
       pending.resolve(completion());
       await manual;
       expect((await snapshot(f.messageId)).status).toBe('completed');
@@ -373,16 +570,36 @@ describePostgres('FEAT-066 inbox extraction PostgreSQL contract', () => {
       const f = await fixture({ connectorId, receivedAt: new Date(0) });
       expect(await admit(f)).toBe('ineligible');
       process.env.INBOX_EXTRACTION_AUTOMATION = 'false';
-      expect(await bulk(f)).toMatchObject({ messages: [{ status: 'disabled' }] });
+      expect(await bulk(f)).toMatchObject({
+        messages: [{ status: 'disabled' }],
+      });
       process.env.INBOX_EXTRACTION_AUTOMATION = 'true';
-      await prisma.emailExtractionAutomationPolicy.delete({ where: { tenantId } });
-      expect(await bulk(f)).toMatchObject({ messages: [{ status: 'disabled' }] });
-      expect(await prisma.emailExtractionAutomationTask.count({ where: { tenantId } })).toBe(0);
+      await prisma.emailExtractionAutomationPolicy.delete({
+        where: { tenantId },
+      });
+      expect(await bulk(f)).toMatchObject({
+        messages: [{ status: 'disabled' }],
+      });
+      expect(
+        await prisma.emailExtractionAutomationTask.count({
+          where: { tenantId },
+        }),
+      ).toBe(0);
       await prisma.emailExtractionAutomationPolicy.create({ data: policyData });
       expect(await bulk(f)).toMatchObject({ messages: [{ status: 'queued' }] });
-      expect(await bulk(await fixture({ connectorId, direction: 'outgoing' }))).toMatchObject({ messages: [{ status: 'ineligible' }] });
-      await expect(bulk(await fixture({ connectorId, foreign: true }))).rejects.toBeInstanceOf(NotFoundException);
-      await expect(context.run(foreignTenantId, () => queue.enqueueBulk(actor, { messages: [{ threadId: f.threadId, messageId: f.messageId }] }))).rejects.toBeInstanceOf(ForbiddenException);
+      expect(
+        await bulk(await fixture({ connectorId, direction: 'outgoing' })),
+      ).toMatchObject({ messages: [{ status: 'ineligible' }] });
+      await expect(
+        bulk(await fixture({ connectorId, foreign: true })),
+      ).rejects.toBeInstanceOf(NotFoundException);
+      await expect(
+        context.run(foreignTenantId, () =>
+          queue.enqueueBulk(actor, {
+            messages: [{ threadId: f.threadId, messageId: f.messageId }],
+          }),
+        ),
+      ).rejects.toBeInstanceOf(ForbiddenException);
     });
 
     it('coalesces arrival, bulk, manual overlap and restart; charges one dispatch and only publishes advisory evidence', async () => {
@@ -390,39 +607,73 @@ describePostgres('FEAT-066 inbox extraction PostgreSQL contract', () => {
       const { h, worker } = automationHarness();
       const pending = pendingProvider(h);
       await Promise.all([admit(f), bulk(f), admit(f)]);
-      expect(await prisma.emailExtractionAutomationTask.count({ where: { tenantId } })).toBe(1);
+      expect(
+        await prisma.emailExtractionAutomationTask.count({
+          where: { tenantId },
+        }),
+      ).toBe(1);
       const run = worker.runOne();
-      await Promise.race([pending.started, run.then(async () => { throw new Error('Worker exited before dispatch: ' + JSON.stringify(await receipt(f))); })]);
+      await Promise.race([
+        pending.started,
+        run.then(async () => {
+          throw new Error(
+            'Worker exited before dispatch: ' +
+              JSON.stringify(await receipt(f)),
+          );
+        }),
+      ]);
       const restart = automationHarness();
       await restart.worker.runOne();
       expect(restart.h.provider).not.toHaveBeenCalled();
-      expect(await h.service.extractMessage(f.threadId, f.messageId, actor)).toMatchObject({ status: 'processing' });
+      expect(
+        await h.service.extractMessage(f.threadId, f.messageId, actor),
+      ).toMatchObject({ status: 'processing' });
       pending.resolve(completion());
       await run;
       const result = await receipt(f);
       expect(result).toMatchObject({ status: 'completed' });
       expect(result.reservedTokens).toBeGreaterThan(1800);
-      expect((await prisma.emailExtractionAutomationPolicy.findUniqueOrThrow({ where: { tenantId } })).reservedTokens).toBe(result.reservedTokens);
+      expect(
+        (
+          await prisma.emailExtractionAutomationPolicy.findUniqueOrThrow({
+            where: { tenantId },
+          })
+        ).reservedTokens,
+      ).toBe(result.reservedTokens);
       await bulk(f);
       await restart.worker.runOne();
       expect(h.provider).toHaveBeenCalledTimes(1);
       expect(restart.h.provider).not.toHaveBeenCalled();
       expect((await snapshot(f.messageId)).items).toHaveLength(1);
-      expect(await prisma.emailExtractionAction.count({ where: { tenantId } })).toBe(0);
+      expect(
+        await prisma.emailExtractionAction.count({ where: { tenantId } }),
+      ).toBe(0);
     });
 
     it('denies over-budget calls and uses the UTC day to reset old reservations', async () => {
       const { h, worker } = automationHarness();
       const f = await fixture({ connectorId });
       await bulk(f);
-      await prisma.emailExtractionAutomationPolicy.update({ where: { tenantId }, data: { dailyTokenLimit: 1 } });
+      await prisma.emailExtractionAutomationPolicy.update({
+        where: { tenantId },
+        data: { dailyTokenLimit: 1 },
+      });
       await worker.runOne();
-      expect(await receipt(f)).toMatchObject({ status: 'budget_denied', reservedTokens: 0 });
+      expect(await receipt(f)).toMatchObject({
+        status: 'budget_denied',
+        reservedTokens: 0,
+      });
       expect(h.provider).not.toHaveBeenCalled();
       const next = await fixture({ connectorId });
       await bulk(next);
-      await prisma.emailExtractionAutomationPolicy.update({ where: { tenantId }, data: {
-        dailyTokenLimit: 30_000, budgetDay: new Date('2001-01-01'), reservedTokens: 30_000 } });
+      await prisma.emailExtractionAutomationPolicy.update({
+        where: { tenantId },
+        data: {
+          dailyTokenLimit: 30_000,
+          budgetDay: new Date('2001-01-01'),
+          reservedTokens: 30_000,
+        },
+      });
       await worker.runOne();
       expect(await receipt(next)).toMatchObject({ status: 'completed' });
       expect(h.provider).toHaveBeenCalledTimes(1);
@@ -433,39 +684,78 @@ describePostgres('FEAT-066 inbox extraction PostgreSQL contract', () => {
       for (const target of ['grant', 'consent', 'role'] as const) {
         const f = await fixture({ connectorId });
         await bulk(f);
-        if (target === 'grant') await prisma.emailConnectorGrant.updateMany({ where: { tenantId, connectorId }, data: { isActive: false } });
-        if (target === 'consent') await prisma.tenant.update({ where: { id: tenantId }, data: { aiEnabled: false } });
-        if (target === 'role') await prisma.authUser.update({ where: { id: actor.id }, data: { rolesJson: [] } });
+        if (target === 'grant')
+          await prisma.emailConnectorGrant.updateMany({
+            where: { tenantId, connectorId },
+            data: { isActive: false },
+          });
+        if (target === 'consent')
+          await prisma.tenant.update({
+            where: { id: tenantId },
+            data: { aiEnabled: false },
+          });
+        if (target === 'role')
+          await prisma.authUser.update({
+            where: { id: actor.id },
+            data: { rolesJson: [] },
+          });
         await worker.runOne();
-        await prisma.emailConnectorGrant.updateMany({ where: { tenantId, connectorId }, data: { isActive: true } });
-        await prisma.tenant.update({ where: { id: tenantId }, data: { aiEnabled: true } });
-        await prisma.authUser.update({ where: { id: actor.id }, data: { rolesJson: [role] } });
-        expect(await receipt(f)).toMatchObject({ status: 'denied', reservedTokens: 0 });
+        await prisma.emailConnectorGrant.updateMany({
+          where: { tenantId, connectorId },
+          data: { isActive: true },
+        });
+        await prisma.tenant.update({
+          where: { id: tenantId },
+          data: { aiEnabled: true },
+        });
+        await prisma.authUser.update({
+          where: { id: actor.id },
+          data: { rolesJson: [role] },
+        });
+        expect(await receipt(f)).toMatchObject({
+          status: 'denied',
+          reservedTokens: 0,
+        });
       }
       expect(h.provider).not.toHaveBeenCalled();
     });
 
-    it.each(['expired', 'pause'] as const)('fences delayed completion after %s and preserves uncertain spend', async loss => {
-      const f = await fixture({ connectorId });
-      const { h, worker } = automationHarness();
-      const pending = pendingProvider(h);
-      await bulk(f);
-      const run = worker.runOne();
-      await Promise.race([pending.started, run.then(async () => { throw new Error('Worker exited before dispatch: ' + JSON.stringify(await receipt(f))); })]);
-      if (loss === 'expired') {
-        await prisma.$executeRaw`UPDATE email_extraction_automation_tasks SET "leaseUntil" = clock_timestamp()
+    it.each(['expired', 'pause'] as const)(
+      'fences delayed completion after %s and preserves uncertain spend',
+      async (loss) => {
+        const f = await fixture({ connectorId });
+        const { h, worker } = automationHarness();
+        const pending = pendingProvider(h);
+        await bulk(f);
+        const run = worker.runOne();
+        await Promise.race([
+          pending.started,
+          run.then(async () => {
+            throw new Error(
+              'Worker exited before dispatch: ' +
+                JSON.stringify(await receipt(f)),
+            );
+          }),
+        ]);
+        if (loss === 'expired') {
+          await prisma.$executeRaw`UPDATE email_extraction_automation_tasks SET "leaseUntil" = clock_timestamp()
           WHERE "tenantId" = ${tenantId} AND "messageId" = ${f.messageId}::uuid`;
-        await automationHarness().worker.runOne();
-      } else {
-        await context.run(tenantId, () => queue.pause({ ...actor, permissions: ['settings.manage'] }));
-      }
-      pending.resolve(completion());
-      await run;
-      expect(await receipt(f)).toMatchObject({ status: loss === 'expired' ? 'interrupted' : 'cancelled' });
-      expect((await receipt(f)).reservedTokens).toBeGreaterThan(0);
-      expect((await snapshot(f.messageId)).items).toHaveLength(0);
-      expect(h.provider).toHaveBeenCalledTimes(1);
-    });
+          await automationHarness().worker.runOne();
+        } else {
+          await context.run(tenantId, () =>
+            queue.pause({ ...actor, permissions: ['settings.manage'] }),
+          );
+        }
+        pending.resolve(completion());
+        await run;
+        expect(await receipt(f)).toMatchObject({
+          status: loss === 'expired' ? 'interrupted' : 'cancelled',
+        });
+        expect((await receipt(f)).reservedTokens).toBeGreaterThan(0);
+        expect((await snapshot(f.messageId)).items).toHaveLength(0);
+        expect(h.provider).toHaveBeenCalledTimes(1);
+      },
+    );
   });
 
   async function expectLost(result: Promise<unknown>) {
@@ -480,92 +770,281 @@ describePostgres('FEAT-066 inbox extraction PostgreSQL contract', () => {
   }
 
   async function fuzzyCatalog() {
-    return prisma.catalogProduct.create({ data: { tenantId, internalCode: randomUUID(), defaultName: BODY, description: BODY, baseUomCode: 'pcs' } });
+    return prisma.catalogProduct.create({
+      data: {
+        tenantId,
+        internalCode: randomUUID(),
+        defaultName: BODY,
+        description: BODY,
+        baseUomCode: 'pcs',
+      },
+    });
   }
   function ranking(request: { messages: Array<{ content: string }> }) {
-    const payload = JSON.parse(request.messages[1]!.content) as { groups: Array<{ groupId: string; candidates: Array<{ id: string }> }> };
-    return { id: 'rerank-response', choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ groups: payload.groups.map((group) => ({ groupId: group.groupId, ranking: group.candidates.map((candidate, index) => ({ candidateId: candidate.id, rank: index + 1 })) })) }) } }] };
+    const payload = JSON.parse(request.messages[1]!.content) as {
+      groups: Array<{ groupId: string; candidates: Array<{ id: string }> }>;
+    };
+    return {
+      id: 'rerank-response',
+      choices: [
+        {
+          finish_reason: 'stop',
+          message: {
+            content: JSON.stringify({
+              groups: payload.groups.map((group) => ({
+                groupId: group.groupId,
+                ranking: group.candidates.map((candidate, index) => ({
+                  candidateId: candidate.id,
+                  rank: index + 1,
+                })),
+              })),
+            }),
+          },
+        },
+      ],
+    };
   }
   function pendingRerank(h: ReturnType<typeof harness>) {
     const started = deferred<{ messages: Array<{ content: string }> }>();
     const response = deferred<ReturnType<typeof ranking>>();
     h.provider.mockResolvedValueOnce(completion('WINNER', false, BODY));
-    h.provider.mockImplementationOnce((request) => { started.resolve(request); return response.promise; });
+    h.provider.mockImplementationOnce(
+      (request: { messages: Array<{ content: string }> }) => {
+        started.resolve(request);
+        return response.promise;
+      },
+    );
     return { started: started.promise, response };
   }
-  it.each(['success', 'failure'] as const)('U4 real PG old rerank %s loses to a completed successor without changing any receipt or item ID', async (outcome) => {
-    const product = await fuzzyCatalog();
-    try {
-      const f = await fixture();
-      const h = harness();
-      const paused = pendingRerank(h);
-      const old = h.service.extractMessage(f.threadId, f.messageId, actor, { rerank: true }).catch((error: unknown) => error);
-      const request = await paused.started;
-      await expire(f.messageId);
-      await harness().service.extractMessage(f.threadId, f.messageId, actor);
-      const before = await snapshot(f.messageId);
-      expect(before.sourceSnapshotJson).toMatchObject({ matching: { matcherVersion: 'inbox-candidates-v1', sender: { senderHash: createHash('sha256').update('buyer@example.com').digest('hex') } } });
-      if (outcome === 'success') paused.response.resolve(ranking(request));
-      else paused.response.reject(new Error('synthetic lost provider acknowledgement'));
-      await expectLost(old);
-      expect(await snapshot(f.messageId)).toEqual(before);
-      expect(h.provider).toHaveBeenCalledTimes(2);
-    } finally { await prisma.catalogProduct.delete({ where: { id: product.id } }); }
-  });
+  it.each(['success', 'failure'] as const)(
+    'U4 real PG old rerank %s loses to a completed successor without changing any receipt or item ID',
+    async (outcome) => {
+      const product = await fuzzyCatalog();
+      try {
+        const f = await fixture();
+        const h = harness();
+        const paused = pendingRerank(h);
+        const old = h.service
+          .extractMessage(f.threadId, f.messageId, actor, { rerank: true })
+          .catch((error: unknown) => error);
+        const request = await paused.started;
+        await expire(f.messageId);
+        await harness().service.extractMessage(f.threadId, f.messageId, actor);
+        const before = await snapshot(f.messageId);
+        expect(before.sourceSnapshotJson).toMatchObject({
+          matching: {
+            matcherVersion: 'inbox-candidates-v1',
+            sender: {
+              senderHash: createHash('sha256')
+                .update('buyer@example.com')
+                .digest('hex'),
+            },
+          },
+        });
+        if (outcome === 'success') paused.response.resolve(ranking(request));
+        else
+          paused.response.reject(
+            new Error('synthetic lost provider acknowledgement'),
+          );
+        await expectLost(old);
+        expect(await snapshot(f.messageId)).toEqual(before);
+        expect(h.provider).toHaveBeenCalledTimes(2);
+      } finally {
+        await prisma.catalogProduct.delete({ where: { id: product.id } });
+      }
+    },
+  );
   it('U4 real PG preserves applied policy during rerank, exposes staleness, and completed rerank reuse pays zero', async () => {
     const product = await fuzzyCatalog();
     try {
       const f = await fixture();
       const h = harness();
       const paused = pendingRerank(h);
-      const run = h.service.extractMessage(f.threadId, f.messageId, actor, { rerank: true });
+      const run = h.service.extractMessage(f.threadId, f.messageId, actor, {
+        rerank: true,
+      });
       const request = await paused.started;
-      const applied = await new EmailExtractionSettingsService(prisma, { getTenantId: () => tenantId } as never, {} as never).getPolicy(actor);
-      await prisma.systemSettings.upsert({ where: { tenantId_key: { tenantId, key: 'inbox.extraction.matching' } }, create: { tenantId, key: 'inbox.extraction.matching', value: JSON.stringify({ schemaVersion: 1, revision: 1, confidenceThreshold: 0.99, falseSkuPatterns: ['private'] }) }, update: { value: JSON.stringify({ schemaVersion: 1, revision: 1, confidenceThreshold: 0.99, falseSkuPatterns: ['private'] }) } });
+      const applied = await new EmailExtractionSettingsService(
+        prisma,
+        { getTenantId: () => tenantId } as never,
+        {} as never,
+      ).getPolicy(actor);
+      await prisma.systemSettings.upsert({
+        where: { tenantId_key: { tenantId, key: 'inbox.extraction.matching' } },
+        create: {
+          tenantId,
+          key: 'inbox.extraction.matching',
+          value: JSON.stringify({
+            schemaVersion: 1,
+            revision: 1,
+            confidenceThreshold: 0.99,
+            falseSkuPatterns: ['private'],
+          }),
+        },
+        update: {
+          value: JSON.stringify({
+            schemaVersion: 1,
+            revision: 1,
+            confidenceThreshold: 0.99,
+            falseSkuPatterns: ['private'],
+          }),
+        },
+      });
       paused.response.resolve(ranking(request));
       const first = await run;
-      expect(first).toMatchObject({ canRefreshMatching: true, matching: { policy: { policyHash: applied.policyHash }, staleness: { status: 'stale', reasons: ['policy_changed'] }, rerank: { status: 'succeeded', dispatched: true, usage: { status: 'unknown', inputTokens: null, outputTokens: null }, estimatedCostUsd: null } } });
+      expect(first).toMatchObject({
+        canRefreshMatching: true,
+        matching: {
+          policy: { policyHash: applied.policyHash },
+          staleness: { status: 'stale', reasons: ['policy_changed'] },
+          rerank: {
+            status: 'succeeded',
+            dispatched: true,
+            usage: { status: 'unknown', inputTokens: null, outputTokens: null },
+            estimatedCostUsd: null,
+          },
+        },
+      });
       const before = await snapshot(f.messageId);
-      expect(await h.service.getExtraction(f.threadId, f.messageId, actor)).toEqual(first);
-      expect(await h.service.extractMessage(f.threadId, f.messageId, actor, { rerank: true })).toEqual(first);
+      expect(
+        await h.service.getExtraction(f.threadId, f.messageId, actor),
+      ).toEqual(first);
+      expect(
+        await h.service.extractMessage(f.threadId, f.messageId, actor, {
+          rerank: true,
+        }),
+      ).toEqual(first);
       expect(await snapshot(f.messageId)).toEqual(before);
       expect(h.provider).toHaveBeenCalledTimes(2);
       expect(JSON.stringify(first)).not.toContain('private');
     } finally {
-      await prisma.systemSettings.deleteMany({ where: { tenantId, key: 'inbox.extraction.matching' } });
+      await prisma.systemSettings.deleteMany({
+        where: { tenantId, key: 'inbox.extraction.matching' },
+      });
       await prisma.catalogProduct.delete({ where: { id: product.id } });
     }
   });
   it('U4 real PG reprojects saved CRM permission, tenant, manager and contact activity on GET and reused POST', async () => {
-    const company = await prisma.crmCompany.create({ data: { tenantId, legalName: 'Synthetic company', displayName: 'Secret sender company', managerUserId: actor.id } });
-    const contact = await prisma.crmContact.create({ data: { companyId: company.id, fullName: 'Secret sender contact', email: 'buyer@example.com' } });
-    const foreign = await prisma.crmCompany.create({ data: { tenantId: foreignTenantId, legalName: 'Foreign', displayName: 'Foreign sender company' } });
-    await prisma.crmContact.create({ data: { companyId: foreign.id, fullName: 'Foreign contact', email: 'buyer@example.com' } });
+    const company = await prisma.crmCompany.create({
+      data: {
+        tenantId,
+        legalName: 'Synthetic company',
+        displayName: 'Secret sender company',
+        managerUserId: actor.id,
+      },
+    });
+    const contact = await prisma.crmContact.create({
+      data: {
+        companyId: company.id,
+        fullName: 'Secret sender contact',
+        email: 'buyer@example.com',
+      },
+    });
+    const foreign = await prisma.crmCompany.create({
+      data: {
+        tenantId: foreignTenantId,
+        legalName: 'Foreign',
+        displayName: 'Foreign sender company',
+      },
+    });
+    await prisma.crmContact.create({
+      data: {
+        companyId: foreign.id,
+        fullName: 'Foreign contact',
+        email: 'buyer@example.com',
+      },
+    });
     try {
-      const admin = { ...actor, roles: ['system_admin'], permissions: [...actor.permissions, 'companies.read'] } as AuthUser;
+      const admin = {
+        ...actor,
+        roles: ['system_admin'],
+        permissions: [...actor.permissions, 'companies.read'],
+      } as AuthUser;
       const f = await fixture();
       const h = harness();
-      const first = await h.service.extractMessage(f.threadId, f.messageId, admin);
-      expect(first).toMatchObject({ matching: { sender: { status: 'matched', candidates: [{ companyId: company.id, contactId: contact.id }] } } });
+      const first = await h.service.extractMessage(
+        f.threadId,
+        f.messageId,
+        admin,
+      );
+      expect(first).toMatchObject({
+        matching: {
+          sender: {
+            status: 'matched',
+            candidates: [{ companyId: company.id, contactId: contact.id }],
+          },
+        },
+      });
       expect(JSON.stringify(first)).not.toContain(foreign.id);
-      const restricted = { ...admin, roles: ['sales_manager'], id: randomUUID() };
+      const restricted = {
+        ...admin,
+        roles: ['sales_manager'],
+        id: randomUUID(),
+      };
       for (const reader of [actor, restricted]) {
-        const get = await h.service.getExtraction(f.threadId, f.messageId, reader);
-        const post = await h.service.extractMessage(f.threadId, f.messageId, reader, { rerank: true });
+        const get = await h.service.getExtraction(
+          f.threadId,
+          f.messageId,
+          reader,
+        );
+        const post = await h.service.extractMessage(
+          f.threadId,
+          f.messageId,
+          reader,
+          { rerank: true },
+        );
         expect(post).toEqual(get);
         expect(JSON.stringify(get)).not.toMatch(/Secret sender|Foreign sender/);
         expect(JSON.stringify(get)).not.toContain(company.id);
         expect(JSON.stringify(get)).not.toContain(contact.id);
       }
-      await prisma.crmCompany.update({ where: { id: company.id }, data: { managerUserId: randomUUID() } });
-      expect((await h.service.getExtraction(f.threadId, f.messageId, { ...admin, roles: ['sales_manager'] })).matching.sender).toMatchObject({ status: 'unknown', candidates: [] });
-      await prisma.crmContact.update({ where: { id: contact.id }, data: { isActive: false } });
-      expect((await h.service.getExtraction(f.threadId, f.messageId, admin)).matching.sender).toMatchObject({ status: 'unknown', candidates: [] });
+      await prisma.crmCompany.update({
+        where: { id: company.id },
+        data: { managerUserId: randomUUID() },
+      });
+      expect(
+        await h.service.getExtraction(f.threadId, f.messageId, {
+          ...admin,
+          roles: ['sales_manager'],
+        }),
+      ).toMatchObject({
+        matching: { sender: { status: 'unknown', candidates: [] } },
+      });
+      await prisma.crmContact.update({
+        where: { id: contact.id },
+        data: { isActive: false },
+      });
+      expect(
+        await h.service.getExtraction(f.threadId, f.messageId, admin),
+      ).toMatchObject({
+        matching: { sender: { status: 'unknown', candidates: [] } },
+      });
       expect(h.provider).toHaveBeenCalledTimes(1);
       const unevaluated = await fixture();
-      await h.service.extractMessage(unevaluated.threadId, unevaluated.messageId, actor);
-      expect((await h.service.getExtraction(unevaluated.threadId, unevaluated.messageId, admin)).matching.sender).toMatchObject({ status: 'not_evaluated', reason: 'companies_permission_required' });
-    } finally { await prisma.crmCompany.deleteMany({ where: { id: { in: [company.id, foreign.id] } } }); }
+      await h.service.extractMessage(
+        unevaluated.threadId,
+        unevaluated.messageId,
+        actor,
+      );
+      expect(
+        await h.service.getExtraction(
+          unevaluated.threadId,
+          unevaluated.messageId,
+          admin,
+        ),
+      ).toMatchObject({
+        matching: {
+          sender: {
+            status: 'not_evaluated',
+            reason: 'companies_permission_required',
+          },
+        },
+      });
+    } finally {
+      await prisma.crmCompany.deleteMany({
+        where: { id: { in: [company.id, foreign.id] } },
+      });
+    }
   });
   it('U4 real PG sender drift under the final message lock refuses all publication without changing source-hash compatibility', async () => {
     const product = await fuzzyCatalog();
@@ -573,19 +1052,46 @@ describePostgres('FEAT-066 inbox extraction PostgreSQL contract', () => {
       const f = await fixture();
       const h = harness();
       const paused = pendingRerank(h);
-      const run = h.service.extractMessage(f.threadId, f.messageId, actor, { rerank: true }).catch((error: unknown) => error);
+      const run = h.service
+        .extractMessage(f.threadId, f.messageId, actor, { rerank: true })
+        .catch((error: unknown) => error);
       const request = await paused.started;
       const before = await snapshot(f.messageId);
-      await prisma.salesIntakeMessage.update({ where: { id: f.messageId }, data: { senderText: 'changed@example.com' } });
+      await prisma.salesIntakeMessage.update({
+        where: { id: f.messageId },
+        data: { senderText: 'changed@example.com' },
+      });
       paused.response.resolve(ranking(request));
-      expect(await run).toMatchObject({ status: 409, response: { code: 'EMAIL_EXTRACTION_SOURCE_CHANGED' } });
+      expect(await run).toMatchObject({
+        status: 409,
+        response: { code: 'EMAIL_EXTRACTION_SOURCE_CHANGED' },
+      });
       expect(await snapshot(f.messageId)).toEqual(before);
       await expire(f.messageId);
-      const winner = await harness().service.extractMessage(f.threadId, f.messageId, actor);
-      await prisma.salesIntakeMessage.update({ where: { id: f.messageId }, data: { senderText: 'third@example.com' } });
-      const read = await h.service.getExtraction(f.threadId, f.messageId, { ...actor, permissions: [...actor.permissions, 'companies.read'] });
-      expect(read).toMatchObject({ status: 'completed', currentSourceHash: winner.currentSourceHash, canRefreshMatching: true, matching: { sender: { status: 'unavailable', reason: 'sender_changed' } } });
-    } finally { await prisma.catalogProduct.delete({ where: { id: product.id } }); }
+      const winner = await harness().service.extractMessage(
+        f.threadId,
+        f.messageId,
+        actor,
+      );
+      await prisma.salesIntakeMessage.update({
+        where: { id: f.messageId },
+        data: { senderText: 'third@example.com' },
+      });
+      const read = await h.service.getExtraction(f.threadId, f.messageId, {
+        ...actor,
+        permissions: [...actor.permissions, 'companies.read'],
+      });
+      expect(read).toMatchObject({
+        status: 'completed',
+        currentSourceHash: winner.currentSourceHash,
+        canRefreshMatching: true,
+        matching: {
+          sender: { status: 'unavailable', reason: 'sender_changed' },
+        },
+      });
+    } finally {
+      await prisma.catalogProduct.delete({ where: { id: product.id } });
+    }
   });
 
   it.each(['success', 'error'] as const)(
@@ -706,7 +1212,12 @@ describePostgres('FEAT-066 inbox extraction PostgreSQL contract', () => {
       });
       const before = await snapshot(f.messageId);
       const binary = jest.spyOn(h.sources, 'prepare');
-      await h.service.extractMessage(f.threadId, f.messageId, actor, state === 'completed' ? { rerank: true } : undefined);
+      await h.service.extractMessage(
+        f.threadId,
+        f.messageId,
+        actor,
+        state === 'completed' ? { rerank: true } : undefined,
+      );
       if (state === 'fresh' || state === 'completed') {
         expect(h.provider).not.toHaveBeenCalled();
         expect(binary).not.toHaveBeenCalled();
@@ -728,7 +1239,7 @@ describePostgres('FEAT-066 inbox extraction PostgreSQL contract', () => {
     afterCommit?: () => void,
   ) {
     return new Proxy(prisma, {
-      get(target, key) {
+      get(target, key): unknown {
         if (key === '$transaction')
           return async (
             work: (tx: Prisma.TransactionClient) => Promise<unknown>,
@@ -756,7 +1267,7 @@ describePostgres('FEAT-066 inbox extraction PostgreSQL contract', () => {
     const client = withTransaction(
       (tx) =>
         new Proxy(tx, {
-          get(target, key) {
+          get(target, key): unknown {
             if (key !== 'emailExtractionJob') return Reflect.get(target, key);
             return {
               ...target.emailExtractionJob,
@@ -803,7 +1314,7 @@ describePostgres('FEAT-066 inbox extraction PostgreSQL contract', () => {
       withTransaction(
         (tx) =>
           new Proxy(tx, {
-            get(target, key) {
+            get(target, key): unknown {
               if (key !== 'emailExtractedItem') return Reflect.get(target, key);
               return {
                 ...target.emailExtractedItem,
@@ -811,9 +1322,28 @@ describePostgres('FEAT-066 inbox extraction PostgreSQL contract', () => {
                   args: Prisma.EmailExtractedItemCreateManyArgs,
                 ) => {
                   await target.emailExtractedItem.createMany(args);
-                  const terminal = await tx.emailExtractionJob.findUniqueOrThrow({ where: { id: legacy.id } });
-                  expect(terminal.sourceSnapshotJson).toMatchObject({ matching: { matcherVersion: 'inbox-candidates-v1', policyStatus: 'applied', rerank: { status: 'not_requested' } } });
-                  expect(args.data).toEqual(expect.arrayContaining([expect.objectContaining({ matchCandidatesJson: expect.objectContaining({ schemaVersion: 1, matcherVersion: 'inbox-candidates-v1', matching: expect.any(Object) }) })]));
+                  const terminal =
+                    await tx.emailExtractionJob.findUniqueOrThrow({
+                      where: { id: legacy.id },
+                    });
+                  expect(terminal.sourceSnapshotJson).toMatchObject({
+                    matching: {
+                      matcherVersion: 'inbox-candidates-v1',
+                      policyStatus: 'applied',
+                      rerank: { status: 'not_requested' },
+                    },
+                  });
+                  expect(args.data).toEqual(
+                    expect.arrayContaining([
+                      expect.objectContaining({
+                        matchCandidatesJson: expect.objectContaining({
+                          schemaVersion: 1,
+                          matcherVersion: 'inbox-candidates-v1',
+                          matching: expect.any(Object) as unknown,
+                        }) as unknown,
+                      }),
+                    ]),
+                  );
                   throw new Error('synthetic insert failure');
                 },
               };
@@ -845,12 +1375,12 @@ describePostgres('FEAT-066 inbox extraction PostgreSQL contract', () => {
         withTransaction(
           (tx) =>
             new Proxy(tx, {
-              get(target, key) {
+              get(target, key): unknown {
                 if (key !== 'emailExtractionJob')
                   return Reflect.get(target, key);
                 return {
                   ...target.emailExtractionJob,
-                  updateMany: async () => ({ count: 0 }),
+                  updateMany: () => Promise.resolve({ count: 0 }),
                 };
               },
             }),
@@ -889,7 +1419,10 @@ describePostgres('FEAT-066 inbox extraction PostgreSQL contract', () => {
       await tx.$executeRaw`UPDATE email_extraction_jobs SET "leaseUntil" = clock_timestamp() + interval '200 milliseconds' WHERE "tenantId" = ${tenantId} AND "messageId" = ${f.messageId}::uuid`;
       before = await tx.emailExtractionJob.findFirstOrThrow({
         where: { tenantId, messageId: f.messageId },
-        include: { items: { orderBy: { ordinal: 'asc' } }, reviews: { orderBy: { generation: 'asc' } } },
+        include: {
+          items: { orderBy: { ordinal: 'asc' } },
+          reviews: { orderBy: { generation: 'asc' } },
+        },
       });
       await tx.$queryRaw`SELECT 1 AS slept FROM pg_sleep(0.25)`;
     });
@@ -923,7 +1456,7 @@ describePostgres('FEAT-066 inbox extraction PostgreSQL contract', () => {
       withTransaction(
         (tx) =>
           new Proxy(tx, {
-            get(target, key) {
+            get(target, key): unknown {
               if (key !== 'emailExtractedItem') return Reflect.get(target, key);
               return {
                 ...target.emailExtractedItem,
@@ -1034,26 +1567,67 @@ describePostgres('FEAT-066 inbox extraction PostgreSQL contract', () => {
     const product = await fuzzyCatalog();
     try {
       const f = await fixture();
-      const h = harness(withTransaction((tx) => tx, () => { throw new Error('synthetic lost rerank commit acknowledgement'); }));
+      const h = harness(
+        withTransaction(
+          (tx) => tx,
+          () => {
+            throw new Error('synthetic lost rerank commit acknowledgement');
+          },
+        ),
+      );
       const paused = pendingRerank(h);
-      const run = h.service.extractMessage(f.threadId, f.messageId, actor, { rerank: true }).catch((error: unknown) => error);
+      const run = h.service
+        .extractMessage(f.threadId, f.messageId, actor, { rerank: true })
+        .catch((error: unknown) => error);
       const request = await paused.started;
       paused.response.resolve(ranking(request));
-      expect(await run).toEqual(new Error('synthetic lost rerank commit acknowledgement'));
+      expect(await run).toEqual(
+        new Error('synthetic lost rerank commit acknowledgement'),
+      );
       const before = await snapshot(f.messageId);
-      expect(before).toMatchObject({ status: 'completed', sourceSnapshotJson: { matching: { rerank: { status: 'succeeded', dispatched: true, usage: { status: 'unknown', inputTokens: null, outputTokens: null }, estimatedCostUsd: null } } } });
-      const read = await h.service.getExtraction(f.threadId, f.messageId, actor);
-      expect(await h.service.extractMessage(f.threadId, f.messageId, actor, { rerank: true })).toEqual(read);
-      expect(read.items.map((item) => item.id)).toEqual(before.items.map((item) => item.id));
+      expect(before).toMatchObject({
+        status: 'completed',
+        sourceSnapshotJson: {
+          matching: {
+            rerank: {
+              status: 'succeeded',
+              dispatched: true,
+              usage: {
+                status: 'unknown',
+                inputTokens: null,
+                outputTokens: null,
+              },
+              estimatedCostUsd: null,
+            },
+          },
+        },
+      });
+      const read = await h.service.getExtraction(
+        f.threadId,
+        f.messageId,
+        actor,
+      );
+      expect(
+        await h.service.extractMessage(f.threadId, f.messageId, actor, {
+          rerank: true,
+        }),
+      ).toEqual(read);
+      expect(read.items.map((item) => item.id)).toEqual(
+        before.items.map((item) => item.id),
+      );
       expect(await snapshot(f.messageId)).toEqual(before);
       expect(h.provider).toHaveBeenCalledTimes(2);
-    } finally { await prisma.catalogProduct.delete({ where: { id: product.id } }); }
+    } finally {
+      await prisma.catalogProduct.delete({ where: { id: product.id } });
+    }
   });
 
   it('propagates catalog persistence errors without marking an owned job failed', async () => {
     const f = await fixture();
     const h = harness();
-    jest.spyOn(h.products, 'matchItems').mockRejectedValueOnce(new Error('synthetic catalog failure'));
+    jest
+      .spyOn(h.products, 'matchItems')
+      .mockRejectedValueOnce(new Error('synthetic catalog failure'));
     await expect(
       h.service.extractMessage(f.threadId, f.messageId, actor),
     ).rejects.toThrow('synthetic catalog failure');

@@ -1,4 +1,6 @@
+import type { SupplierPriceSchedule } from '../procurement/supplier-price-tiers';
 export interface ColumnMapping {
+  priceTiers?: { layout: 'columns' | 'rows'; mode: SupplierPriceSchedule['mode']; columns: { quantity: string; price: string }[] };
   supplierCode: string | null;
   productName: string | null;
   unitPrice: string | null;
@@ -12,6 +14,7 @@ export interface ColumnMapping {
 }
 
 export interface ParsedPriceRow {
+  priceSchedule?: SupplierPriceSchedule;
   rowNumber: number;
   supplierCode: string;
   productName: string;
@@ -31,6 +34,7 @@ export interface ParseResult {
 }
 
 export interface UnmatchedItem {
+  priceSchedule?: SupplierPriceSchedule;
   id: string;
   rowNumber: number;
   supplierCode: string;
@@ -42,6 +46,7 @@ export interface UnmatchedItem {
 }
 
 export interface LegacyUnmatchedItem {
+  priceSchedule?: SupplierPriceSchedule;
   id?: string;
   rowNumber?: number;
   supplierCode: string;
@@ -106,6 +111,8 @@ export interface CreateAndMatchUnmatchedItemBody {
 }
 
 export interface LinePriceItem {
+  supplierCompanyId: string;
+  priceSchedule?: SupplierPriceSchedule | null;
   productId: string;
   lastKnownPrice: string | null;
   lastPriceCurrencyCode: string | null;

@@ -26,7 +26,9 @@ describe('communication policy editor', () => {
   });
 
   function setup(policies: CommunicationPolicyRecord[], response: (sent: Record<string, unknown>) => Response) {
-    const fetcher = jest.fn().mockImplementation(async (_url: string, init?: RequestInit) => response(JSON.parse(String(init?.body ?? '{}'))));
+    const fetcher = jest.fn().mockImplementation(async (url: string, init?: RequestInit) => url === '/api/proxy/roles'
+      ? jsonResponse({ items: [{ code: 'sales_manager', displayName: 'Sales manager' }, { code: 'director', displayName: 'Director' }] })
+      : response(JSON.parse(String(init?.body ?? '{}'))));
     global.fetch = fetcher as never;
     render(<CommunicationPolicyEditor locale="en" initialPolicies={policies} />);
     return fetcher;
@@ -49,12 +51,13 @@ describe('communication policy editor', () => {
     expect(within(rows()[0] as HTMLElement).getAllByRole('cell')[0]?.textContent).toBe('*');
   });
 
-  it('sends the whole role/channel/action/risk/mode matrix the operator picked, with the role trimmed', async () => {
+  it('sends the whole role/channel/action/risk/mode matrix the operator picked, with the selected role code', async () => {
     const fetcher = setup([], () => jsonResponse({ id: 'policy-new' }));
 
     const role = screen.getByLabelText(copy.policyRole);
     await user.clear(role);
-    await user.type(role, '  sales_manager  ');
+    await user.type(role, 'manager');
+    await user.click(await screen.findByRole('option', { name: /Sales manager/ }));
     await user.selectOptions(screen.getByLabelText(copy.policyChannel), 'telegram');
     await user.selectOptions(screen.getByLabelText(copy.policyAction), 'alert');
     await user.selectOptions(screen.getByLabelText(copy.policyRisk), 'urgent');
@@ -91,10 +94,11 @@ describe('communication policy editor', () => {
     const role = screen.getByLabelText(copy.policyRole);
     await user.clear(role);
     await user.type(role, 'director');
+    await user.click(await screen.findByRole('option', { name: /Director/ }));
     await save();
 
     expect((await screen.findByRole('alert')).textContent).toBe(copy.policySaveError);
-    expect((role as HTMLInputElement).value).toBe('director');
+    expect((role as HTMLInputElement).value).toBe('Director');
     expect((screen.getByRole('button', { name: copy.policySave }) as HTMLButtonElement).disabled).toBe(false);
   });
 });

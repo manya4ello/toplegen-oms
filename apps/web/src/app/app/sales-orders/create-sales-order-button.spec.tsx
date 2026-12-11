@@ -37,11 +37,20 @@ describe('direct customer order form', () => {
   // The order is posted to `answer`; the customer and owner pickers are fed by the form's own list requests.
   function server(answer: (attempt: number) => Promise<Response> = async () => json({ order: canonical }, 201)) {
     global.fetch = jest.fn(async (url: string, init?: RequestInit) => {
+      if (url.startsWith('/api/proxy/quotations?')) {
+        const params = new URL(url, 'http://localhost').searchParams;
+        expect(params.get('status')).toBe('accepted');
+        return json({ items: params.get('q') === 'Later' ? [{ id: 'quote-201', quotationNo: 'Q-Later-201', requesterCompanyName: 'Atlas Industrial' }] : [] });
+      }
+      if (url.startsWith('/api/proxy/products?')) {
+        const params = new URL(url, 'http://localhost').searchParams;
+        return json({ items: params.get('q') === 'SKU-202' ? [{ id: 'product-202', defaultName: 'Fixture cutter', internalCode: 'SKU-202' }] : [] });
+      }
       if (url.startsWith('/api/proxy/companies')) return json({ items: [{ id: customerId, displayName: 'Atlas Industrial' }] });
       if (url.startsWith('/api/proxy/tasks/assignees')) return json({ items: [{ id: ownerId, displayName: 'Sales Manager', login: 'sales' }] });
       if (url === '/api/proxy/attachments/upload') { uploads += 1; return json({ id: 'file-1' }, 201); }
       if (init?.method !== 'POST') return json({ items: [] });
-      keys.push((init.headers as Record<string, string>)['Idempotency-Key']!);
+      if (url === '/api/proxy/sales-orders') keys.push((init.headers as Record<string, string>)['Idempotency-Key']!);
       return answer(keys.length);
     }) as never;
   }
@@ -79,6 +88,30 @@ describe('direct customer order form', () => {
     expect(line(copy.unitPrice).value).toBe('2787');
     expect(screen.getAllByText('USD 5,574.00')).toHaveLength(2); // line amount and order total
     expect(submit().disabled).toBe(false);
+  });
+
+  it('submits the chosen accepted quotation found by a partial number', async () => {
+    server();
+    render(<CreateSalesOrderButton defaultCurrency="USD" activeCurrencies={['USD']} />);
+    await user.click(screen.getByRole('button', { name: copy.button }));
+    await user.type(screen.getByRole('combobox', { name: new RegExp(copy.acceptedQuotation) }), 'Later');
+    await screen.findByRole('option', { name: /Q-Later-201/ });
+    await user.keyboard('{ArrowDown}{Enter}');
+    await user.click(submit());
+    await waitFor(() => expect(push).toHaveBeenCalledWith('/app/sales-orders/order-1'));
+    expect(global.fetch).toHaveBeenCalledWith('/api/proxy/sales-orders/from-quotation/quote-201', expect.objectContaining({ method: 'POST' }));
+  });
+
+  it('submits a direct order with the chosen customer and catalog product IDs', async () => {
+    server();
+    await fillOrder();
+    await user.type(screen.getByRole('combobox', { name: copy.productPlaceholder + ' 1' }), 'SKU-202');
+    await screen.findByRole('option', { name: /Fixture cutter/ });
+    await user.keyboard('{ArrowDown}{Enter}');
+    await user.click(submit());
+    await waitFor(() => expect(push).toHaveBeenCalledWith('/app/sales-orders/order-1'));
+    const request = jest.mocked(global.fetch).mock.calls.find(([path]) => path === '/api/proxy/sales-orders');
+    expect(JSON.parse(String(request?.[1]?.body))).toMatchObject({ customerCompanyId: customerId, lines: [{ productId: 'product-202' }] });
   });
 
   it('cannot be submitted while the order total is zero', async () => {

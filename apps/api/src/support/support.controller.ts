@@ -49,12 +49,14 @@ export class SupportTenantController {
     @CurrentUser() actor: AuthUser,
     @Query('status') status?: string,
     @Query('sort') sort?: string,
+    @Query('q') q?: string,
   ) {
     const result = await this.support.listTickets(
       {
         tenantId: this.tenantContext.getTenantId(),
         createdById: actor.id,
         status,
+        q,
       },
       actor.id,
       'tenant',

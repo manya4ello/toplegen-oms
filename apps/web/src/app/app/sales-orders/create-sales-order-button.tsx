@@ -1,5 +1,7 @@
 'use client';
 
+import { DirectoryField, DeliveryTermsField } from '@/components/directory-field';
+
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { AutocompleteSelect } from '@/components/autocomplete-select';
@@ -22,28 +24,10 @@ import {
 } from './create-sales-order-model';
 import { SalesOrderDuplicateNotice } from './sales-order-duplicate-notice';
 
-interface QuotationOption {
-  id: string;
-  quotationNo: string;
-  requesterCompanyName: string;
-  totalAmount: string;
-}
-
-interface CompanyOption {
-  id: string;
-  displayName: string;
-}
-
 interface UserOption {
   id: string;
   displayName: string;
   login: string;
-}
-
-interface ProductOption {
-  id: string;
-  internalCode: string;
-  defaultName: string;
 }
 
 type Mode = 'from_quotation' | 'direct';
@@ -107,11 +91,8 @@ export function CreateSalesOrderButton({
   const [duplicate, setDuplicate] = useState<SalesOrderSourceDuplicate | null>(
     null,
   );
-  const [quotations, setQuotations] = useState<QuotationOption[]>([]);
   const [selectedId, setSelectedId] = useState('');
-  const [companies, setCompanies] = useState<CompanyOption[]>([]);
   const [users, setUsers] = useState<UserOption[]>([]);
-  const [products, setProducts] = useState<ProductOption[]>([]);
   const [form, setForm] = useState<DirectSalesOrderFormState>(() =>
     initialForm(defaultCurrency),
   );
@@ -135,18 +116,7 @@ export function CreateSalesOrderButton({
       if (!response.ok) throw new Error(`${response.status}`);
       return response.json() as Promise<{ items: unknown[] }>;
     };
-    Promise.all([
-      load('/api/proxy/quotations?status=accepted&limit=100'),
-      load('/api/proxy/companies?roles=customer&limit=200'),
-      load('/api/proxy/tasks/assignees'),
-      load('/api/proxy/products?limit=500'),
-    ])
-      .then(([quotationResult, companyResult, userResult, productResult]) => {
-        setQuotations((quotationResult.items as QuotationOption[]) ?? []);
-        setCompanies((companyResult.items as CompanyOption[]) ?? []);
-        setUsers((userResult.items as UserOption[]) ?? []);
-        setProducts((productResult.items as ProductOption[]) ?? []);
-      })
+    load('/api/proxy/tasks/assignees').then(result => setUsers((result.items as UserOption[]) ?? []))
       .catch((loadError: unknown) => {
         if ((loadError as { name?: string }).name !== 'AbortError') {
           setError(copy.errors.load);
@@ -158,14 +128,6 @@ export function CreateSalesOrderButton({
     return () => controller.abort();
   }, [copy.errors.load, open]);
 
-  const companyOptions = useMemo(
-    () => companies.map((company) => ({ value: company.id, label: company.displayName })),
-    [companies],
-  );
-  const userOptions = useMemo(
-    () => users.map((user) => ({ value: user.id, label: user.displayName, secondary: user.login })),
-    [users],
-  );
   const currencyOptions = useMemo(
     () =>
       Array.from(
@@ -176,6 +138,10 @@ export function CreateSalesOrderButton({
         ),
       ),
     [activeCurrencies, defaultCurrency],
+  );
+  const userOptions = useMemo(
+    () => users.map((user) => ({ value: user.id, label: user.displayName, secondary: user.login })),
+    [users],
   );
   const directOrderRequest = useMemo(
     () => (mode === 'direct' ? buildDirectSalesOrderRequest(form, lines) : null),
@@ -395,29 +361,8 @@ export function CreateSalesOrderButton({
             >
               {copy.acceptedQuotation} <span aria-hidden="true">*</span>
             </label>
-            <select
-              id={`${formId}-quotation`}
-              value={selectedId}
-              onChange={(event) => setSelectedId(event.target.value)}
-              disabled={loading}
-              required
-              aria-invalid={Boolean(error && !selectedId) || undefined}
-              className={CONTROL_CLASS}
-            >
-              <option value="">
-                {loading
-                  ? copy.loading
-                  : quotations.length === 0
-                    ? copy.noAcceptedQuotations
-                    : copy.chooseQuotation}
-              </option>
-              {quotations.map((quotation) => (
-                <option key={quotation.id} value={quotation.id}>
-                  {quotation.quotationNo} · {quotation.requesterCompanyName} ·{' '}
-                  {quotation.totalAmount}
-                </option>
-              ))}
-            </select>
+            <DirectoryField kind="quotation" inputId={`${formId}-quotation`} value={selectedId}
+              label={copy.chooseQuotation} onChange={setSelectedId} required ariaInvalid={Boolean(error && !selectedId)} />
           </div>
         ) : (
           <>
@@ -430,21 +375,14 @@ export function CreateSalesOrderButton({
                 >
                   {copy.customer} <span aria-hidden="true">*</span>
                 </label>
-                <AutocompleteSelect
+                <DirectoryField kind="company" companyRole="customer"
                   inputId={`${formId}-company`}
                   value={form.companyId}
-                  options={companyOptions}
+                  selectedLabel={form.companyName}
                   disabled={loading}
                   required
                   ariaInvalid={validationIssue === 'company'}
-                  placeholder={copy.chooseCompany}
-                  clearLabel={copy.clearSelection}
-                  loadingLabel={copy.loading}
-                  noResultsLabel={copy.noResults}
-                  typeToSearchLabel={copy.typeToSearch}
-                  moreResultsLabel={(count) =>
-                    copy.moreResults.replace('{count}', String(count))
-                  }
+                  label={copy.chooseCompany}
                   onChange={(companyId, companyName) =>
                     setForm((current) => ({
                       ...current,
@@ -540,15 +478,7 @@ export function CreateSalesOrderButton({
                 <label htmlFor={`${formId}-incoterm`} className="mb-1.5 block text-xs font-medium text-text-2">
                   {copy.incoterm} <span aria-hidden="true">*</span>
                 </label>
-                <input
-                  id={`${formId}-incoterm`}
-                  value={form.incoterm}
-                  onChange={(event) =>
-                    setForm((current) => ({ ...current, incoterm: event.target.value }))
-                  }
-                  required
-                  className={CONTROL_CLASS}
-                />
+                <DeliveryTermsField value={form.incoterm} onChange={next => setForm((current) => ({ ...current, incoterm: next })) } required inputId={`${formId}-incoterm`} />
               </div>
             </fieldset>
 
@@ -702,29 +632,12 @@ export function CreateSalesOrderButton({
                       return (
                         <tr key={index} className="border-b border-border-1 last:border-b-0">
                           <td className="p-1.5">
-                            <select
-                              value={line.productId ?? ''}
-                              onChange={(event) => {
-                                const product = products.find(
-                                  (item) => item.id === event.target.value,
-                                );
-                                updateLine(index, {
-                                  productId: product?.id,
-                                  productName: product?.defaultName,
-                                  requestedText:
-                                    product?.defaultName || line.requestedText,
-                                });
-                              }}
-                              aria-label={`${copy.productPlaceholder} ${index + 1}`}
-                              className={`${CONTROL_CLASS} mb-1.5`}
-                            >
-                              <option value="">{copy.productPlaceholder}</option>
-                              {products.map((product) => (
-                                <option key={product.id} value={product.id}>
-                                  {product.internalCode} · {product.defaultName}
-                                </option>
-                              ))}
-                            </select>
+                            <DirectoryField kind="product" value={line.productId ?? ''} selectedLabel={line.productName}
+                              label={`${copy.productPlaceholder} ${index + 1}`}
+                              onChange={(id, name) => updateLine(index, {
+                                productId: id || undefined, productName: name || undefined,
+                                requestedText: name || line.requestedText,
+                              })} />
                             <input
                               value={line.requestedText}
                               onChange={(event) => updateLine(index, { requestedText: event.target.value })}
@@ -745,12 +658,7 @@ export function CreateSalesOrderButton({
                             />
                           </td>
                           <td className="p-1.5">
-                            <input
-                              value={line.uom}
-                              onChange={(event) => updateLine(index, { uom: event.target.value })}
-                              aria-label={`${copy.uom} ${index + 1}`}
-                              className={CONTROL_CLASS}
-                            />
+                            <DirectoryField kind="unit" value={line.uom} onChange={next => updateLine(index, { uom: next })} label={`${copy.uom} ${index + 1}`} />
                           </td>
                           <td className="p-1.5">
                             <input

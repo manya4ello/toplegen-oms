@@ -156,6 +156,11 @@ export class PortalController {
     return result;
   }
 
+  @Get('rfq-units')
+  getRfqUnits(@PortalUser() principal: PortalPrincipal) {
+    return this.portalService.getRfqUnits(principal);
+  }
+
   @Get('rfqs')
   getMyRfqs(@PortalUser() p: PortalPrincipal) {
     return this.portalService.getMyRfqs(p);

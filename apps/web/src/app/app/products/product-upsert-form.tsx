@@ -1,5 +1,7 @@
 'use client';
 
+import { DirectoryField } from '@/components/directory-field';
+
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 import type { ProductWorkspace, ReferenceBootstrap } from '@/lib/domain';
@@ -55,7 +57,7 @@ export function ProductUpsertForm({
   labels,
 }: {
   product?: ProductWorkspace['product'];
-  references: ReferenceBootstrap;
+  references: ReferenceBootstrap | null;
   labels?: ProductFormLabels;
 }) {
   const l = labels ?? DEFAULT_LABELS;
@@ -65,10 +67,10 @@ export function ProductUpsertForm({
     internalCode: product?.internalCode ?? '',
     defaultName: product?.defaultName ?? '',
     description: product?.description ?? '',
-    brand: product?.brand ?? references.brands[0] ?? '',
-    manufacturer: product?.manufacturer ?? references.manufacturers[0] ?? '',
-    category: product?.category ?? references.categories[0]?.name ?? '',
-    baseUom: product?.baseUom ?? references.unitsOfMeasure[0] ?? '',
+    brand: product?.brand ?? references?.brands[0] ?? '',
+    manufacturer: product?.manufacturer ?? references?.manufacturers[0] ?? '',
+    category: product?.category ?? references?.categories[0]?.name ?? '',
+    baseUom: product?.baseUom ?? references?.unitsOfMeasure[0] ?? '',
     isActive: product?.isActive ?? true,
     tracksSerial: product?.tracksSerial ?? false,
     tracksBatch: product?.tracksBatch ?? false,
@@ -122,38 +124,8 @@ export function ProductUpsertForm({
       <div className="grid gap-3 md:grid-cols-2">
         <input value={form.internalCode} onChange={(event) => setForm((current) => ({ ...current, internalCode: event.target.value }))} placeholder={l.internalCode} className="rounded-lg border border-slate-300 px-4 py-3 text-base" />
         <input value={form.defaultName} onChange={(event) => setForm((current) => ({ ...current, defaultName: event.target.value }))} placeholder={l.productName} className="rounded-lg border border-slate-300 px-4 py-3 text-base" />
-        {references.brands.length > 0 ? (
-          <select value={form.brand} onChange={(event) => setForm((current) => ({ ...current, brand: event.target.value }))} className="rounded-lg border border-slate-300 px-4 py-3 text-base">
-            <option value="">{l.brand}</option>
-            {references.brands.map((item) => <option key={item} value={item}>{item}</option>)}
-          </select>
-        ) : (
-          <input value={form.brand} onChange={(event) => setForm((current) => ({ ...current, brand: event.target.value }))} placeholder={l.brand} className="rounded-lg border border-slate-300 px-4 py-3 text-base" />
-        )}
-        {references.manufacturers.length > 0 ? (
-          <select value={form.manufacturer} onChange={(event) => setForm((current) => ({ ...current, manufacturer: event.target.value }))} className="rounded-lg border border-slate-300 px-4 py-3 text-base">
-            <option value="">{l.manufacturer}</option>
-            {references.manufacturers.map((item) => <option key={item} value={item}>{item}</option>)}
-          </select>
-        ) : (
-          <input value={form.manufacturer} onChange={(event) => setForm((current) => ({ ...current, manufacturer: event.target.value }))} placeholder={l.manufacturer} className="rounded-lg border border-slate-300 px-4 py-3 text-base" />
-        )}
-        {references.categories.length > 0 ? (
-          <select value={form.category} onChange={(event) => setForm((current) => ({ ...current, category: event.target.value }))} className="rounded-lg border border-slate-300 px-4 py-3 text-base">
-            <option value="">{l.category}</option>
-            {references.categories.map((item) => <option key={item.id} value={item.name}>{item.name}</option>)}
-          </select>
-        ) : (
-          <input value={form.category} onChange={(event) => setForm((current) => ({ ...current, category: event.target.value }))} placeholder={l.category} className="rounded-lg border border-slate-300 px-4 py-3 text-base" />
-        )}
-        {references.unitsOfMeasure.length > 0 ? (
-          <select value={form.baseUom} onChange={(event) => setForm((current) => ({ ...current, baseUom: event.target.value }))} className="rounded-lg border border-slate-300 px-4 py-3 text-base">
-            <option value="">{l.uom}</option>
-            {references.unitsOfMeasure.map((item) => <option key={item} value={item}>{item}</option>)}
-          </select>
-        ) : (
-          <input value={form.baseUom} onChange={(event) => setForm((current) => ({ ...current, baseUom: event.target.value }))} placeholder={`${l.uom} (${l.uomHint})`} className="rounded-lg border border-slate-300 px-4 py-3 text-base" />
-        )}
+        {([['brand', 'brand', l.brand], ['manufacturer', 'manufacturer', l.manufacturer], ['category', 'category', l.category], ['baseUom', 'unit', l.uom]] as const).map(([key, kind, label]) =>
+          <DirectoryField key={key} kind={kind} label={label} value={form[key]} onChange={value => setForm(current => ({ ...current, [key]: value }))} />)}
       </div>
       <textarea value={form.description} onChange={(event) => setForm((current) => ({ ...current, description: event.target.value }))} rows={3} placeholder={l.description} className="rounded-lg border border-slate-300 px-4 py-3 text-base" />
       <label className="flex items-center gap-2 text-sm text-slate-700">

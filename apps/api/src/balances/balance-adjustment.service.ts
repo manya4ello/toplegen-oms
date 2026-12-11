@@ -42,9 +42,8 @@ const DIRECTIONS = new Set<BalanceAdjustmentDirection>([
  * entry policy forbids. An adjustment is recorded *beside* the balance: it
  * never touches FinBalanceEntry.openAmount and never enters the AR/AP roll-up,
  * so that roll-up remains a snapshot of issued documents and open orders.
- * Whether a correction should move the balance itself is an accounting
- * decision the owner has not taken, and recording it separately keeps that
- * decision reversible.
+ * The owner confirmed that reconciliation adjustments remain separate from AR/AP.
+ * An opening balance source and the approval of both parties are still needed for the full act.
  */
 @Injectable()
 export class BalanceAdjustmentService {

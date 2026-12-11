@@ -1,3 +1,5 @@
+import { UseInterceptors } from '@nestjs/common';
+import { SupplierTierVisibilityInterceptor } from '../auth/supplier-tier-visibility';
 import {
   BadRequestException,
   Body,
@@ -108,6 +110,7 @@ export class ProductsController {
     return this.productsService.matchBulk(queries).then((items) => ({ items }));
   }
 
+  @UseInterceptors(SupplierTierVisibilityInterceptor)
   @Get(':id/workspace')
   @RequirePermissions('products.read')
   async getProductWorkspace(
@@ -140,6 +143,7 @@ export class ProductsController {
     return this.productsService.updateProduct(id, body, actor);
   }
 
+  @UseInterceptors(SupplierTierVisibilityInterceptor)
   @Post(':id/supplier-links')
   @RequirePermissions('products.write')
   createSupplierLink(
@@ -150,6 +154,7 @@ export class ProductsController {
     return this.productsService.createSupplierLink(id, body, actor);
   }
 
+  @UseInterceptors(SupplierTierVisibilityInterceptor)
   @Patch(':id/supplier-links/:supplierCompanyId')
   @RequirePermissions('products.write')
   updateSupplierLink(

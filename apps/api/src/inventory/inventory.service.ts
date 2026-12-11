@@ -1,3 +1,4 @@
+import { lockDirectTrade } from '../procurement/direct-trade-lock';
 import { assertLegacyPurchaseOrder, assertOperationalShipment } from '../procurement/purchase-order-origin';
 import { assertExecutableSalesOrder } from '../sales-orders/sales-order-history';
 import { randomUUID } from 'node:crypto';
@@ -468,22 +469,37 @@ export class InventoryService implements OnModuleInit {
     if (this.prismaService.connectionEnabled) {
       const rememberedAudits: Array<Awaited<ReturnType<AuditService['recordEventDurably']>>> = [];
       const record = await this.prismaService.$transaction(async (tx) => {
+        const sourceDirectTradeNo = await this.activeTradeSource(input.sourceDirectTradeNo, actor, tx);
         await lockInventoryStock(tx, this.tenantContext.getTenantId(), [{ productId: input.productId, serialNumber: input.serialNumber, batchNumber: input.batchNumber }]);
-        return this.createManualMovementWith(input, actor, tx, rememberedAudits);
+        return this.createManualMovementWith(input, actor, tx, rememberedAudits, sourceDirectTradeNo);
       });
       rememberedAudits.forEach((event) => this.auditService.rememberEvent(event));
       this.invalidateCache();
       return record;
     }
+    if (input.sourceDirectTradeNo !== undefined) throw new ServiceUnavailableException('A linked movement requires PostgreSQL');
     return this.createManualMovementWith(input, actor);
   }
 
   /** Caller owns the stock fence, transaction and post-commit publication. */
-  async createManualMovementInTransaction(input: CreateManualMovementRequest, actor: AuthUser, tx: Prisma.TransactionClient): Promise<InventoryMovementWorkspace> {
+  async createManualMovementInTransaction(input: Omit<CreateManualMovementRequest, 'sourceDirectTradeNo'>, actor: AuthUser, tx: Prisma.TransactionClient): Promise<InventoryMovementWorkspace> {
     return this.createManualMovementWith(input, actor, tx);
   }
 
-  private async createManualMovementWith(input: CreateManualMovementRequest, actor: AuthUser, tx?: Prisma.TransactionClient, rememberedAudits?: Array<Awaited<ReturnType<AuditService['recordEventDurably']>>>): Promise<InventoryMovementWorkspace> {
+  private async activeTradeSource(source: unknown, actor: AuthUser, tx: Prisma.TransactionClient) {
+    if (source === undefined) return undefined;
+    const tenantId = this.tenantContext.getTenantId();
+    if (actor.tenantId !== tenantId || !actor.permissions.includes('purchase_order.read')) throw new ForbiddenException('Reading the source trade requires procurement access.');
+    if (typeof source !== 'string' || !source.trim() || source.length > 240) throw new BadRequestException('Invalid source trade number');
+    const trade = await tx.procDirectTradeRecord.findFirst({ where: { tenantId, recordNo: source }, select: { id: true } });
+    if (!trade) throw new NotFoundException('Source trade not found');
+    await lockDirectTrade(tx, tenantId, trade.id);
+    const current = await tx.procDirectTradeRecord.findFirst({ where: { tenantId, id: trade.id, mode: 'direct_active', status: 'needs_follow_up' }, select: { recordNo: true } });
+    if (!current) throw new ConflictException({ code: 'DIRECT_TRADE_NOT_CURRENT', message: 'The source trade must be Current to post inventory.' });
+    return current.recordNo;
+  }
+
+  private async createManualMovementWith(input: CreateManualMovementRequest, actor: AuthUser, tx?: Prisma.TransactionClient, rememberedAudits?: Array<Awaited<ReturnType<AuditService['recordEventDurably']>>>, sourceDirectTradeNo?: string): Promise<InventoryMovementWorkspace> {
     const correction = await this.resolveCorrection(input, tx);
     const identity = await this.assertTrackedCorrection(input, correction, tx);
     if (tx && correction.fromBucket === ON_HAND_BUCKET && correction.quantity.gt(0)) await assertFreeInventory(tx, this.tenantContext.getTenantId(), input.productId, correction.quantity, identity.serialNumber || identity.batchNumber ? identity : undefined);
@@ -515,7 +531,7 @@ export class InventoryService implements OnModuleInit {
         fromBucket: correction.fromBucket,
         toBucket: correction.toBucket,
         effectiveAt: now,
-        referenceLabel: correction.referenceLabel,
+        referenceLabel: sourceDirectTradeNo ? `${sourceDirectTradeNo} · ${correction.referenceLabel}` : correction.referenceLabel,
         note: input.note?.trim() ?? '',
         actor: actor.displayName || actor.login,
         inventoryEffect: input.movementType === 'write_off' ? 'decrease' : 'adjustment',
@@ -535,6 +551,7 @@ export class InventoryService implements OnModuleInit {
           id,
           tenantId: this.tenantContext.getTenantId(),
           movementNo,
+          sourceDirectTradeNo,
           movementType: input.movementType,
           productId: input.productId ?? '',
           productName: input.productName.trim(),
@@ -564,7 +581,7 @@ export class InventoryService implements OnModuleInit {
       entityType: 'inventory_movement',
       entityId: id,
       entityLabel: movementNo,
-      detail: { movementType: input.movementType, productName: input.productName, quantity: input.quantity },
+      detail: { movementType: input.movementType, productName: input.productName, quantity: input.quantity, ...(sourceDirectTradeNo && { sourceDirectTradeNo }) },
     };
     if (tx) {
       const event = await this.auditService.recordEventDurably(auditInput, randomUUID(), tx);

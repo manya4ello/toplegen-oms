@@ -356,6 +356,22 @@ describePostgres('supplier sourcing PostgreSQL transaction contract', () => {
     };
   }
 
+  it('evaluates a catalog grid at each RFQ quantity and freezes the inquiry lines without leaking the grid', async () => {
+    const row = await fixture();
+    const schedule = { mode: 'all_units', tiers: [{ fromQuantity: '1', unitPrice: '12.5' }, { fromQuantity: '6', unitPrice: '11' }] };
+    await prisma.catalogSupplierProductLink.updateMany({ where: { supplierCompanyId: row.supplierCompanyId }, data: { priceSchedule: schedule } });
+    const staff: AuthUser = { ...actor, permissions: [...actor.permissions, 'pricing.cost.read', 'pricing.supplier_terms.read'] };
+    const eligible = await service.getEligibleSuppliers(row.rfqId, staff);
+    expect(eligible.lines.map(line => line.candidates[0]?.tierPricingBasis?.lineTotal).sort()).toEqual(['62.5', '66']);
+    const limited = await service.getEligibleSuppliers(row.rfqId, actor);
+    expect(limited.lines.every(line => line.candidates[0]?.tierPricingBasis === undefined)).toBe(true);
+    await service.createInquiries(row.rfqId, row.command, staff, 'catalog-tiers');
+    const inquiry = await prisma.procSupplierInquiry.findFirstOrThrow({ where: { tenantId, supplierCompanyId: row.supplierCompanyId }, include: { lines: true } });
+    expect(inquiry.lines.map(line => line.lastKnownPrice?.toFixed()).sort()).toEqual(['11', '12.5']);
+    expect(inquiry.lines.every(line => JSON.stringify(line.priceSchedule) === JSON.stringify(inquiry.lines[0]!.priceSchedule))).toBe(true);
+    expect(inquiry.lines[0]!.priceSchedule).toEqual(schedule);
+  });
+
   it('serializes concurrent same-key calls into one exact replay', async () => {
     const row = await fixture();
 

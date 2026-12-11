@@ -49,7 +49,10 @@ describePostgres('Supplier qualification on PostgreSQL', () => {
   it('activates only the selected category, versions decisions and preserves evidence for later transactions', async () => {
     await order(product);
     expect(await db.procSupplierQualificationCheck.count({ where: { tenantId } })).toBe(0);
-    const scope = await controller.setScope({ kind: 'category', value: 'Fasteners', enabled: true,
+    const directory = await controller.workspace(supplier, { ...actor, permissions: ['settings.manage'] });
+    expect(directory.categories).toEqual(['Fasteners', 'Packaging']);
+    expect((await controller.workspace(supplier, actor)).categories).toEqual([]);
+    const scope = await controller.setScope({ kind: 'category', value: directory.categories[0], enabled: true,
       expectedRevision: 0, reason: 'Require inspection for fasteners' }, actor);
     const decision = { ...evaluation, expectedRevision: 0, scopeId: scope.id };
     await expect(controller.recordDecision(otherSupplier, decision, actor)).rejects.toBeInstanceOf(NotFoundException);

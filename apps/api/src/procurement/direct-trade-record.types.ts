@@ -29,6 +29,8 @@ export interface DirectTradeRecordLineInput {
 }
 
 export interface CreateDirectTradeRecordRequest {
+  contractId?: string;
+  shipmentIds?: string[];
   mode: DirectTradeRecordMode;
   supplierCompanyId?: string;
   supplierCompanyName?: string;
@@ -55,7 +57,23 @@ export interface CreateDirectTradeRecordRequest {
   sourceActivityId?: string;
 }
 
+export type DirectTradeDraftInput = Omit<CreateDirectTradeRecordRequest, 'purchaseCurrencyCode'> & {
+  purchaseCurrencyCode?: string;
+};
+
 export interface DirectTradeRecordItem {
+  incomingPaymentStatus?: string;
+  outgoingPaymentStatus?: string;
+  contract?: { id: string; number: string; contractNo: string; kind: string; status: string; companyId: string; acceptsNewLinks?: boolean } | null;
+  contractShipments?: { id: string; shipmentNo: string; status: string }[];
+
+  modeHistory?: {
+    id: string;
+    createdAt: string;
+    actorLogin: string | null;
+    reason: string;
+    toMode: 'historical_completed' | 'direct_active';
+  }[];
   buyerNameHistory?: {
     id: string;
     createdAt: string;

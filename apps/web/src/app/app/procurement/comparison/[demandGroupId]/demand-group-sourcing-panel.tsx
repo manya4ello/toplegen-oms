@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import { SupplierTierSummary } from '@/components/supplier-price-schedule';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '@/components/button';
 import type {
@@ -394,6 +395,7 @@ export function DemandGroupSourcingPanel({
                           {line.candidate.moq !== null ? <span>{copy.moq}: {number(locale, line.candidate.moq)}</span> : null}
                           {line.candidate.leadTimeDays !== null ? <span>{copy.leadTime}: {line.candidate.leadTimeDays} {copy.days}</span> : null}
                         </span>
+                        {line.candidate.tierPricingBasis && <SupplierTierSummary basis={line.candidate.tierPricingBasis} currency={line.candidate.currency ?? ''} />}
                         <span className="mt-1 flex flex-wrap gap-1">
                           {line.candidate.criteria.map((criterion) => <span key={criterion} className="rounded-tag border border-border-1 bg-surface px-1.5 py-0.5 text-[11px] text-text-3">{criterionLabel(criterion, copy)}</span>)}
                         </span>

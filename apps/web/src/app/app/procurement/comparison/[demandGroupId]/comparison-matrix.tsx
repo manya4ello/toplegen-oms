@@ -1,5 +1,6 @@
 'use client';
 
+import { SupplierTierSummary } from "@/components/supplier-price-schedule";
 import { useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
@@ -789,6 +790,8 @@ function MobileOfferRow({
   const innerInfo = (
     <>
       <QualificationStatus cell={cell}/>
+      {cell.tierPricingBasis && <SupplierTierSummary basis={cell.tierPricingBasis} currency={cell.currency} proposedQuantity={mode === "split" && allocatedQty > 0 ? String(allocatedQty) : undefined} expiresAt={cell.validUntil} />}
+      {cell.tierPricingIssue && <span>{cell.tierPricingIssue}</span>}
       <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 8 }}>
         <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-1)' }}>
           {supplier.name}
@@ -800,7 +803,7 @@ function MobileOfferRow({
             color: isCheapest ? 'var(--tone-success-fg)' : 'var(--text-1)',
           }}
         >
-          {cell.unitPrice.toLocaleString('en-US', { minimumFractionDigits: 2 })} {cell.currency}
+          {!cell.tierPricingIssue && <>{cell.unitPrice.toLocaleString('en-US', { minimumFractionDigits: 2 })} {cell.currency}</>}
         </span>
       </div>
       {cell.unitPriceBase !== null && cell.unitPriceBase !== cell.unitPrice && (
@@ -1311,6 +1314,8 @@ function OfferCell({
   const innerContent = (
     <>
       <QualificationStatus cell={cell}/>
+      {cell.tierPricingBasis && <SupplierTierSummary basis={cell.tierPricingBasis} currency={cell.currency} proposedQuantity={mode === "split" && allocatedQty > 0 ? String(allocatedQty) : undefined} expiresAt={cell.validUntil} />}
+      {cell.tierPricingIssue && <span>{cell.tierPricingIssue}</span>}
       <div
         className="tnum"
         style={{
@@ -1320,7 +1325,7 @@ function OfferCell({
           color: isCheapest ? 'var(--tone-success-fg)' : 'var(--text-1)',
         }}
       >
-        {cell.unitPrice.toLocaleString('en-US', { minimumFractionDigits: 2 })} {cell.currency}
+        {!cell.tierPricingIssue && <>{cell.unitPrice.toLocaleString('en-US', { minimumFractionDigits: 2 })} {cell.currency}</>}
       </div>
       {cell.unitPriceBase !== null && cell.unitPriceBase !== cell.unitPrice && (
         <div className="tnum" style={{ fontSize: 11, color: 'var(--text-3)', textAlign: 'end' }}>

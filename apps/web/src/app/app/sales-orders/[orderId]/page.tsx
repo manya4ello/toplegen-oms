@@ -1,3 +1,4 @@
+import { SupplierOrderTierSummary } from "@/components/supplier-price-schedule";
 import { ExternalHistoryDetail } from '@/components/external-history-detail';
 import { extractionActionsCopy } from '@/lib/i18n';
 import { isExternalHistory } from '@/lib/external-intake';
@@ -5,7 +6,7 @@ import Link from 'next/link';
 import { ParticipantsSummary } from '@/components/transaction-participants';
 import { notFound, redirect } from 'next/navigation';
 import { ApiError, apiFetch } from '@/lib/api';
-import type { SalesOrderWorkspace } from '@/lib/domain';
+import type { SupplierTierSummaryData, SalesOrderWorkspace } from '@/lib/domain';
 import { getSessionToken } from '@/lib/session';
 import { CustomerPoBuyerPanel } from '@/components/customer-po-buyer-panel';
 import { getServerLocale } from '@/lib/server-locale';
@@ -101,6 +102,18 @@ export default async function SalesOrderDetailPage({
   // FEAT-074 — DocumentChain: RFQ (via quotation) → Quotation → Order (current) → Shipment(s) → Invoice
   const shipments = Array.isArray(workspace.linkedShipments) ? workspace.linkedShipments : [];
   const linkedQuotation = workspace.linkedQuotation;
+  let sourceLines: Array<{ id: string; quantity: number; awards: Array<{ awardId: string; supplierValidUntil: string | null;
+    tierPricingBasis: (SupplierTierSummaryData & { currency: string }) | null }> }> = [];
+  if (linkedQuotation && workspace.order.sourceQuotationRevisionId && workspace.lines.some(line => line.sourceQuotationLineId)) {
+    try {
+      const sourceId = encodeURIComponent(workspace.order.sourceQuotationRevisionId);
+      sourceLines = await apiFetch<typeof sourceLines>(`/quotations/${encodeURIComponent(linkedQuotation.id)}/revisions/${sourceId}/supplier-tiers`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+    } catch (error) {
+      if (!(error instanceof ApiError) || ![403,404].includes(error.status)) throw error;
+    }
+  }
   const chainNodes: DocumentChainNode[] = [
     ...(linkedQuotation
       ? [{
@@ -343,6 +356,11 @@ export default async function SalesOrderDetailPage({
                     <div className="mt-4 grid gap-2 text-sm text-text-2 md:grid-cols-2">
                       <p>{p.product}: {line.productName ?? p.notInCatalog}</p>
                       <p>{p.unitPrice}: {line.unitPrice}</p>
+                      {sourceLines.filter(item => item.id === line.sourceQuotationLineId).flatMap(source =>
+                        source.awards.map(award => award.tierPricingBasis && <SupplierOrderTierSummary key={award.awardId}
+                          award={{ tierPricingBasis: award.tierPricingBasis, supplierValidUntil: award.supplierValidUntil }}
+                          quantity={source.awards.length === 1 ? String(line.quantity) : undefined}
+                          splitChanged={source.awards.length > 1 && line.quantity !== source.quantity} />))}
                       <p>{p.reservedProcured}: {line.reservedQty} / {line.procuredQty}</p>
                       <p>{p.shippedDelivered}: {line.shippedQty} / {line.deliveredQty}</p>
                       <p>{p.deliveredOpen}: {line.deliveredQty} / {line.openQty}</p>

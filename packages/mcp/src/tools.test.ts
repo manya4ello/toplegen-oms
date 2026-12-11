@@ -55,10 +55,10 @@ function connect(mode: Mode = "tenant", failure?: Error, response: unknown = { o
 }
 
 /** A real MCP server and client over an in-memory transport, to prove the SDK enforces our schemas. */
-async function withSdk<T>(work: (caller: Client, calls: Call[]) => Promise<T>): Promise<T> {
+async function withSdk<T>(work: (caller: Client, calls: Call[]) => Promise<T>, getResponse: unknown = { ok: true }): Promise<T> {
   const server = new McpServer({ name: "tools-contract", version: "1" });
   const caller = new Client({ name: "tools-contract-caller", version: "1" });
-  const { calls } = connectTo(server);
+  const { calls } = connectTo(server, getResponse);
   const [callerTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   try {
     await Promise.all([server.connect(serverTransport), caller.connect(callerTransport)]);
@@ -68,10 +68,10 @@ async function withSdk<T>(work: (caller: Client, calls: Call[]) => Promise<T>): 
     await server.close();
   }
 }
-function connectTo(server: McpServer) {
+function connectTo(server: McpServer, getResponse: unknown) {
   const calls: Call[] = [];
   const client = {
-    get: async (path: string, options?: RequestOptions) => { calls.push({ method: "GET", path, options }); return { ok: true }; },
+    get: async (path: string, options?: RequestOptions) => { calls.push({ method: "GET", path, options }); return getResponse; },
     post: async (path: string, body: unknown, options?: RequestOptions) => { calls.push({ method: "POST", path, body, options }); return { ok: true }; },
     patch: async (path: string, body: unknown, options?: RequestOptions) => { calls.push({ method: "PATCH", path, body, options }); return { ok: true }; },
     delete: async (path: string, options?: RequestOptions) => { calls.push({ method: "DELETE", path, options }); return { ok: true }; },
@@ -271,6 +271,7 @@ describe("reviewed RFQ draft notes", () => {
 
 describe("tool surface per connection mode", () => {
   const TENANT_TOOLS = [
+    "list_eligible_trade_contracts", "list_eligible_contract_shipments", "list_contract_documents", "link_direct_trade_contract",
     "add_direct_trade_source_mail",
     "preview_customer_po_import", "get_customer_po_import", "apply_customer_po_import",
     "attach_customer_po_buyer_evidence", "resolve_customer_po_buyer",
@@ -291,7 +292,7 @@ describe("tool surface per connection mode", () => {
     "list_user_credentials", "revoke_user_credential",
     // inbox, companies, products
     "inbox_list", "inbox_get", "inbox_set_outcome", "list_companies", "resolve_company", "create_company", "update_company",
-    "list_products", "resolve_product",
+    "list_products", "resolve_product", "list_currencies", "record_manual_supplier_response",
     // rfqs and tasks
     "list_rfqs", "get_rfq", "prepare_rfq", "confirm_rfq", "create_rfq", "update_rfq_status", "list_my_tasks", "get_task", "update_task", "create_corrective_action_task",
     // quotations
@@ -310,6 +311,42 @@ describe("tool surface per connection mode", () => {
 
   it("exposes exactly the intended tools to a tenant user", () => {
     assert.deepEqual([...connect("tenant").tools.keys()].sort(), [...TENANT_TOOLS].sort());
+  });
+
+  it("carries exact supplier tiers and requires an explicit pricing method and confirmation", async () => {
+    const { schema, run, calls } = connect("tenant");
+    const name = "record_manual_supplier_response";
+    const line = { inquiryLineId: UUID_2, disposition: "quoted", description: "Demo insert", quotedQty: "20", currencyCode: "USD",
+      priceSchedule: { mode: "graduated", tiers: [{ fromQuantity: "1", unitPrice: "12.500001" }, { fromQuantity: "20", unitPrice: "11" }] } };
+    const response = { sourceChannel: "manual", sourceOccurredAt: "2026-12-11T08:00:00Z", senderSnapshot: "Demo seller", attestationNote: "Terms read back", responseText: "Confirmed tier prices", lines: [line] };
+    const input = { inquiryId: UUID_1, confirmed: true, idempotencyKey: "record-demo-offer", response };
+    assert.equal(schema(name).safeParse({ ...input, confirmed: false }).success, false);
+    assert.equal(schema(name).safeParse({ ...input, response: { ...response, lines: [{ ...line, priceSchedule: { tiers: line.priceSchedule.tiers } }] } }).success, false);
+    await run(name, input);
+    assert.deepEqual(calls, [{ method: "POST", path: `/api/v1/supplier-inquiries/${UUID_1}/manual-responses`, body: response, options: { idempotencyKey: input.idempotencyKey } }]);
+    assert.equal(connect("portal").tools.has(name), false);
+  });
+
+  it("advertises a read-only tenant currency directory and returns every entry from a single GET", async () => {
+    const directory = { currencies: [
+      { code: "EUR", name: "Euro", symbol: "€" },
+      { code: "JPY", name: "Japanese yen", symbol: "¥" },
+    ] };
+    await withSdk(async (caller, calls) => {
+      const { tools } = await caller.listTools();
+      const tool = tools.find(item => item.name === "list_currencies");
+      assert.ok(tool);
+      assert.equal(tool.annotations?.readOnlyHint, true);
+      assert.equal(tool.annotations?.openWorldHint, false);
+      assert.deepEqual(tool.inputSchema.properties, {});
+      assert.equal(tool.inputSchema.additionalProperties, false);
+      const result = await caller.callTool({ name: "list_currencies" });
+      assert.notEqual(result.isError, true);
+      assert.deepEqual(result.structuredContent, { result: directory });
+      assert.deepEqual(result.content, [{ type: "text", text: JSON.stringify(directory, null, 2) }]);
+      assert.deepEqual(calls, [{ method: "GET", path: "/api/v1/reference-data/currencies", options: undefined }]);
+    }, directory);
+    assert.equal(connect("portal").tools.has("list_currencies"), false);
   });
 
   it("reads trade aggregates through the selected side and forwards the period", async () => {
@@ -449,8 +486,8 @@ describe("what a tool sends to the API", () => {
         options: { idempotencyKey: "inbox-outcome-generated-key" } } },
     { tool: "create_company", input: { confirmed: true, displayName: "QMX-PAL", roles: ["supplier"], countryCode: "IL" },
       expected: { method: "POST", path: "/api/v1/companies", body: { displayName: "QMX-PAL", roles: ["supplier"], countryCode: "IL" }, options: { idempotencyKey: "company-create-generated-key" } } },
-    { tool: "update_company", input: { confirmed: true, id: "company/1", notes: "Verified supplier", idempotencyKey: "company-update-1" },
-      expected: { method: "PATCH", path: "/api/v1/companies/company%2F1", body: { notes: "Verified supplier" }, options: { idempotencyKey: "company-update-1" } } },
+    { tool: "update_company", input: { confirmed: true, id: "company/1", addresses: [], notes: "Verified supplier", idempotencyKey: "company-update-1" },
+      expected: { method: "PATCH", path: "/api/v1/companies/company%2F1", body: { addresses: [], notes: "Verified supplier" }, options: { idempotencyKey: "company-update-1" } } },
     { tool: "update_sales_order_notes", input: { confirmed: true, id: "order/1", notes: "Internal note", expectedUpdatedAt: "2026-12-08T00:00:00.000Z" },
       expected: { method: "PATCH", path: "/api/v1/sales-orders/order%2F1/notes", body: { notes: "Internal note", expectedUpdatedAt: "2026-12-08T00:00:00.000Z" }, options: { idempotencyKey: "sales-order-notes-generated-key" } } },
     { tool: "update_task", input: { id: "task/1", status: "waiting" },
@@ -482,6 +519,12 @@ describe("what a tool sends to the API", () => {
         idempotencyKey: "direct-trade-import-invoice-300726", lines: [{ description: "Cutting tools", quantity: 1, uom: "lot" }] },
       expected: { method: "POST", path: "/api/v1/direct-trade-records", body: { mode: "direct_active", supplierCompanyName: "KOVA", purchaseCurrencyCode: "EUR", carrierName: "UPS",
         trackingRef: "1ZW934660465379438", lines: [{ description: "Cutting tools", quantity: 1, uom: "lot" }] }, options: { idempotencyKey: "direct-trade-import-invoice-300726" } } },
+    { tool: 'list_eligible_trade_contracts', input: { customerCompanyId: UUID_3, offset: 200 },
+      expected: { method: 'GET', path: '/api/v1/trade-contracts/eligible', options: { query: { customerCompanyId: UUID_3, offset: 200 } } } },
+    { tool: 'list_contract_documents', input: { contractId: UUID_3, section: 'shipments', offset: 100 },
+      expected: { method: 'GET', path: `/api/v1/trade-contracts/${UUID_3}/shipments`, options: { query: { offset: 100 } } } },
+    { tool: 'link_direct_trade_contract', input: { id: UUID_3, contractId: UUID_3, shipmentIds: [UUID_3], confirmed: true, expectedUpdatedAt: '2026-12-11T00:00:00.000Z' },
+      expected: { method: 'PATCH', path: `/api/v1/trade-contracts/trades/${UUID_3}/link`, body: { contractId: UUID_3, shipmentIds: [UUID_3], expectedUpdatedAt: '2026-12-11T00:00:00.000Z' }, options: undefined } },
     { tool: "correct_direct_trade_buyer_name", input: { id: UUID_3, confirmed: true, expectedUpdatedAt: "2026-12-08T06:00:00.000Z", customerCompanyName: "  Buyer Two  ", reason: "  Verified buyer name  ", idempotencyKey: "buyer-op" },
       expected: { method: "PATCH", path: `/api/v1/direct-trade-records/${UUID_3}/buyer-name`, body: { expectedUpdatedAt: "2026-12-08T06:00:00.000Z", customerCompanyName: "Buyer Two", reason: "Verified buyer name" }, options: { idempotencyKey: "buyer-op" } } },
     { tool: "create_direct_trade_record", input: { mode: "historical_completed", supplierCompanyName: "Synthetic supplier", purchaseCurrencyCode: "EUR",
@@ -613,6 +656,14 @@ describe("input rules of individual tools", () => {
   it("RFQ status: only canonical statuses", () => {
     const { schema } = connect();
 
+    const address = { addressType: 'billing', line1: '10 Example St', line2: 'Suite 2',
+      postalCode: '00123', countryCode: 'IL', city: 'Haifa' };
+    for (const [tool, input] of [['create_company', { roles: ['supplier'], displayName: 'Example' }],
+      ['update_company', { id: 'example' }]] as const) {
+      const body = { confirmed: true, ...input, addresses: [address] };
+      assert.deepEqual(schema(tool).parse(body), body);
+      assert.equal(schema(tool).safeParse({ ...body, addresses: [{ ...address, zip: 12 }] }).success, false);
+    }
     assert.equal(schema("update_rfq_status").safeParse({ id: "rfq-1", status: "quoted" }).success, true);
     assert.equal(schema("update_rfq_status").safeParse({ id: "rfq-1", status: "报价" }).success, false);
   });

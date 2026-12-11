@@ -52,7 +52,7 @@ export default async function ProductsPage({
   }
   const referenceData = await apiFetch<ReferenceBootstrap>('/reference-data/bootstrap', {
     headers: { Authorization: `Bearer ${token}` },
-  });
+  }).catch(() => null);
 
   return (
     <main className="min-h-screen px-6 py-6" style={{ background: 'var(--bg-canvas)', color: 'var(--text-1)' }}>

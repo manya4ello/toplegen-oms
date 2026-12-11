@@ -15,6 +15,8 @@ import type { AuthUser } from '../auth/auth.types';
 import { PrismaService } from '../database/prisma.service';
 import { AuditService } from '../users/audit.service';
 import { TenantContextService } from '../common/tenant-context.service';
+import { groupTierRows, readTierCells, readTierValidity } from './price-list-tiers';
+import { readSupplierPriceSchedule, type SupplierPriceSchedule } from '../procurement/supplier-price-tiers';
 import { parseMoney } from '../common/money';
 import { paginateArray } from '../common/pagination';
 import { ProductsService } from '../products/products.service';
@@ -143,6 +145,7 @@ export class PriceListsService implements OnModuleInit {
   async getLinePrices(
     supplierCompanyId: string | undefined,
     productIds: string[],
+    includeTiers = false,
   ): Promise<LinePriceItem[]> {
     if (!productIds.length) {
       return [];
@@ -166,11 +169,12 @@ export class PriceListsService implements OnModuleInit {
     }
 
     where['supplierCompany'] = { tenantId: this.tenantContext.getTenantId() };
+    where['product'] = { tenantId: this.tenantContext.getTenantId() };
 
     const links = await this.prismaService.catalogSupplierProductLink.findMany({
       where,
       select: {
-        productId: true,
+        productId: true, supplierCompanyId: true, priceSchedule: includeTiers,
         lastKnownPrice: true,
         lastPriceCurrencyCode: true,
         effectiveFrom: true,
@@ -179,7 +183,8 @@ export class PriceListsService implements OnModuleInit {
     });
 
     return links.map((link) => ({
-      productId: link.productId,
+      productId: link.productId, supplierCompanyId: link.supplierCompanyId,
+      ...(includeTiers && { priceSchedule: link.priceSchedule ? readSupplierPriceSchedule(link.priceSchedule) : null }),
       lastKnownPrice:
         link.lastKnownPrice != null ? link.lastKnownPrice.toFixed(2) : null,
       lastPriceCurrencyCode: link.lastPriceCurrencyCode ?? null,
@@ -792,6 +797,7 @@ export class PriceListsService implements OnModuleInit {
     const validRows: ParsedPriceRow[] = [];
     const errorRows: Array<{ rowNumber: number; errors: string[] }> = [];
     let totalRows = 0;
+    const rejectedCodes = new Set<string>();
 
     const colIndex = (col: string | null): number | null => {
       if (!col) return null;
@@ -841,21 +847,25 @@ export class PriceListsService implements OnModuleInit {
       const errors: string[] = [];
 
       if (!rawSupplierCode) errors.push('supplierCode is empty');
-      if (!rawProductName) errors.push('productName is empty');
+      if (!rawProductName && mapping.priceTiers?.layout !== 'rows') errors.push('productName is empty');
 
       // BUG-153: locale-aware parse — the old replace(',', '.') turned a grouped
       // "1,234.56" into "1.234.56" → 1.234. parseMoney resolves grouping vs decimal.
-      const unitPrice = parseMoney(rawUnitPrice);
+      let priceSchedule: SupplierPriceSchedule | undefined;
+      if (mapping.priceTiers) {
+        try {
+          priceSchedule = readTierCells(mapping.priceTiers, col => getCellValue(rowNumber, colIndex(col)));
+        } catch (error) {
+          errors.push(error instanceof Error ? error.message : 'Invalid supplier tier');
+        }
+      }
+      const unitPrice = priceSchedule ? Number(priceSchedule.tiers[0]!.unitPrice) : parseMoney(rawUnitPrice);
       if (isNaN(unitPrice) || unitPrice <= 0)
         errors.push('unitPrice must be > 0');
 
-      if (errors.length > 0) {
-        errorRows.push({ rowNumber, errors });
-        continue;
-      }
-
       const row_data: ParsedPriceRow = {
         rowNumber,
+        ...(priceSchedule && { priceSchedule }),
         supplierCode: rawSupplierCode,
         productName: rawProductName,
         unitPrice,
@@ -875,28 +885,35 @@ export class PriceListsService implements OnModuleInit {
         if (!isNaN(ltVal) && ltVal > 0) row_data.leadTimeDays = ltVal;
       }
 
-      if (effectiveFromCol) {
-        const rawValue = getRawCell(rowNumber, effectiveFromCol);
-        const raw = getCellValue(rowNumber, effectiveFromCol).trim();
-        if (raw) {
-          const d = rawValue instanceof Date ? rawValue : new Date(raw);
-          if (!isNaN(d.getTime())) row_data.effectiveFrom = d;
+      for (const [field, column] of [['effectiveFrom', effectiveFromCol], ['effectiveUntil', effectiveUntilCol]] as const) {
+        if (!column) continue;
+        const value = getRawCell(rowNumber, column);
+        if (mapping.priceTiers) {
+          try {
+            row_data[field] = readTierValidity(value, value instanceof Date ? '' : renderTabularCell(value), field === 'effectiveUntil');
+          } catch (error) {
+            errors.push(field + ': ' + (error instanceof Error ? error.message : 'Invalid supplier price validity'));
+          }
+        } else {
+          const text = getCellValue(rowNumber, column).trim();
+          const parsed = value instanceof Date ? value : new Date(text);
+          if (text && Number.isFinite(parsed.getTime())) row_data[field] = parsed;
         }
       }
-
-      if (effectiveUntilCol) {
-        const rawValue = getRawCell(rowNumber, effectiveUntilCol);
-        const raw = getCellValue(rowNumber, effectiveUntilCol).trim();
-        if (raw) {
-          const d = rawValue instanceof Date ? rawValue : new Date(raw);
-          if (!isNaN(d.getTime())) row_data.effectiveUntil = d;
-        }
+      if (mapping.priceTiers && row_data.effectiveFrom && row_data.effectiveUntil && row_data.effectiveFrom > row_data.effectiveUntil) {
+        errors.push('Supplier price validity ends before it starts');
+      }
+      if (errors.length > 0) {
+        rejectedCodes.add(rawSupplierCode);
+        errorRows.push({ rowNumber, errors });
+        continue;
       }
 
       validRows.push(row_data);
     }
 
-    return { totalRows, validRows, errorRows };
+    const result = { totalRows, validRows, errorRows };
+    return mapping.priceTiers ? groupTierRows(result, rejectedCodes) : result;
   }
 
   async importPriceList(
@@ -1133,6 +1150,7 @@ export class PriceListsService implements OnModuleInit {
             supplierCode: row.supplierCode,
             productName: row.productName,
             unitPrice: Number(row.unitPrice),
+            ...(row.priceSchedule && { priceSchedule: readSupplierPriceSchedule(row.priceSchedule) }),
             currencyCode: row.currencyCode,
             effectiveFrom: row.effectiveFrom?.toISOString() ?? null,
             effectiveUntil: row.effectiveUntil?.toISOString() ?? null,
@@ -1337,6 +1355,7 @@ export class PriceListsService implements OnModuleInit {
           supplierCode: normalized.supplierCode,
           productName: normalized.productName,
           unitPrice: Number(normalized.unitPrice),
+          ...(normalized.priceSchedule && { priceSchedule: readSupplierPriceSchedule(normalized.priceSchedule) }),
           currencyCode: normalized.currencyCode,
           effectiveFrom: normalized.effectiveFrom?.toISOString() ?? null,
           effectiveUntil: normalized.effectiveUntil?.toISOString() ?? null,
@@ -1364,7 +1383,8 @@ export class PriceListsService implements OnModuleInit {
     });
     const linkData = {
       supplierProductCode: item.supplierCode,
-      lastKnownPrice: item.unitPrice,
+      lastKnownPrice: item.priceSchedule?.tiers[0]?.unitPrice ?? item.unitPrice,
+      priceSchedule: item.priceSchedule ?? Prisma.DbNull,
       lastPriceCurrencyCode: item.currencyCode,
       effectiveFrom: item.effectiveFrom ? new Date(item.effectiveFrom) : null,
       effectiveUntil: item.effectiveUntil
@@ -1457,6 +1477,7 @@ export class PriceListsService implements OnModuleInit {
       supplierCode: row.supplierCode,
       productName: row.productName,
       unitPrice: row.unitPrice,
+      ...(row.priceSchedule && { priceSchedule: row.priceSchedule }),
       currencyCode: row.currencyCode,
       effectiveFrom: row.effectiveFrom?.toISOString() ?? null,
       effectiveUntil: row.effectiveUntil?.toISOString() ?? null,
@@ -1576,7 +1597,8 @@ export class PriceListsService implements OnModuleInit {
     const payload = JSON.stringify(
       updates.map(({ linkId, row }) => ({
         link_id: linkId,
-        unit_price: row.unitPrice,
+        unit_price: row.priceSchedule?.tiers[0]?.unitPrice ?? row.unitPrice,
+        price_schedule: row.priceSchedule ?? null,
         currency_code: row.currencyCode,
         moq: row.moq ?? null,
         moq_present: row.moq !== undefined,
@@ -1595,6 +1617,7 @@ export class PriceListsService implements OnModuleInit {
         "linkId",
         "supplierCompanyId",
         "unitPrice",
+        "priceSchedule",
         "currencyCode",
         "moq",
         "moqPresent",
@@ -1611,6 +1634,7 @@ export class PriceListsService implements OnModuleInit {
         batch.link_id,
         ${supplierCompanyId}::uuid,
         batch.unit_price,
+        batch.price_schedule,
         batch.currency_code,
         batch.moq,
         batch.moq_present,
@@ -1623,6 +1647,7 @@ export class PriceListsService implements OnModuleInit {
       FROM jsonb_to_recordset(${payload}::jsonb) AS batch(
         link_id uuid,
         unit_price decimal(18, 6),
+        price_schedule jsonb,
         currency_code text,
         moq decimal(18, 4),
         moq_present boolean,
@@ -1635,6 +1660,7 @@ export class PriceListsService implements OnModuleInit {
       ON CONFLICT ("importId", "linkId") DO UPDATE
       SET
         "unitPrice" = EXCLUDED."unitPrice",
+        "priceSchedule" = EXCLUDED."priceSchedule",
         "currencyCode" = EXCLUDED."currencyCode",
         "moq" = EXCLUDED."moq",
         "moqPresent" = EXCLUDED."moqPresent",
@@ -1660,6 +1686,7 @@ export class PriceListsService implements OnModuleInit {
       UPDATE "catalog_supplier_product_links" AS link
       SET
         "lastKnownPrice" = staged."unitPrice",
+        "priceSchedule" = staged."priceSchedule",
         "lastPriceCurrencyCode" = staged."currencyCode",
         "moq" = CASE
           WHEN staged."moqPresent" THEN staged."moq"
@@ -1706,7 +1733,8 @@ export class PriceListsService implements OnModuleInit {
         rowNumber: item.rowNumber,
         supplierCode: item.supplierCode,
         productName: item.productName,
-        unitPrice: item.unitPrice,
+        unitPrice: item.priceSchedule?.tiers[0]?.unitPrice ?? item.unitPrice,
+        priceSchedule: item.priceSchedule ?? Prisma.DbNull,
         currencyCode: item.currencyCode,
         effectiveFrom: item.effectiveFrom ? new Date(item.effectiveFrom) : null,
         effectiveUntil: item.effectiveUntil
@@ -1726,7 +1754,8 @@ export class PriceListsService implements OnModuleInit {
     const payload = JSON.stringify(
       updates.map(({ linkId, row }) => ({
         id: linkId,
-        unit_price: row.unitPrice,
+        unit_price: row.priceSchedule?.tiers[0]?.unitPrice ?? row.unitPrice,
+        price_schedule: row.priceSchedule ?? null,
         currency_code: row.currencyCode,
         moq: row.moq ?? null,
         moq_present: row.moq !== undefined,
@@ -1741,6 +1770,7 @@ export class PriceListsService implements OnModuleInit {
       UPDATE "catalog_supplier_product_links" AS link
       SET
         "lastKnownPrice" = batch.unit_price,
+        "priceSchedule" = batch.price_schedule,
         "lastPriceCurrencyCode" = batch.currency_code,
         "moq" = CASE WHEN batch.moq_present THEN batch.moq ELSE link."moq" END,
         "leadTimeDays" = CASE
@@ -1753,6 +1783,7 @@ export class PriceListsService implements OnModuleInit {
       FROM jsonb_to_recordset(${payload}::jsonb) AS batch(
         id uuid,
         unit_price decimal(18, 6),
+        price_schedule jsonb,
         currency_code text,
         moq decimal(18, 4),
         moq_present boolean,
@@ -1805,6 +1836,7 @@ export class PriceListsService implements OnModuleInit {
               'supplierCode', item."supplierCode",
               'productName', item."productName",
               'unitPrice', item."unitPrice",
+              'priceSchedule', item."priceSchedule",
               'currencyCode', item."currencyCode",
               'effectiveFrom', item."effectiveFrom",
               'effectiveUntil', item."effectiveUntil"

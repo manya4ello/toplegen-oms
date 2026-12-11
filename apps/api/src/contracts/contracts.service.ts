@@ -1,3 +1,4 @@
+import { lockTradeContract } from '../procurement/direct-trade-contract';
 import { noIdempotencyEffect } from '../common/idempotency-retention';
 import { randomUUID } from 'node:crypto';
 import {
@@ -251,6 +252,7 @@ export class ContractsService {
       ReturnType<AuditService['recordEventDurably']>
     > | null = null;
     const item = await this.prisma.$transaction(async (tx) => {
+      await lockTradeContract(tx, tenantId, id);
       const existing = await tx.crmContract.findFirst({
         where: { id, tenantId },
       });
@@ -267,6 +269,10 @@ export class ContractsService {
           code: 'CONTRACT_VOIDED',
           message: 'Contract is voided and can no longer be edited',
         });
+      }
+
+      if (fields.kind !== existing.kind && await tx.procDirectTradeRecord.count({ where: { tenantId, contractId: id } })) {
+        throw new ConflictException('A contract with linked trades must retain its commercial side');
       }
 
       // Always re-run the duplicate check with the contract's own row

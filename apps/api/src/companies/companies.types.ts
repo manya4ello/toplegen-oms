@@ -21,6 +21,15 @@ export interface CompanyContact {
   isPrimary: boolean;
 }
 
+export type CompanyAddress = {
+  addressType: string;
+  line1: string;
+  line2?: string;
+  city: string;
+  postalCode?: string;
+  countryCode: string;
+};
+
 export interface CompanyWorkspace {
   company: CompanyListItem & {
     notes: string;
@@ -35,12 +44,7 @@ export interface CompanyWorkspace {
       currencyCode: string;
       iban: string;
     }>;
-    addresses: Array<{
-      addressType: string;
-      line1: string;
-      city: string;
-      countryCode: string;
-    }>;
+    addresses: CompanyAddress[];
   };
   contacts: CompanyContact[];
   salesContext: {
@@ -78,8 +82,10 @@ export interface UpsertCompanyRequest {
   countryCode: string;
   taxId: string;
   manager: string;
+  managerUserId?: string | null;
   city: string;
   notes?: string;
+  addresses?: CompanyAddress[];
   roles: string[];
   isActive: boolean;
   creditLimit?: string | null;

@@ -1,5 +1,7 @@
 'use client';
 
+import { DirectoryField, DeliveryTermsField } from '@/components/directory-field';
+
 import { AutoGrowTextarea } from '@/components/auto-grow-textarea';
 
 import { useState, useEffect } from 'react';
@@ -206,16 +208,7 @@ export function CreateQuotationButton({
         <div className="grid gap-4 sm:grid-cols-3">
           <div>
             <label className="mb-1 block text-xs font-medium text-slate-500">Валюта</label>
-            <select
-              value={form.currencyCode}
-              onChange={(e) => setForm((f) => ({ ...f, currencyCode: e.target.value }))}
-              className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm"
-            >
-              <option value="USD">USD</option>
-              <option value="EUR">EUR</option>
-              <option value="ILS">ILS</option>
-              <option value="RUB">RUB</option>
-            </select>
+            <DirectoryField kind="currency" label="Валюта" value={form.currencyCode} onChange={next => setForm((f) => ({ ...f, currencyCode: next }))} />
           </div>
           <div>
             <label className="mb-1 block text-xs font-medium text-slate-500">Срок действия</label>
@@ -224,8 +217,7 @@ export function CreateQuotationButton({
           </div>
           <div>
             <label className="mb-1 block text-xs font-medium text-slate-500">Incoterm</label>
-            <input value={form.incoterm} onChange={(e) => setForm((c) => ({ ...c, incoterm: e.target.value }))}
-              className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm" placeholder="EXW" />
+            <DeliveryTermsField value={form.incoterm} onChange={next => setForm((c) => ({ ...c, incoterm: next }))} />
           </div>
         </div>
 
@@ -326,11 +318,7 @@ export function CreateQuotationButton({
                         />
                       </td>
                       <td className="px-2 py-1.5">
-                        <input
-                          value={line.uom}
-                          onChange={(e) => updateLine(i, { uom: e.target.value })}
-                          className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-sm"
-                        />
+                        <DirectoryField kind="unit" label={`Единица строки ${i + 1}`} value={line.uom} onChange={next => updateLine(i, { uom: next })} />
                       </td>
                       <td className="px-2 py-1.5">
                         <input

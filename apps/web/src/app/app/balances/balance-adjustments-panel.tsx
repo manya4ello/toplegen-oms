@@ -1,5 +1,7 @@
 'use client';
 
+import { DirectoryField } from '@/components/directory-field';
+
 import { useCallback, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useLocale } from '@/components/providers';
@@ -114,7 +116,6 @@ const COPY = {
   },
 } as const;
 
-const CURRENCIES = ['USD', 'EUR', 'ILS', 'CNY', 'GBP'] as const;
 
 export async function postBalanceAdjustment(
   fetcher: typeof fetch,
@@ -394,18 +395,7 @@ export function BalanceAdjustmentsPanel({
           </label>
           <label className="text-xs font-medium text-text-2">
             {c.currency}
-            <select
-              value={currencyCode}
-              onChange={(event) => setCurrencyCode(event.target.value)}
-              disabled={saving}
-              className="mt-1 h-9 w-full rounded-input border border-border-2 bg-surface px-2 text-sm text-text-1"
-            >
-              {CURRENCIES.map((code) => (
-                <option key={code} value={code}>
-                  {code}
-                </option>
-              ))}
-            </select>
+            <DirectoryField kind="currency" value={currencyCode} onChange={next => setCurrencyCode(next)} disabled={saving} />
           </label>
           <label className="text-xs font-medium text-text-2">
             {c.documentDate}

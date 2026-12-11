@@ -149,9 +149,24 @@ export class CurrenciesService implements OnModuleInit {
     return fromRate / toRate;
   }
 
+  async getDecimalCrossRate(from: string, to: string, tx: Prisma.TransactionClient): Promise<string | null> {
+    if (from === to) return '1';
+    const rates = await this.loadFromPrisma(tx);
+    const numerator = this.bestRateTextToIls(from, rates);
+    const denominator = this.bestRateTextToIls(to, rates);
+    if (!numerator || !denominator || new Prisma.Decimal(denominator).lte(0)) return null;
+    return new Prisma.Decimal(numerator).dividedBy(denominator).toFixed();
+  }
+
   /** Best rate (highest source priority, then latest date) for X→ILS. */
   private bestRateToIls(currency: string, rates = this.rates): number | null {
-    if (currency === 'ILS') return 1;
+    const best = this.bestRateTextToIls(currency, rates);
+    const value = best === null ? NaN : Number(best);
+    return Number.isFinite(value) ? value : null;
+  }
+
+  private bestRateTextToIls(currency: string, rates = this.rates): string | null {
+    if (currency === 'ILS') return '1';
     const candidates = rates.filter(
       (r) => r.fromCurrency === currency && r.toCurrency === 'ILS',
     );
@@ -169,8 +184,7 @@ export class CurrenciesService implements OnModuleInit {
     });
     const best = candidates[0];
     if (!best) return null;
-    const num = Number(best.rate);
-    return Number.isFinite(num) ? num : null;
+    return best.rate;
   }
 
   async getLatestRates(): Promise<CurrencyRatesWorkspace> {

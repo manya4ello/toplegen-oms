@@ -1,3 +1,5 @@
+import { canReadSupplierTiers } from '../auth/supplier-tier-visibility';
+import { supplierTierBasis, readSupplierPriceSchedule, type SupplierTierBasis } from './supplier-price-tiers';
 import { assertOperationalPurchaseOrder, isHistoricalPurchaseOrder, type PurchaseOrderOrigin } from './purchase-order-origin';
 import { checkPurchaseOrder, checkPurchasingQualification, qualificationProducts } from './supplier-qualification';
 import { lockAuthUserActorFence } from '../auth/auth-user-fence';
@@ -251,7 +253,7 @@ export class PurchaseOrderCommitmentService {
           const total = awards.reduce(
             (sum, award) =>
               sum.add(
-                new Prisma.Decimal(award.quantity).mul(award.unitPrice),
+                (award.tierPricingBasis as SupplierTierBasis | null)?.lineTotal ?? new Prisma.Decimal(award.quantity).mul(award.unitPrice),
               ),
             new Prisma.Decimal(0),
           );
@@ -270,6 +272,11 @@ export class PurchaseOrderCommitmentService {
           const lineSnapshots = awards.map((award) => {
             const quantity = new Prisma.Decimal(award.quantity);
             const unitCost = new Prisma.Decimal(award.unitPrice);
+            const tierBasis = award.tierPricingBasis as SupplierTierBasis | null;
+            if (tierBasis) {
+              const exact = new Prisma.Decimal(tierBasis.lineTotal);
+              if (exact.decimalPlaces() > 6 || exact.gte('1000000000000')) throw new ConflictException('The tier total exceeds the purchase-order line precision');
+            }
             return {
               id: randomUUID(),
               demandAwardId: award.id,
@@ -286,7 +293,7 @@ export class PurchaseOrderCommitmentService {
               uom: award.demandItem.uom,
               unitCost,
               currencyCode,
-              lineTotal: quantity.mul(unitCost),
+              lineTotal: tierBasis ? new Prisma.Decimal(tierBasis.lineTotal) : quantity.mul(unitCost),
               sourceEvidence: {
                 awardId: award.id,
                 demandGroupId,
@@ -298,6 +305,7 @@ export class PurchaseOrderCommitmentService {
                 validUntil: award.validUntil?.toISOString() ?? null,
                 moq: award.moq?.toString() ?? null,
                 multiples: award.multiples?.toString() ?? null,
+                ...(tierBasis ? { tierPricingBasis: tierBasis } : {}),
                 awardedByUserId: award.createdByUserId,
                 awardedAt: award.createdAt.toISOString(),
               },
@@ -599,6 +607,9 @@ export class PurchaseOrderCommitmentService {
     const paymentTerms = this.requiredText(body.paymentTerms, 'paymentTerms');
     const incoterm = this.requiredText(body.incoterm, 'incoterm');
     const reason = this.requiredText(body.reason, 'reason');
+    if (body.repriceLines !== undefined && (!Array.isArray(body.repriceLines) || !body.repriceLines.length))
+      throw new BadRequestException('Specify the tier-priced lines to amend');
+    if (body.repriceLines && !canReadSupplierTiers(actor)) throw new ForbiddenException('Supplier price schedule permissions are required');
     return this.mutatePurchaseOrder(
       'amend',
       purchaseOrderId,
@@ -612,6 +623,7 @@ export class PurchaseOrderCommitmentService {
           );
         }
         this.assertExpectedRevision(po.revision, body.expectedRevision);
+        const adjusted = body.repriceLines ? await this.repriceAmendment(tx, po, body.repriceLines) : null;
         const nextRevision = po.revision + 1;
         const timeline = this.prependTimeline(po.timelineJson, {
           at: new Date().toISOString(),
@@ -621,6 +633,7 @@ export class PurchaseOrderCommitmentService {
         await tx.procPurchaseOrder.update({
           where: { id: po.id },
           data: {
+            ...(adjusted && { linesJson: adjusted.linesJson, totalAmount: adjusted.totalAmount }),
             revision: nextRevision,
             status: 'draft',
             paymentTerms,
@@ -661,7 +674,7 @@ export class PurchaseOrderCommitmentService {
               entityType: 'purchase_order',
               entityId: po.id,
               entityLabel: po.poNo,
-              detail: { previousRevision: po.revision, revision: nextRevision, reason },
+              detail: { previousRevision: po.revision, revision: nextRevision, reason, ...(adjusted && { repricedLines: adjusted.audit }) },
             },
             randomUUID(),
             tx,
@@ -669,6 +682,39 @@ export class PurchaseOrderCommitmentService {
         );
       },
     );
+  }
+
+  private async repriceAmendment(tx: Tx, po: ProcPurchaseOrder, changes: NonNullable<AmendPurchaseOrderRequest['repriceLines']>) {
+    const lines = await tx.procPurchaseOrderLine.findMany({ where: { tenantId: po.tenantId, purchaseOrderId: po.id }, include: { demandAward: true } });
+    const updated = new Map<string, { quantity: Prisma.Decimal; unitCost: Prisma.Decimal; lineTotal: Prisma.Decimal }>();
+    const audit = [];
+    for (const change of changes) {
+      const line = lines.find(item => item.id === change?.lineId);
+      if (!line || updated.has(line.id) || !line.demandAward) throw new BadRequestException('Supply distinct awarded lines from this purchase order');
+      const source = this.objectValue(line.sourceEvidenceJson);
+      const award = line.demandAward;
+      const frozen = award.tierPricingBasis as SupplierTierBasis | null;
+      if (!frozen || !source.tierPricingBasis) throw new ConflictException('This line has no awarded supplier price schedule');
+      if (award.validUntil && award.validUntil <= new Date()) throw new ConflictException('Supplier pricing has expired; obtain a new offer');
+      if (line.supplierDispatchedQty.gt(0) || line.receivedQty.gt(0)) throw new ConflictException('The purchase-order line has inbound execution');
+      const basis = { ...frozen, ...supplierTierBasis(readSupplierPriceSchedule(frozen.schedule), change.quantity, frozen.currency, frozen.baseCurrency, frozen.fxRate) };
+      const quantity = new Prisma.Decimal(basis.quantity);
+      if (quantity.gt(award.quantity) || (award.moq && quantity.lt(award.moq)) || (award.multiples && !quantity.mod(award.multiples).isZero()))
+        throw new ConflictException('The amended quantity must satisfy the supplier MOQ, pack size and awarded quantity');
+      const lineTotal = new Prisma.Decimal(basis.lineTotal);
+      if (lineTotal.decimalPlaces() > 6 || lineTotal.gte('1000000000000')) throw new ConflictException('The tier total exceeds the purchase-order line precision');
+      const newValues = { quantity, unitCost: new Prisma.Decimal(basis.effectiveUnitPrice), lineTotal };
+      await tx.procPurchaseOrderLine.update({ where: { id: line.id }, data: { ...newValues, sourceEvidenceJson: { ...source, tierPricingBasis: basis } as Prisma.InputJsonValue } });
+      updated.set(line.id, newValues);
+      audit.push({ lineId: line.id, awardId: award.id, previousQuantity: line.quantity.toFixed(), quantity: basis.quantity,
+        previousLineTotal: line.lineTotal.toFixed(), lineTotal: basis.lineTotal, currency: basis.currency });
+    }
+    const total = lines.reduce((sum, line) => sum.plus((updated.get(line.id) ?? line).lineTotal), new Prisma.Decimal(0));
+    const snapshots = (this.arrayValue(po.linesJson) as PurchaseOrderWorkspace['lines']).map(line => {
+      const row = updated.get(line.id);
+      return row ? { ...line, quantity: row.quantity.toNumber(), unitCost: this.money(po.currencyCode, row.unitCost), lineTotal: this.money(po.currencyCode, row.lineTotal) } : line;
+    });
+    return { audit, linesJson: snapshots as unknown as Prisma.InputJsonValue, totalAmount: this.money(po.currencyCode, total) };
   }
 
   async mapExternalLineProduct(
@@ -1004,10 +1050,12 @@ export class PurchaseOrderCommitmentService {
           );
         }
         const amount = exactExternalAmount ?? normalized.reduce(
-          (sum, { line, quantity }) =>
-            sum.add(quantity.mul(line.unitCost)),
+          (sum, { line, quantity }) => sum.add(this.objectValue(line.sourceEvidenceJson).tierPricingBasis ? line.lineTotal : quantity.mul(line.unitCost)),
           new Prisma.Decimal(0),
         );
+        if (normalized.some(({ line }) => this.objectValue(line.sourceEvidenceJson).tierPricingBasis) && amount.decimalPlaces() > 2) {
+          throw new ConflictException('The exact tier-priced obligation cannot be represented by the payable ledger');
+        }
         if (!po.supplierCompanyId) {
           throw new ConflictException(
             'Supplier company link is required to create a payable intent',
@@ -1750,6 +1798,8 @@ export class PurchaseOrderCommitmentService {
       id: string;
       quantity: Prisma.Decimal;
       unitCost: Prisma.Decimal;
+      lineTotal: Prisma.Decimal;
+      sourceEvidenceJson: Prisma.JsonValue;
     }>,
   ): Array<{
     line: (typeof lines)[number];
@@ -1804,6 +1854,7 @@ export class PurchaseOrderCommitmentService {
         unitCost: Prisma.Decimal;
         currencyCode: string;
         lineTotal: Prisma.Decimal;
+        sourceEvidenceJson: Prisma.JsonValue;
       }>;
       communications?: Array<{
         id: string;
@@ -1855,6 +1906,7 @@ export class PurchaseOrderCommitmentService {
           landedCostPerUnit: null,
           moq: null,
           moqWarning: null,
+          ...(this.objectValue(line.sourceEvidenceJson).tierPricingBasis ? { tierPricingBasis: this.objectValue(line.sourceEvidenceJson).tierPricingBasis as SupplierTierBasis } : {}),
           alternativeProductName: null,
           isSubstitution: false,
           demandAwardId: line.demandAwardId,

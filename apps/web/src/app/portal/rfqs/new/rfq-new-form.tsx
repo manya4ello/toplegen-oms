@@ -1,5 +1,6 @@
 'use client';
 
+import { AutocompleteSelect } from '@/components/autocomplete-select';
 import { useRouter } from 'next/navigation';
 import { useLocale } from '@/components/providers';
 import { requestQuantityCopy } from '@/lib/request-quantity';
@@ -20,15 +21,21 @@ function formatSize(bytes: number): string {
   return `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
-export function RfqNewForm({ draftScope }: { draftScope: string }) {
+export function RfqNewForm({ draftScope, units }: { draftScope: string; units: string[] | null }) {
   const router = useRouter();
   const { locale } = useLocale();
+  const unitCopy = {
+    en: { label: 'Unit', empty: 'No units available', unavailable: 'Unit directory unavailable' },
+    he: { label: 'יחידה', empty: 'אין יחידות זמינות', unavailable: 'מדריך היחידות אינו זמין' },
+    ru: { label: 'Единица', empty: 'Нет доступных единиц', unavailable: 'Справочник единиц недоступен' },
+  }[locale];
+  const initialUnit = units?.includes('pcs') ? 'pcs' : units?.[0] ?? '';
   const quantityCopy = requestQuantityCopy[locale];
   const draftKey = `toplegen:portal-rfq-draft:v1:${draftScope}`;
   const fileInputRef = useRef<HTMLInputElement>(null);
   const submissionIdRef = useRef<string | null>(null);
   const [lines, setLines] = useState<RfqLine[]>([
-    { requestedText: '', quantity: '', uomCode: 'pcs' },
+    { requestedText: '', quantity: '', uomCode: initialUnit },
   ]);
   const [desiredDate, setDesiredDate] = useState('');
   const [notes, setNotes] = useState('');
@@ -71,7 +78,7 @@ export function RfqNewForm({ draftScope }: { draftScope: string }) {
   }, [draftKey, draftLoaded, lines, desiredDate, notes]);
 
   function addLine() {
-    setLines((prev) => [...prev, { requestedText: '', quantity: '', uomCode: 'pcs' }]);
+    setLines((prev) => [...prev, { requestedText: '', quantity: '', uomCode: initialUnit }]);
   }
 
   function removeLine(index: number) {
@@ -103,6 +110,7 @@ export function RfqNewForm({ draftScope }: { draftScope: string }) {
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (lines.some(line => !line.uomCode)) { setError(units ? unitCopy.empty : unitCopy.unavailable); return; }
     setIsPending(true);
     setError(null);
 
@@ -112,7 +120,7 @@ export function RfqNewForm({ draftScope }: { draftScope: string }) {
         // Keep absence distinct from an explicit zero/invalid value. The API
         // owns defaulting and validation; do not invent demand in the browser.
         quantity: line.quantity.trim() ? line.quantity : null,
-        uomCode: line.uomCode || 'pcs',
+        uomCode: line.uomCode,
       })),
       desiredDate: desiredDate || undefined,
       notes: notes || undefined,
@@ -234,13 +242,11 @@ export function RfqNewForm({ draftScope }: { draftScope: string }) {
                 />
               </label>
               <label className="grid gap-1 text-sm">
-                <span className="text-xs text-slate-500">Unit</span>
-                <input
-                  value={line.uomCode}
-                  onChange={(e) => updateLine(index, 'uomCode', e.target.value)}
-                  placeholder="pcs"
-                  className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-blue-500"
-                />
+                <span className="text-xs text-slate-500">{unitCopy.label}</span>
+                <AutocompleteSelect value={line.uomCode} textValue={line.uomCode} placeholder={unitCopy.label}
+                  options={(units ?? []).map(value => ({ value, label: value }))} required
+                  typeToSearchLabel={units ? unitCopy.empty : unitCopy.unavailable}
+                  onChange={value => updateLine(index, 'uomCode', value)} />
               </label>
             </div>
           </div>

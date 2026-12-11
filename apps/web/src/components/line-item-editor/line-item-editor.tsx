@@ -832,6 +832,7 @@ export function LineItemEditor<R extends LineItemRow = LineItemRow>(
                 onCellClick={(rIdx, cIdx) => setCursor({ row: rIdx, col: cIdx })}
                 onCellDoubleClick={() => beginEdit()}
                 onDraftChange={setDraftValue}
+                onPick={(columnId, value) => { setCellValue(rowIdx, columnId, value); setEditing(false); gridRef.current?.focus(); }}
                 readOnly={readOnly || row.readOnly === true}
                 showSelectColumn={!readOnly}
                 isSelected={selectedIds.has(row.id)}
@@ -1157,6 +1158,7 @@ interface RowProps<R extends LineItemRow> {
   onCellClick: (row: number, col: number) => void;
   onCellDoubleClick: () => void;
   onDraftChange: (next: string) => void;
+  onPick: (columnId: string, value: string) => void;
   readOnly: boolean;
   /** Render an extra leading checkbox column for bulk selection. */
   showSelectColumn: boolean;
@@ -1181,7 +1183,7 @@ interface RowProps<R extends LineItemRow> {
 
 function Row<R extends LineItemRow>({
   row, rowIdx, columns, rowHeight, cursor, editing, draftValue,
-  editorInputRef, onCellClick, onCellDoubleClick, onDraftChange, readOnly,
+  editorInputRef, onCellClick, onCellDoubleClick, onDraftChange, onPick, readOnly,
   showSelectColumn, isSelected, onToggleSelected,
   draggable, isDragOver, onDragStart, onDragOver, onDrop, onDragEnd,
   frozenOffsets, labels,
@@ -1363,7 +1365,11 @@ function Row<R extends LineItemRow>({
             }}
             title={validation?.message}
           >
-            {isEditing ? (
+            {isEditing && col.editor ? (
+              <div onKeyDown={event => { if (event.key !== 'Tab' && event.key !== 'Escape') event.stopPropagation(); }}>
+                {col.editor(draftValue, next => onPick(col.id, next))}
+              </div>
+            ) : isEditing ? (
               <input
                 ref={editorInputRef}
                 aria-label={col.header}

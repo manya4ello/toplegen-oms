@@ -24,6 +24,11 @@ export class PiiResidualErasureController {
   confirmFiles(@Param('jobId') job: string, @Param('operationId') id: string, @Body() body: unknown, @CurrentUser() actor: AuthUser) { return this.files.confirm(job, id, body, actor); }
   @Post('operations/:operationId/retry-files') @Header('Cache-Control', 'no-store')
   retryFiles(@Param('jobId') job: string, @Param('operationId') id: string, @CurrentUser() actor: AuthUser) { return this.files.retry(job, id, actor); }
+  @Get('subject-options/:family') @Header('Cache-Control', 'no-store')
+  subjectOptions(@Param('jobId') job: string, @Param('family') family: string, @CurrentUser() actor: AuthUser,
+    @Query('q') q = '', @Query('rfqId') rfqId?: string) {
+    return this.service.subjectOptions(job, family, q, rfqId, actor);
+  }
   @Get('candidates/:family') @Header('Cache-Control', 'no-store')
   candidates(@Param('jobId') job: string, @Param('family') family: string, @Query('cursor') cursor: string | undefined, @CurrentUser() actor: AuthUser) {
     return this.service.candidates(job, family, cursor, actor);

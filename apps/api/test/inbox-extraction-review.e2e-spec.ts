@@ -1,3 +1,4 @@
+import type { App } from 'supertest/types';
 import { createHmac, randomUUID } from 'node:crypto';
 import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
@@ -67,7 +68,7 @@ describePg('FEAT-066 internal review actual credentials and PostgreSQL', () => {
     audit: AuditService,
     source: InboxExtractionSourceService,
     auth: AuthService,
-    app: INestApplication,
+    app: INestApplication<App>,
     pat: string,
     readerPat: string;
   const extraction = {
@@ -170,12 +171,32 @@ describePg('FEAT-066 internal review actual credentials and PostgreSQL', () => {
     ).permissions;
     pat = (
       await run(() =>
-        auth.createApiToken(actual, { name: 'Synthetic review proof' }, undefined, { source: 'session', actorUserId: (actual).id, sessionId: 'synthetic-fixture-session', authorizationEpoch: 0 }),
+        auth.createApiToken(
+          actual,
+          { name: 'Synthetic review proof' },
+          undefined,
+          {
+            source: 'session',
+            actorUserId: actual.id,
+            sessionId: 'synthetic-fixture-session',
+            authorizationEpoch: 0,
+          },
+        ),
       )
     ).token;
     readerPat = (
       await run(() =>
-        auth.createApiToken(reader, { name: 'Synthetic review reader' }, undefined, { source: 'session', actorUserId: (reader).id, sessionId: 'synthetic-fixture-session', authorizationEpoch: 0 }),
+        auth.createApiToken(
+          reader,
+          { name: 'Synthetic review reader' },
+          undefined,
+          {
+            source: 'session',
+            actorUserId: reader.id,
+            sessionId: 'synthetic-fixture-session',
+            authorizationEpoch: 0,
+          },
+        ),
       )
     ).token;
     const access = new EmailConnectorAccessService(prisma),
@@ -216,7 +237,7 @@ describePg('FEAT-066 internal review actual credentials and PostgreSQL', () => {
         { provide: InboxExtractionReviewService, useValue: review },
       ],
     }).compile();
-    app = module.createNestApplication();
+    app = module.createNestApplication<INestApplication<App>>();
     app.use((_req: unknown, _res: unknown, next: () => void) =>
       tenant.run(tenantId, () =>
         context.run({ requestId: `review-${randomUUID()}` }, next),
@@ -404,7 +425,12 @@ describePg('FEAT-066 internal review actual credentials and PostgreSQL', () => {
         .get(url(f) + query)
         .set('Authorization', `Bearer ${token}`)
         .expect(200)
-    ).body;
+    ).body as {
+      state: { items: unknown[] };
+      revision: number;
+      operation: unknown;
+      quality: unknown;
+    };
   const command = (f: Fixture, extra = {}) => ({
     operationId: randomUUID(),
     expectedGeneration: 1,
@@ -417,7 +443,7 @@ describePg('FEAT-066 internal review actual credentials and PostgreSQL', () => {
     productChoice: { kind: 'unresolved' },
     ...extra,
   });
-  const post = (f: Fixture, body: unknown, token = pat) =>
+  const post = (f: Fixture, body: object, token = pat) =>
     request(app.getHttpServer())
       .post(url(f))
       .set('Authorization', `Bearer ${token}`)
@@ -567,11 +593,15 @@ describePg('FEAT-066 internal review actual credentials and PostgreSQL', () => {
     const changed = await post(f, { ...cmd, facts: { quantity: '3' } }).expect(
       409,
     );
-    expect(changed.body.code).toBe('EMAIL_REVIEW_OPERATION_REUSED');
+    expect((changed.body as { code: string }).code).toBe(
+      'EMAIL_REVIEW_OPERATION_REUSED',
+    );
     const stale = await post(f, { ...cmd, operationId: randomUUID() }).expect(
       409,
     );
-    expect(stale.body.code).toBe('EMAIL_REVIEW_REVISION_CHANGED');
+    expect((stale.body as { code: string }).code).toBe(
+      'EMAIL_REVIEW_REVISION_CHANGED',
+    );
     expect(
       await run(() =>
         prisma.emailExtractionReviewRevision.count({

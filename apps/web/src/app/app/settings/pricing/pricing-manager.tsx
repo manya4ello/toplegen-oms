@@ -1,5 +1,7 @@
 'use client';
 
+import { DirectoryField } from '@/components/directory-field';
+
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 import type { PricingCalculation, PricingRuleRecord, PricingRulesWorkspace } from '@/lib/domain';
@@ -59,11 +61,12 @@ export function PricingManager({ workspace }: { workspace: PricingRulesWorkspace
   const [calcPending, setCalcPending] = useState(false);
 
   function updateForm(field: keyof CreateFormState, value: string) {
-    setForm((prev) => ({ ...prev, [field]: value }));
+    setForm((prev) => ({ ...prev, [field]: value, ...(field === 'scopeType' ? { scopeValue: '' } : {}) }));
   }
 
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault();
+    if (form.scopeType !== 'global' && !form.scopeValue) { setError('Choose a scope value.'); return; }
     setIsPending(true);
     setError(null);
 
@@ -188,19 +191,7 @@ export function PricingManager({ workspace }: { workspace: PricingRulesWorkspace
               {form.scopeType !== 'global' && (
                 <label className="flex flex-col gap-1">
                   <span className="text-xs font-medium text-text-3">Scope value *</span>
-                  <input
-                    required
-                    value={form.scopeValue}
-                    onChange={(e) => updateForm('scopeValue', e.target.value)}
-                    className="rounded-lg border border-border-1 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-text-1"
-                    placeholder={
-                      form.scopeType === 'manufacturer'
-                        ? 'e.g. Bosch'
-                        : form.scopeType === 'category'
-                          ? 'e.g. Power Tools'
-                          : 'Client company ID'
-                    }
-                  />
+                  <DirectoryField kind={form.scopeType === 'client' ? 'company' : form.scopeType === 'category' ? 'category' : 'manufacturer'} value={form.scopeValue} onChange={next => updateForm('scopeValue', next)} companyRole="customer" required />
                 </label>
               )}
 
@@ -374,32 +365,17 @@ export function PricingManager({ workspace }: { workspace: PricingRulesWorkspace
 
           <label className="flex flex-col gap-1">
             <span className="text-xs font-medium text-text-3">Manufacturer</span>
-            <input
-              value={calcForm.manufacturerName}
-              onChange={(e) => setCalcForm((p) => ({ ...p, manufacturerName: e.target.value }))}
-              className="rounded-lg border border-border-1 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-text-1"
-              placeholder="Optional"
-            />
+            <DirectoryField kind="manufacturer" value={calcForm.manufacturerName} onChange={next => setCalcForm((p) => ({ ...p, manufacturerName: next }))} />
           </label>
 
           <label className="flex flex-col gap-1">
             <span className="text-xs font-medium text-text-3">Category</span>
-            <input
-              value={calcForm.categoryName}
-              onChange={(e) => setCalcForm((p) => ({ ...p, categoryName: e.target.value }))}
-              className="rounded-lg border border-border-1 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-text-1"
-              placeholder="Optional"
-            />
+            <DirectoryField kind="category" value={calcForm.categoryName} onChange={next => setCalcForm((p) => ({ ...p, categoryName: next }))} />
           </label>
 
           <label className="flex flex-col gap-1">
-            <span className="text-xs font-medium text-text-3">Client company ID</span>
-            <input
-              value={calcForm.clientCompanyId}
-              onChange={(e) => setCalcForm((p) => ({ ...p, clientCompanyId: e.target.value }))}
-              className="rounded-lg border border-border-1 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-text-1"
-              placeholder="Optional"
-            />
+            <span className="text-xs font-medium text-text-3">Client company</span>
+            <DirectoryField kind="company" value={calcForm.clientCompanyId} onChange={next => setCalcForm((p) => ({ ...p, clientCompanyId: next }))} companyRole="customer" />
           </label>
 
           <div className="col-span-full flex justify-end">

@@ -11,6 +11,7 @@ import type { DocumentSyncReport, SyncEntityType, SyncResult } from './sync.type
 import { syncResultConfirmed } from './sync.types';
 import { ledgerHash, newClientLedgerReport, parseClientLedgerReport } from '../icount/icount-client-ledger';
 import { collectClientLedger } from './icount-client-ledger-sync';
+import { mirrorDays, mirrorSelect } from './document-mirror-evidence';
 import { presentAdminLedgerLogs } from './icount-ledger-presentation';
 
 const PROVIDER = 'icount';
@@ -63,6 +64,7 @@ export class SyncService {
   private async runExclusiveSync(tenantId: string, entities: SyncEntityType[], fromDate?: string): Promise<SyncResult[]> {
     let session: import('../icount/icount.client').ICountSession | undefined;
 
+    let configurationRevision: string | undefined;
     const results: SyncResult[] = [];
 
     for (const entity of entities) {
@@ -74,7 +76,7 @@ export class SyncService {
       const startedAt = Date.now();
 
       try {
-        session ??= await this.icountClient.authenticate(await this.configService.getCredentials(tenantId, PROVIDER));
+        session ??= await this.icountClient.authenticate(await this.configService.getCredentials(tenantId, PROVIDER, revision => { configurationRevision = revision; }));
         switch (entity) {
           case 'clients':
             result = await this.syncClients(tenantId, session);
@@ -89,6 +91,7 @@ export class SyncService {
             result = await this.syncDocuments(tenantId, session, log.id, fromDate);
             // The external statement stage is outside IC-R1's bounded document transactions.
             // Its failures retain the already committed document effects and progress.
+            if (configurationRevision) result.report!.configurationRevision = configurationRevision;
             result.report!.clientLedger = newClientLedgerReport(result.report!.fromDate, result.report!.throughDate);
             await this.prisma.externalSyncLog.update({ where: { id: log.id }, data: {
               reportJson: { ...result.report, outcome: 'incomplete' } as unknown as Prisma.InputJsonValue,
@@ -380,7 +383,7 @@ export class SyncService {
       const periodStart = fromDate ?? '1900-01-01';
       const local = await this.prisma.fiscalDocument.findMany({
         where: { tenantId, provider: PROVIDER, issuedAt: { gte: new Date(periodStart), lt: new Date(Date.parse(throughDate) + 86400000) } },
-        select: { id: true, externalId: true, docNo: true, docType: true, companyId: true, currencyCode: true, totalAmount: true, status: true, rawJson: true },
+        select: mirrorSelect,
       });
       const key = (docType: string, docNo: string) => `${docType}:${docNo}`;
       const sourceKeys = new Set(docs.map((doc) => key(mapICountDocToFiscal(doc, tenantId).docType, doc.doc_no)));
@@ -400,14 +403,6 @@ export class SyncService {
         }
         target.set(group, (target.get(group) ?? new Prisma.Decimal(0)).add(amount));
       };
-      for (const doc of docs) {
-        const mapped = mapICountDocToFiscal(doc, tenantId);
-        const documentKey = key(mapped.docType, doc.doc_no);
-        add(sourceAmounts, JSON.stringify([doc.client_id ?? null, doc.currency]), doc, documentKey);
-        const saved = localByKey.get(documentKey);
-        if (saved && (saved.status !== mapped.status || saved.currencyCode !== mapped.currencyCode || !saved.totalAmount.eq(mapped.totalAmount) ||
-            JSON.stringify(icountFinancialState(saved.rawJson)) !== JSON.stringify(icountFinancialState(doc)))) documentMismatchCount++;
-      }
       // Resolve local company IDs through the same provider client identities used by the source set.
       const companies = await this.prisma.crmCompany.findMany({
         where: { tenantId, externalSource: PROVIDER }, select: { id: true, externalId: true, displayName: true },
@@ -415,6 +410,15 @@ export class SyncService {
       const clients = new Map(companies.map((company) => [company.id, company.externalId]));
       const companyByClient = new Map(companies.map((company) => [company.externalId, company.id]));
       const companyNames = new Map(companies.map((company) => [company.externalId, company.displayName]));
+      for (const doc of docs) {
+        const mapped = mapICountDocToFiscal(doc, tenantId);
+        const documentKey = key(mapped.docType, doc.doc_no);
+        add(sourceAmounts, JSON.stringify([doc.client_id ?? null, doc.currency]), doc, documentKey);
+        const saved = localByKey.get(documentKey);
+        if (saved && ((saved.companyId != null && (clients.get(saved.companyId) ?? null) !== (doc.client_id ?? null)) ||
+            saved.status !== mapped.status || saved.currencyCode !== mapped.currencyCode || !saved.totalAmount.eq(mapped.totalAmount) ||
+            JSON.stringify(icountFinancialState(saved.rawJson)) !== JSON.stringify(icountFinancialState(doc)))) documentMismatchCount++;
+      }
       for (const doc of local) add(localAmounts, JSON.stringify([doc.companyId ? clients.get(doc.companyId) ?? null : null, doc.currencyCode]), doc.rawJson, key(doc.docType, doc.docNo));
       const differences: DocumentSyncReport['differences'] = [];
       for (const group of new Set([...sourceAmounts.keys(), ...localAmounts.keys()])) {
@@ -434,6 +438,7 @@ export class SyncService {
         outcome: missingCount || unexpectedCount || differences.length || documentMismatchCount ? 'mismatch' : unknownFinancialKeys.size ? 'incomplete' : 'matched',
         durationMs: Date.now() - t0,
         differences: differences.slice(0, 100),
+        mirrorDays: mirrorDays(local),
       };
       return {
         entityType: 'documents',

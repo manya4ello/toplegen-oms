@@ -68,6 +68,7 @@ export default async function DirectTradeRecordsPage({
         sort: requestedSort(params.sort),
         voided: requestedVoidedFilter(params.voided),
         page: requestedPage(params.page),
+        ...(/^(incoming|outgoing)_(unknown|partial|paid|recorded|excess)$/.test(first(params.paymentStatus) ?? "") ? { paymentStatus: first(params.paymentStatus) } : {}),
         ...(TRACKING_STAGES.includes(first(params.trackingStage) as typeof TRACKING_STAGES[number]) ? { trackingStage: first(params.trackingStage) } : {}),
         ...(['overdue', 'due_week'].includes(first(params.arrival) ?? '') ? { arrival: first(params.arrival) } : {}),
       }}

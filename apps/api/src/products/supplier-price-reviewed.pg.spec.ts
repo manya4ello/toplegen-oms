@@ -81,6 +81,24 @@ pg('U6 supplier price native transaction', () => {
     await expect(run(() => db.$transaction(tx => service.prepareReviewedSupplierPriceInTransaction(command, actor, tx)))).rejects.toMatchObject(expected);
     expect((await run(() => db.catalogSupplierProductLink.findUniqueOrThrow({ where: { id: f.link.id } }))).lastKnownPrice?.toString()).toBe('9.123456');
   });
+  it('keeps a catalog price grid across reloads and protects its replacement and deletion', async () => {
+    const f = await fixture();
+    const staff: AuthUser = { ...actor, permissions: ['products.read', 'companies.read', 'pricing.cost.read', 'pricing.supplier_terms.read'] };
+    const schedule = { mode: 'all_units' as const, tiers: [{ fromQuantity: '1', unitPrice: '12.5' }, { fromQuantity: '20', unitPrice: '11' }] };
+    const update = { supplierCompanyId: f.supplier.id, lastKnownPrice: 'EUR 12.5', priceSchedule: schedule,
+      supplierProductCode: 'KEEP', moq: 1, qtyMultiple: 1, leadTimeDays: 4, preferred: true,
+      effectiveFrom: '2026-01-01', effectiveUntil: '2026-12-31' };
+    await run(() => service.updateSupplierLink(f.product.id, f.supplier.id, update, staff));
+    await expect(run(() => service.updateSupplierLink(f.product.id, f.supplier.id, { ...update, effectiveUntil: '2025-01-01' }, staff))).rejects.toMatchObject({ status: 400 });
+    await expect(run(() => service.updateSupplierLink(f.product.id, f.supplier.id, { ...update, effectiveUntil: '2026-02-30' }, staff))).rejects.toMatchObject({ status: 400 });
+    const fresh = new ProductsService(db, audit, tenant);
+    const visible = await run(() => fresh.getProductWorkspace(f.product.id, staff));
+    expect(visible.supplierLinks.find(link => link.supplierCompanyId === f.supplier.id)?.priceSchedule).toEqual(schedule);
+    expect(visible.supplierLinks.find(link => link.supplierCompanyId === f.supplier.id)?.effectiveUntil).toBe('2026-12-31T23:59:59.999Z');
+    await expect(run(() => service.updateSupplierLink(f.product.id, f.supplier.id, { ...update, priceSchedule: null }, actor))).rejects.toMatchObject({ status: 403 });
+    expect((await run(() => fresh.getProductWorkspace(f.product.id, actor))).supplierLinks.find(link => link.supplierCompanyId === f.supplier.id)).not.toHaveProperty('priceSchedule');
+    expect((await run(() => db.catalogSupplierProductLink.findUniqueOrThrow({ where: { id: f.link.id } }))).priceSchedule).toEqual(schedule);
+  });
   it('ordinary update preserves stable ID, neighboring links, effectivity and notes', async () => {
     const f = await fixture();
     await run(() => service.updateSupplierLink(f.product.id, f.supplier.id, { supplierCompanyId: f.supplier.id,

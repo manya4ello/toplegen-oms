@@ -165,7 +165,7 @@ const customerTrade = {
   id: ID, recordNo: 'TRD-1', mode: 'direct_active', status: 'recorded',
   customerCompanyId: ID, customerCompanyName: 'Customer', saleReference: 'CUSTOMER-REF', saleDate: '2026-11-01',
   saleCurrencyCode: 'USD', saleTotalAmount: SALE,
-  customerPayment: { status: 'unknown', reason: 'direct_trade_payment_not_recorded' },
+  customerPayment: { status: 'unknown', reason: 'direct_trade_payment_not_disclosed' },
   carrierName: 'Customer carrier', trackingRef: 'CUSTOMER-TRACK', expectedArrivalDate: '2026-12-01', trackingStage: 'shipped',
   createdAt: AT, updatedAt: AT,
 };

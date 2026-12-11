@@ -18,6 +18,14 @@ function actorWith(perms: PermissionCode[]): AuthUser {
 }
 
 describe('sensitive-pricing', () => {
+  it('reveals supplier tier evidence only to callers with both commercial reads', () => {
+    const fields = { tierPricingBasis: { lineTotal: '248.5' }, priceSchedule: { tiers: [{ unitPrice: '11' }] } };
+    for (const permissions of [[], ['pricing.cost.read'], ['pricing.supplier_terms.read']] as PermissionCode[][]) {
+      expect(withScrubbedPricing(fields, actorWith(permissions))).toEqual({ tierPricingBasis: null, priceSchedule: null });
+    }
+    expect(withScrubbedPricing(fields, actorWith(['pricing.cost.read', 'pricing.supplier_terms.read']))).toEqual(fields);
+  });
+
   describe('getPricingPermissions', () => {
     it('reports false for all three when actor is null', () => {
       const result = getPricingPermissions(null);

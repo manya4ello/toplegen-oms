@@ -130,8 +130,8 @@ export default async function ClaimDetailPage({
   });
 
   return (
-    <main className="page-bg min-h-screen px-6 py-8 text-slate-950 dark:text-slate-100">
-      <section className="mx-auto grid max-w-7xl gap-6">
+    <main className="page-bg min-h-screen min-w-0 px-6 py-8 text-slate-950 dark:text-slate-100">
+      <section className="mx-auto grid min-w-0 max-w-7xl grid-cols-1 gap-6">
 
         {/* Header */}
         <header className={`flex flex-col gap-4 rounded-lg border bg-white/85 p-6 shadow-[0_18px_60px_rgba(15,23,42,0.08)] md:flex-row md:items-end md:justify-between ${claim.isOverdue ? 'border-red-200' : 'border-white/70'}`}>
@@ -162,7 +162,7 @@ export default async function ClaimDetailPage({
           </Link>
         </header>
 
-        <DocumentChain nodes={claimChainNodes} />
+        <DocumentChain nodes={claimChainNodes} dir={locale === 'he' ? 'rtl' : 'ltr'} ariaLabel={t.pages.quotationDetail.documentChainLabel} />
 
         {/* Next action hint */}
         <div className="rounded-lg border border-slate-200 bg-slate-50 px-5 py-4">

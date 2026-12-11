@@ -1,5 +1,7 @@
 "use client";
 
+import { DirectoryField, DeliveryTermsField, type ReferenceKind } from '@/components/directory-field';
+
 import { useEffect, useId, useRef, useState } from "react";
 import Link from "next/link";
 import { useLocale } from "@/components/providers";
@@ -195,7 +197,13 @@ export function EmailExtractionActionsPanel({ endpoint, review, blocked, senderH
     setTarget(t && typeof t === 'object' && !Array.isArray(t) ? t : null);
   }
   const label = (name: string) => c.fields[name as keyof typeof c.fields] || name;
-  function input(name: string, required = true, type = 'text') { return <label className="min-w-0 space-y-1" key={name}><span>{label(name)}</span><input className={control} name={name} type={type} required={required} value={draft.fields[name] || ''} onChange={e => field(name, e.target.value)} maxLength={name === 'currencyCode' ? 3 : 2000} pattern={name === 'currencyCode' ? '[A-Z]{3}' : undefined} /></label>; }
+  function input(name: string, required = true, type = 'text') {
+    const references: Record<string, ReferenceKind> = { currencyCode: 'currency', baseUom: 'unit', brand: 'brand', manufacturer: 'manufacturer', category: 'category' };
+    if (name === 'incoterm' || references[name]) {
+      const props = { name, label: label(name), required, value: draft.fields[name] || '', onChange: (value: string) => field(name, value) };
+      return <label key={name} className="min-w-0 space-y-1"><span>{label(name)}</span>{name === 'incoterm' ? <DeliveryTermsField {...props} /> : <DirectoryField kind={references[name]!} {...props} />}</label>;
+    }
+    return <label className="min-w-0 space-y-1" key={name}><span>{label(name)}</span><input className={control} name={name} type={type} required={required} value={draft.fields[name] || ''} onChange={e => field(name, e.target.value)} maxLength={name === 'currencyCode' ? 3 : 2000} pattern={name === 'currencyCode' ? '[A-Z]{3}' : undefined} /></label>; }
   function select(name: string, options: Option[], required = true) { return <label className="min-w-0 space-y-1" key={name}><span>{label(name)}</span><select name={name} className={control} required={required} value={draft.fields[name] || ''} onChange={e => field(name, e.target.value)}><option value="">{c.select}</option>{options.map(o => <option key={o.id} value={o.id}>{o.label}</option>)}</select></label>; }
   const response = result?.status === 'prepared' && !result.eligibility?.eligible ? result.eligibility?.reason === 'expired' ? 'expired' : result.eligibility?.reason === 'write_authority_required' ? 'denied' : 'changed' : result?.status, visible = result?.status !== 'withheld' && error !== 'denied';
   return <section aria-labelledby={`${id}-heading`} className="min-w-0 space-y-3 border-t border-border-1 pt-3 text-[12px]" data-testid="extraction-actions">
@@ -229,7 +237,7 @@ export function EmailExtractionActionsPanel({ endpoint, review, blocked, senderH
       </fieldset>
     </form> : null}
     <div role="status" aria-live="polite" aria-busy={busy}>{historical ? c.historical : null}{error ? <p role="alert">{c[error]}</p> : null}{response ? <p>{c[response]}</p> : null}</div>
-    {visible && result?.prepared ? <ActionChanges value={result.prepared} locale={locale} /> : null}
+    {visible && result?.prepared ? <ActionChanges value={result.prepared} locale={locale} users={users} targets={targets} /> : null}
     {visible && result?.receipt ? <ActionReceipt value={result.receipt} locale={locale} /> : null}
     {result?.status === 'applied' && ['product.create','company.create'].includes(draft.kind) ? <p>{c.canonNotice}</p> : null}
     {pending ? <div className="space-y-2">
@@ -243,16 +251,28 @@ export function EmailExtractionActionsPanel({ endpoint, review, blocked, senderH
 }
 
 type Locale = 'en' | 'ru' | 'he';
-function Values({ value, locale }: { value: Json; locale: Locale }) {
+type PreviewLabels = { users: Option[]; targets: Option[] };
+function Values({ value, locale, labels, field }: { value: Json; locale: Locale; labels?: PreviewLabels; field?: string }) {
   const c = extractionActionsCopy[locale];
   if (value === null) return <span>{c.unknown}</span>;
-  if (Array.isArray(value)) return <ul className="space-y-1">{value.map((v,i) => <li key={i}><Values value={v} locale={locale} /></li>)}</ul>;
-  if (typeof value === 'object') return <dl className="space-y-1">{Object.entries(value).filter(([key]) => !/hash|schemaVersion|operationId|actionId|audit|beforeVersion|afterVersion|sourceLinks|review|originalItemId|jobId|provenance|sourceSchemaVersion/i.test(key)).map(([key,v]) => <div key={key} className="flex min-w-0 flex-wrap gap-x-2"><dt className="text-text-2">{c.fields[key as keyof typeof c.fields] || ({ before: c.before, after: c.after, added: c.after, actorName: c.actor, actorUserId: c.actor, at: c.date, lineIds: c.lines, amount: c.amount } as Record<string,string>)[key] || effectLabel(key, locale) || key.replace(/([a-z])([A-Z])/g, '$1 $2')}:</dt><dd className="min-w-0 break-words [overflow-wrap:anywhere]"><Values value={v} locale={locale} /></dd></div>)}</dl>;
+  if (Array.isArray(value)) return <ul className="space-y-1">{value.map((v,i) => <li key={i}><Values value={v} locale={locale} labels={labels} field={field} /></li>)}</ul>;
+  if (typeof value === 'object') return <dl className="space-y-1">{Object.entries(value).filter(([key]) => !/hash|schemaVersion|operationId|actionId|audit|beforeVersion|afterVersion|sourceLinks|review|originalItemId|jobId|provenance|sourceSchemaVersion/i.test(key)).map(([key,v]) => <div key={key} className="flex min-w-0 flex-wrap gap-x-2"><dt className="text-text-2">{c.fields[key as keyof typeof c.fields] || ({ before: c.before, after: c.after, added: c.after, actorName: c.actor, actorUserId: c.actor, at: c.date, lineIds: c.lines, amount: c.amount } as Record<string,string>)[key] || effectLabel(key, locale) || key.replace(/([a-z])([A-Z])/g, '$1 $2')}:</dt><dd className="min-w-0 break-words [overflow-wrap:anywhere]"><Values value={v} locale={locale} labels={labels} field={key} /></dd></div>)}</dl>;
+  if (labels && typeof value === 'string' && field && /^(id|.+Ids?)$/i.test(field) &&
+      /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value)) {
+    const employee = /userId$/i.test(field);
+    const option = (employee ? labels.users : labels.targets).find(option => option.id === value);
+    const technical = { en: 'Technical ID', ru: 'Технический ID', he: 'מזהה טכני' }[locale];
+    return <>{option?.label && option.label !== value && <bdi>{option.label}</bdi>}
+      <details><summary>{technical}</summary><bdi dir="ltr">{value}</bdi></details></>;
+  }
   return <bdi>{typeof value === 'boolean' ? (value ? '✓' : '—') : (effectLabel(String(value), locale) || (value === 'approved' ? c.approved : value === 'not_required' ? c.not_required : value === 'initial' ? c.initial : String(value)))}</bdi>;
 }
-export function ActionChanges({ value, locale }: { value: ObjectValue; locale: Locale }) {
+export function ActionChanges({ value, locale, users = [], targets = [] }: {
+  value: ObjectValue; locale: Locale; users?: Option[]; targets?: Option[];
+}) {
+  const labels = string(value.kind).startsWith('rfq.') ? { users, targets } : undefined;
   const c = extractionActionsCopy[locale], source = object(value.source);
-  return <div className="min-w-0 space-y-2"><h5 className="font-semibold">{c.effects}</h5><Values value={object(value.operatorInput)} locale={locale} />{Array.isArray(object(value.nativeInput).lines) ? <Values value={object(value.nativeInput).lines!} locale={locale} /> : null}<Values value={object(value.effects)} locale={locale} /><Link className="text-accent-hover underline" href={`/app/inbox?thread=${encodeURIComponent(string(source.threadId))}&messageId=${encodeURIComponent(string(source.messageId))}`}>{c.source}</Link>{string(value.kind).startsWith('sales_order.') ? <p>{c.noAutomatic}</p> : null}</div>;
+  return <div className="min-w-0 space-y-2"><h5 className="font-semibold">{c.effects}</h5><Values value={object(value.operatorInput)} locale={locale} labels={labels} />{Array.isArray(object(value.nativeInput).lines) ? <Values value={object(value.nativeInput).lines!} locale={locale} labels={labels} /> : null}<Values value={object(value.effects)} locale={locale} labels={labels} /><Link className="text-accent-hover underline" href={`/app/inbox?thread=${encodeURIComponent(string(source.threadId))}&messageId=${encodeURIComponent(string(source.messageId))}`}>{c.source}</Link>{string(value.kind).startsWith('sales_order.') ? <p>{c.noAutomatic}</p> : null}</div>;
 }
 export function ActionReceipt({ value, locale }: { value: ObjectValue; locale: Locale }) {
   const c = extractionActionsCopy[locale], canonical = object(value.canonical), type = string(canonical.entityType);

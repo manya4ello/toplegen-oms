@@ -1,3 +1,6 @@
+import { supplierCatalogChanged } from '@/lib/supplier-tier-catalog';
+import type { LinePriceItem } from '@/lib/domain';
+import { SupplierTierSummary } from "@/components/supplier-price-schedule";
 import { requestQuantityCopy } from '@/lib/request-quantity';
 import Link from 'next/link';
 import { DocumentaryRelatedOrders } from '@/components/documentary-sales-order-links';
@@ -156,6 +159,25 @@ export default async function QuotationDetailPage({
     }
   }
   const lines = Array.isArray(revision?.lines) ? revision.lines : [];
+  const catalogProducts = new Map<string, Set<string>>();
+  for (const row of lines) {
+    for (const award of row.pricingBasisSnapshot?.awards ?? []) {
+      const productId = award.tierPricingBasis?.supplierProductId;
+      if (!productId || !award.supplierCompanyId) continue;
+      const products = catalogProducts.get(award.supplierCompanyId) ?? new Set<string>();
+      products.add(productId);
+      catalogProducts.set(award.supplierCompanyId, products);
+    }
+  }
+  const catalogPrices = new Map<string, LinePriceItem>();
+  await Promise.all(Array.from(catalogProducts, async ([supplierCompanyId, products]) => {
+    const qs = new URLSearchParams({ supplierCompanyId });
+    for (const productId of products) qs.append('productIds', productId);
+    const current = await apiFetch<LinePriceItem[]>(`/price-lists/line-prices?${qs}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    }).catch(() => []);
+    for (const item of current) catalogPrices.set(`${supplierCompanyId}:${item.productId}`, item);
+  }));
   const quantityCopy = requestQuantityCopy[locale];
   const readinessBlocker = lines.some(line => line.quantity === null)
     ? { code: 'QUOTATION_QUANTITY_REQUIRED', message: quantityCopy.requiredBeforeIssue }
@@ -730,6 +752,8 @@ export default async function QuotationDetailPage({
                         >
                           <td className="px-3 py-2.5 font-medium" style={{ color: 'var(--text-1)' }}>
                             {line.requestedText}
+                            {workspace.currentRevision.lines.find(item => item.id === line.lineId)?.pricingBasisSnapshot?.awards?.map(award =>
+                              award.tierPricingBasis && <SupplierTierSummary key={award.awardId} basis={award.tierPricingBasis} currency={award.tierPricingBasis.currency} expiresAt={award.supplierValidUntil} catalogChanged={supplierCatalogChanged(catalogPrices.get(`${award.supplierCompanyId}:${award.tierPricingBasis.supplierProductId}`), award.tierPricingBasis)} />)}
                           </td>
                           <td className="tnum px-3 py-2.5 text-end" style={{ color: 'var(--text-2)' }}>
                             {formatQuotationMoney(line.unitPrice, locale)}

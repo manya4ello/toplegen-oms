@@ -1014,7 +1014,8 @@ function SettingsTab({
                   {address.addressType}
                 </div>
                 <div>{address.line1}</div>
-                <div>{address.city}, {address.countryCode}</div>
+                {address.line2 && <div>{address.line2}</div>}
+                <div>{[address.city, address.postalCode, address.countryCode].filter(Boolean).join(', ')}</div>
               </div>
             ))}
             {workspace.company.bankAccounts.map((account) => (

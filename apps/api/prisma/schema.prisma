@@ -490,6 +490,9 @@ model CrmContract {
   updatedAt        DateTime   @updatedAt
   company          CrmCompany @relation(fields: [companyId], references: [id], onDelete: Restrict)
 
+  directTrades ProcDirectTradeRecord[]
+
+  @@unique([tenantId, id], map: "crm_contracts_tenant_id_key")
   @@unique([tenantId, contractNo], map: "crm_contracts_tenant_contract_no_key")
   @@index([tenantId, companyId, numberNormalized], map: "crm_contracts_tenant_company_number_idx")
   @@index([companyId], map: "crm_contracts_company_id_idx")
@@ -569,6 +572,7 @@ model CatalogProductIdentifier {
 }
 
 model CatalogSupplierProductLink {
+  priceSchedule Json?
   id                    String                    @id @default(uuid()) @db.Uuid
   supplierCompanyId     String                    @db.Uuid
   productId             String                    @db.Uuid
@@ -1732,6 +1736,7 @@ model ProcSupplierInquiry {
 }
 
 model ProcSupplierInquiryLine {
+  priceSchedule Json?
   id                      String    @id @default(uuid()) @db.Uuid
   tenantId                String    @default("default")
   inquiryId               String    @db.Uuid
@@ -2156,6 +2161,7 @@ model ProcSupplierResponseRevision {
 }
 
 model ProcSupplierResponseRevisionLine {
+  priceSchedule Json?
   id                   String    @id @default(uuid()) @db.Uuid
   tenantId             String    @default("default")
   revisionId           String    @db.Uuid
@@ -2285,6 +2291,8 @@ model ProcSupplierOffer {
 /// either by SKU/productId or by free-form description (legacy / quick-quote).
 /// Cells of the matrix = (demandItemId × supplierId), backed by these rows.
 model ProcSupplierOfferLine {
+  tierFxRate String?
+  priceSchedule Json?
   id                   String    @id @default(uuid()) @db.Uuid
   offerId              String    @db.Uuid
   /// When the offer is part of a comparison group, this points at the
@@ -2426,6 +2434,7 @@ model ProcDemandAwardOperation {
 /// Immutable server-authoritative supplier award snapshot. Purchase-order
 /// conversion consumes these rows later in U16; U14 never creates a PO here.
 model ProcDemandAward {
+  tierPricingBasis Json?
   id                String                   @id @default(uuid()) @db.Uuid
   tenantId          String                   @default("default")
   operationId       String                   @db.Uuid
@@ -2776,9 +2785,37 @@ model ProcPurchaseOrderCommunication {
 /// supplier inquiries, offers, awards, or operational shipments. Direct-active
 /// records preserve the same source facts while a user decides whether to
 /// continue them through the normal PO/logistics workflow.
+// Unposted evidence stays outside all operational and accounting record queries.
+model ProcDirectTradeDraft {
+  id                String   @id @db.Uuid
+  tenantId          String
+  payload           Json
+  searchText        String
+  sourceThreadId    String?  @db.Uuid
+  sourceMessageId   String?  @db.Uuid
+  sourceMailJson    Json?
+  createdByUserId   String   @db.Uuid
+  operationKeyHash  String
+  requestHash       String
+  confirmedRecordNo String?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  @@unique([tenantId, createdByUserId, operationKeyHash], map: "proc_direct_trade_drafts_operation_key")
+  @@index([tenantId, confirmedRecordNo, createdAt(sort: Desc)], map: "proc_direct_trade_drafts_register")
+  @@map("proc_direct_trade_drafts")
+}
+
 model ProcDirectTradeRecord {
+  inventoryMovements     LogInventoryMovement[]
+  payments               ProcDirectTradePayment[]
+  incomingPaymentStatus  String @default("unknown")
+  outgoingPaymentStatus  String @default("unknown")
   id                     String   @id @default(uuid()) @db.Uuid
   tenantId               String   @default("default")
+  contractId             String? @db.Uuid
+  contract               CrmContract? @relation(fields: [tenantId, contractId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  contractShipments      DirectTradeShipmentLink[]
   recordNo               String
   mode                   String   @default("historical_completed") // historical_completed | direct_active
   status                 String   @default("recorded") // recorded | needs_follow_up | cancelled | voided
@@ -2818,6 +2855,8 @@ model ProcDirectTradeRecord {
   createdAt              DateTime @default(now())
   updatedAt              DateTime @updatedAt
 
+  @@index([tenantId, contractId, id], map: "direct_trade_contract_idx")
+  @@unique([tenantId, id], map: "proc_direct_trade_tenant_id_key")
   @@unique([tenantId, recordNo])
   @@unique([tenantId, createdByUserId, operationKeyHash], map: "proc_direct_trade_records_operation_key")
   @@index([tenantId, createdAt(sort: Desc)])
@@ -2827,6 +2866,45 @@ model ProcDirectTradeRecord {
   @@index([tenantId, trackingRef])
   @@index([tenantId, sourceMessageId])
   @@map("proc_direct_trade_records")
+}
+
+model ProcDirectTradePayment {
+  id             String   @id @default(uuid()) @db.Uuid
+  tenantId       String
+  recordId       String   @db.Uuid
+  direction      String
+  paymentDate    DateTime @db.Date
+  amount         Decimal  @db.Decimal(18, 2)
+  currencyCode   String
+  payer          String
+  payee          String
+  bank           String
+  reference      String
+  attachmentId   String?  @db.Uuid
+  balanceEventId String?  @unique @db.Uuid
+  createdBy      String   @db.Uuid
+  operationHash  String
+  requestHash    String
+  createdAt      DateTime @default(now())
+  record         ProcDirectTradeRecord @relation(fields: [recordId], references: [id], onDelete: Restrict)
+  attachment     Attachment? @relation(fields: [attachmentId], references: [id], onDelete: SetNull)
+  balanceEvent   FinBalanceEvent? @relation(fields: [balanceEventId], references: [id], onDelete: Restrict)
+
+  @@unique([tenantId, recordId, createdBy, operationHash], map: "proc_trade_payment_operation_key")
+  @@index([tenantId, recordId, direction])
+  @@map("proc_direct_trade_payments")
+}
+
+model DirectTradeShipmentLink {
+  tenantId      String
+  tradeId       String @db.Uuid
+  shipmentId    String @db.Uuid
+  trade         ProcDirectTradeRecord @relation(fields: [tenantId, tradeId], references: [tenantId, id], onDelete: Cascade, onUpdate: Restrict)
+  shipment      LogShipment @relation(fields: [tenantId, shipmentId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@id([tenantId, tradeId, shipmentId])
+  @@index([tenantId, shipmentId], map: "direct_trade_shipment_idx")
+  @@map("direct_trade_shipment_links")
 }
 
 model ExternalInboundGroup {
@@ -2900,6 +2978,9 @@ model LogShipment {
   releaseDecisions      ShipmentQualityRelease[]
   deliveryProofs        ShipmentDeliveryProof[]
 
+  tradeLinks DirectTradeShipmentLink[]
+
+  @@unique([tenantId, id], map: "log_shipments_tenant_id_key")
   @@unique([externalGroupId, sourcePurchaseOrderId], map: "inbound_group_parent_key")
   @@unique([tenantId, shipmentNo])
   @@index([tenantId])
@@ -3178,6 +3259,8 @@ model LogInventoryMovement {
   purchaseOrderLineId     String?  @db.Uuid
   salesOrderId            String?  @db.Uuid
   sourceSalesOrderLineId  String?  @db.Uuid
+  sourceDirectTradeNo     String?
+  sourceDirectTrade       ProcDirectTradeRecord? @relation(fields: [tenantId, sourceDirectTradeNo], references: [tenantId, recordNo], onDelete: Restrict)
   sourceMovementId        String?  @db.Uuid
   createdAt               DateTime @default(now())
   updatedAt               DateTime @updatedAt
@@ -3189,6 +3272,7 @@ model LogInventoryMovement {
   dispositions LogInventoryMovement[] @relation("QuarantineSource")
 
   @@unique([tenantId, movementNo])
+  @@index([tenantId, sourceDirectTradeNo], map: "lim_tenant_direct_trade_idx")
   @@index([tenantId, sourceMovementId], map: "lim_tenant_source_movement_idx")
   @@index([tenantId])
   @@index([productId])
@@ -3276,6 +3360,7 @@ model FinBalanceOperation {
 }
 
 model FinBalanceEvent {
+  tradePayment           ProcDirectTradePayment?
   id                     String   @id @default(uuid()) @db.Uuid
   tenantId               String
   balanceEntryId         String   @db.Uuid
@@ -3547,6 +3632,7 @@ model PriceListImport {
 }
 
 model PriceListImportStagedPrice {
+  priceSchedule Json?
   tenantId          String          @default("default")
   importId          String          @db.Uuid
   linkId            String          @db.Uuid
@@ -3571,6 +3657,7 @@ model PriceListImportStagedPrice {
 }
 
 model PriceListUnmatchedItem {
+  priceSchedule Json?
   id              String          @id @default(uuid()) @db.Uuid
   tenantId        String          @default("default")
   importId        String          @db.Uuid
@@ -5621,6 +5708,7 @@ model ReturnRequest {
 }
 
 model Attachment {
+  tradePayments                     ProcDirectTradePayment[]
   poBuyerOrders                     SalesOrder[] @relation("CustomerPoBuyerEvidence")
   id                                String                                 @id @default(uuid()) @db.Uuid
   tenantId                          String                                 @default("default")

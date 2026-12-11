@@ -131,6 +131,7 @@ describe('purchase-order inbound route serialization', () => {
     };
     const models = {
       procPurchaseOrderReceiptImport: {
+        findMany: jest.fn(async () => directApplied ? [staged] : []),
         findFirst: jest.fn(async (args: { where?: { id?: string; status?: string } }) => {
           if (args.where?.status === 'applied') {
             return directApplied ? { ...staged, status: 'applied' } : null;

@@ -1,6 +1,7 @@
 /** @jest-environment jsdom */
 import { randomUUID } from 'node:crypto';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { jsonResponse } from '@/test-support/dom-shims.test';
 import type { DirectTradeRecordItem } from '@/lib/domain';
 import { DirectTradeDetailsForm } from './direct-trade-details-form';
 
@@ -21,13 +22,16 @@ it('saves a historical sale amount and currency from the details form with the d
   Object.defineProperty(crypto, 'randomUUID', { configurable: true, value: randomUUID });
   const oldFetch = globalThis.fetch;
   const save = jest.fn().mockResolvedValue({ ok: true });
-  globalThis.fetch = save;
+  globalThis.fetch = (path, options) => path === '/api/proxy/reference-data/bootstrap'
+    ? Promise.resolve(jsonResponse({ currencies: [{ code: 'ILS', name: 'Israeli new shekel' }] }))
+    : save(path, options);
   try {
     render(<DirectTradeDetailsForm record={record} />);
     fireEvent.click(screen.getByRole('button', { name: 'Correct details' }));
     expect((screen.getByLabelText('Sale date') as HTMLInputElement).value).toBe('');
     fireEvent.change(screen.getByLabelText('Sale amount'), { target: { value: '0.00' } });
-    fireEvent.change(screen.getByLabelText('Sale currency'), { target: { value: 'ILS' } });
+    fireEvent.focus(screen.getByRole('combobox', { name: 'Sale currency' }));
+    fireEvent.click(await screen.findByRole('option', { name: /Israeli new shekel/ }));
     fireEvent.change(screen.getByLabelText('Correction reason'), { target: { value: 'Amount on the original' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save correction' }));
     await waitFor(() => expect(save).toHaveBeenCalledTimes(1));

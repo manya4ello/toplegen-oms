@@ -1,3 +1,4 @@
+import { apiFetch } from '@/lib/api';
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { createHash } from 'node:crypto';
@@ -12,6 +13,10 @@ export default async function PortalRfqNewPage() {
   }
   const draftScope = createHash('sha256').update(token).digest('hex').slice(0, 24);
 
+  const directory = await apiFetch<{ units: string[] }>('/portal/rfq-units', {
+    headers: { Authorization: `Bearer ${token}` },
+  }).catch(() => null);
+
   return (
     <div className="mx-auto max-w-2xl space-y-4 p-4">
       <div className="flex items-center gap-2">
@@ -23,7 +28,7 @@ export default async function PortalRfqNewPage() {
         New request
       </h1>
       <div className="rounded-lg border border-slate-200 bg-white p-5">
-        <RfqNewForm draftScope={draftScope} />
+        <RfqNewForm draftScope={draftScope} units={directory?.units ?? null} />
       </div>
     </div>
   );

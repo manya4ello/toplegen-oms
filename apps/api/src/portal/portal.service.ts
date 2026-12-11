@@ -196,6 +196,14 @@ export class PortalService {
     @Optional() private readonly documentArtifacts?: DocumentArtifactService,
   ) {}
 
+  async getRfqUnits(principal: PortalPrincipal) {
+    if (!principal.canPlaceOrders) throw new ForbiddenException('RFQ creation is unavailable');
+    const units = await this.prismaService.refUnitOfMeasure.findMany({
+      select: { code: true }, orderBy: { code: 'asc' },
+    });
+    return { units: units.map(unit => unit.code).filter(code => code.length <= 32) };
+  }
+
   async getMe(p: PortalPrincipal) {
     // BUG-117: the portal top-bar must show the supplier (tenant) the customer
     // was invited by — its brand, not "Toplegen". `companyName` here is the

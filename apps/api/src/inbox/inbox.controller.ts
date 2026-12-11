@@ -1,3 +1,4 @@
+import { SupplierTierVisibilityInterceptor } from '../auth/supplier-tier-visibility';
 import {
   Body,
   BadRequestException,
@@ -300,6 +301,7 @@ export class InboxController {
     return this.inboxService.getThreadWorkspace(id, actor);
   }
 
+  @UseInterceptors(SupplierTierVisibilityInterceptor)
   @Get(':id/supplier-offer-context')
   @RequirePermissions('inbox.read', 'purchase_order.read')
   getSupplierOfferContext(
@@ -309,6 +311,7 @@ export class InboxController {
     return this.supplierOfferWorkflow.getContext(id, actor);
   }
 
+  @UseInterceptors(SupplierTierVisibilityInterceptor)
   @Get(':id/supplier-offer-parses')
   @RequirePermissions('inbox.read', 'purchase_order.read')
   getSupplierOfferParseHistory(
@@ -318,6 +321,7 @@ export class InboxController {
     return this.supplierOfferWorkflow.getParseHistory(id, actor);
   }
 
+  @UseInterceptors(SupplierTierVisibilityInterceptor)
   @Post(':id/supplier-offer-parses')
   @RequirePermissions('inbox.write', 'purchase_order.write')
   createSupplierOfferParse(
@@ -362,6 +366,7 @@ export class InboxCleanupController {
 
 @Controller('supplier-inquiries')
 @UseGuards(AuthGuard, PermissionsGuard)
+@UseInterceptors(SupplierTierVisibilityInterceptor)
 export class SupplierResponseController {
   constructor(
     private readonly supplierOfferWorkflow: InboxSupplierOfferWorkflowService,
@@ -421,6 +426,7 @@ export class SupplierResponseController {
 
 @Controller('supplier-offer-revisions')
 @UseGuards(AuthGuard, PermissionsGuard)
+@UseInterceptors(SupplierTierVisibilityInterceptor)
 export class SupplierOfferRevisionController {
   constructor(
     private readonly supplierOfferWorkflow: InboxSupplierOfferWorkflowService,

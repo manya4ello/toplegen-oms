@@ -14,14 +14,14 @@ describe('upstream cost visibility combined with accepted direct-trade reads', (
   it('retains the customer projection even when the service has cost rights and keeps pagination/search', async () => {
     const source = { id: 'trade', recordNo: 'TRD-1', saleReference: 'INV-1', saleTotalAmount: '100',
       trackingStage: 'shipped', expectedArrivalDate: '2026-12-01',
-      supplierCompanyName: 'PRIVATE_VENDOR', purchaseTotalAmount: 'PRIVATE_AMOUNT', notes: 'PRIVATE_NOTE' };
+      incomingPaymentStatus: 'PRIVATE_INCOMING', outgoingPaymentStatus: 'PRIVATE_OUTGOING', supplierCompanyName: 'PRIVATE_VENDOR', purchaseTotalAmount: 'PRIVATE_AMOUNT', notes: 'PRIVATE_NOTE' };
     const trades = { listPage: jest.fn().mockResolvedValue({ items: [source], total: 26, limit: 25, offset: 0, hasMore: true, nextOffset: 25 }) };
     const controller: OperationalApiController = Object.assign(Object.create(OperationalApiController.prototype), { directTradeRecordService: trades });
     const page = await controller.listDirectTradeRecords('TRD', undefined, 'false', 'record_asc', '25', '0', actor);
     const visible = withDirectTradeCostVisibility(page, actor);
     expect(trades.listPage).toHaveBeenCalledWith('TRD', undefined, false, 'record_asc', 25, 0, { customerFacingSearch: true }, actor);
     expect(visible).toMatchObject({ total: 26, hasMore: true, nextOffset: 25,
-      items: [{ trackingStage: 'shipped', expectedArrivalDate: '2026-12-01', customerPayment: { status: 'unknown', reason: 'direct_trade_payment_not_recorded' } }] });
+      items: [{ trackingStage: 'shipped', expectedArrivalDate: '2026-12-01', customerPayment: { status: 'unknown', reason: 'direct_trade_payment_not_disclosed' } }] });
     expect(JSON.stringify(visible)).not.toContain('PRIVATE_');
   });
 

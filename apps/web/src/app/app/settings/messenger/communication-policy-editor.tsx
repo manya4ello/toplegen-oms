@@ -1,5 +1,7 @@
 'use client';
 
+import { DirectoryField } from '@/components/directory-field';
+
 import { useEffect, useState } from 'react';
 import type { CommunicationPolicyRecord } from '@/lib/domain';
 import { dict, getDir, type Locale } from '@/lib/i18n';
@@ -135,14 +137,7 @@ export function CommunicationPolicyEditor({ locale, initialPolicies }: Props) {
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
           <label className="grid gap-1 text-[11px] font-medium" style={{ color: 'var(--text-2)' }}>
             {copy.policyRole}
-            <input
-              value={form.roleCode}
-              onChange={(event) => setForm((current) => ({ ...current, roleCode: event.target.value }))}
-              maxLength={100}
-              required
-              className={fieldClass}
-              style={fieldStyle}
-            />
+            <DirectoryField kind="role" allRolesLabel={copy.policyAll} value={form.roleCode} onChange={next => setForm((current) => ({ ...current, roleCode: next }))} required />
           </label>
           <label className="grid gap-1 text-[11px] font-medium" style={{ color: 'var(--text-2)' }}>
             {copy.policyChannel}

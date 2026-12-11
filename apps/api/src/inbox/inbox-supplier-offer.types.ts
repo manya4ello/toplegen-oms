@@ -1,3 +1,4 @@
+import type { SupplierPriceSchedule } from '../procurement/supplier-price-tiers';
 export type SupplierOfferParseStatus = 'pending' | 'parsed' | 'failed';
 
 export type SupplierOfferRevisionKind = 'extracted' | 'manual_correction';
@@ -31,6 +32,8 @@ export interface SupplierOfferSourcePreview {
 }
 
 export interface SupplierOfferRevisionLine {
+  unconfirmedTiers?: SupplierPriceSchedule['tiers'];
+  priceSchedule?: SupplierPriceSchedule;
   id: string;
   inquiryLineId: string | null;
   lineNo: number;
@@ -150,6 +153,7 @@ export interface ManualSupplierResponseResult {
 }
 
 export interface CorrectSupplierOfferRevisionLineRequest {
+  priceSchedule?: SupplierPriceSchedule | null;
   inquiryLineId: string | null;
   disposition: SupplierOfferLineDisposition;
   description: string;

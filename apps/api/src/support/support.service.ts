@@ -90,6 +90,7 @@ export class SupportService {
       status?: string;
       assignedToId?: string;
       createdById?: string;
+      q?: string;
       priority?: string;
       category?: string;
     },
@@ -103,6 +104,10 @@ export class SupportService {
     if (filters.assignedToId === 'null') where['assignedToId'] = null;
     else if (filters.assignedToId) where['assignedToId'] = filters.assignedToId;
     if (filters.createdById) where['createdById'] = filters.createdById;
+    if (filters.q?.trim()) {
+      const match = { contains: filters.q.trim(), mode: 'insensitive' };
+      where['OR'] = [{ ticketNo: match }, { subject: match }];
+    }
     if (filters.priority) where['priority'] = filters.priority;
     if (filters.category) where['category'] = filters.category;
 

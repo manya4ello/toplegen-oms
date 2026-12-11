@@ -1,6 +1,6 @@
 /** @jest-environment jsdom */
 import { createHash, randomUUID } from 'node:crypto';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { intakeRoutes, intakeStorageKey, readRecovery, type OriginalFile, type SourceObject } from '@/lib/external-intake';
 import { requestIntake } from '@/lib/external-intake-request';
 import { ExternalIntakeForm } from './external-intake-form';
@@ -74,7 +74,8 @@ async function previewWith(file: File) {
 }
 
 async function fillSourceFacts() {
-  await screen.findByRole('option', { name: 'Synthetic customer' });
+  const party = await screen.findByTestId('party');
+  await within(party).findByRole('option', { name: 'Synthetic customer' });
   change('party', 'customer');
   change('source-reference', 'SYNTH-PO');
   change('execution', 'not_executed');

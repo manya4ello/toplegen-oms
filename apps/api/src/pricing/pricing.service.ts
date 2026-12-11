@@ -1,4 +1,5 @@
 import { Injectable, NotFoundException, OnModuleInit } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { PrismaService } from '../database/prisma.service';
 import { AuditService } from '../users/audit.service';
@@ -88,13 +89,30 @@ export class PricingService implements OnModuleInit {
   }
 
   async getPricingForLine(
-    costPrice: number,
+    costPrice: number | string,
     manufacturerName?: string,
     categoryName?: string,
     clientCompanyId?: string,
     minimumMarginPct = this.getMinimumMarginPct(),
   ): Promise<PricingCalculation> {
     const rule = this.resolveRule(await this.currentRules(), manufacturerName, categoryName, clientCompanyId);
+    if (typeof costPrice === 'string') {
+      const cost = new Prisma.Decimal(costPrice);
+      if (!rule || cost.lte(0)) return { costPrice: cost.toNumber(), sellingPrice: cost.toNumber(), sellingPriceDecimal: cost.toFixed(),
+        markupPct: 0, marginPct: 0, appliedRule: null, belowMinMargin: cost.gt(0) && minimumMarginPct > 0 };
+      const cents = cost.times(100).toDecimalPlaces(0);
+      const rate = new Prisma.Decimal(rule.ruleValue).div(100);
+      const sellingCents = (rule.ruleType === 'markup_pct' ? cents.times(rate.plus(1)) : cents.div(new Prisma.Decimal(1).minus(rate))).toDecimalPlaces(0);
+      const sellingPrice = sellingCents.div(100);
+      const gain = sellingCents.minus(cents).times(100);
+      const markupPct = cents.isZero() ? 0 : gain.div(cents).toDecimalPlaces(2).toNumber();
+      const marginPct = sellingCents.isZero() ? 0 : gain.div(sellingCents).toDecimalPlaces(2).toNumber();
+      return { costPrice: cost.toDecimalPlaces(2).toNumber(), sellingPrice: sellingPrice.toNumber(), sellingPriceDecimal: sellingPrice.toFixed(),
+        markupPct, marginPct, belowMinMargin: marginPct < minimumMarginPct, appliedRule: {
+          ruleId: rule.id, ruleName: rule.name, scopeType: rule.scopeType, ruleType: rule.ruleType,
+          ruleValue: rule.ruleValue, computedMarkupPct: markupPct,
+        } };
+    }
     return this.calculatePrice(costPrice, rule, minimumMarginPct);
   }
 

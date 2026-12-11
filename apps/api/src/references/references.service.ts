@@ -10,6 +10,7 @@ import {
 } from './references.seed';
 import type {
   ReferenceBootstrap,
+  ReferenceCurrency,
   ReferenceWorkspace,
   UpsertReferenceCategoryRequest,
   UpsertReferenceCurrencyRequest,
@@ -45,6 +46,19 @@ export class ReferencesService implements OnModuleInit {
       this.bootstrap = await this.loadFromPrisma();
       this.cachedTenantId = tid;
     }
+  }
+
+  async listCurrencies(): Promise<ReferenceCurrency[]> {
+    if (!this.prismaService.connectionEnabled) {
+      return this.bootstrap.currencies
+        .map(({ code, name, symbol }) => ({ code, name, symbol }))
+        .sort((a, b) => a.code.localeCompare(b.code));
+    }
+    // RefCurrency is shared across tenants and keyed by code.
+    return this.prismaService.refCurrency.findMany({
+      select: { code: true, name: true, symbol: true },
+      orderBy: { code: 'asc' },
+    });
   }
 
   async getBootstrap(): Promise<ReferenceBootstrap> {
@@ -383,7 +397,7 @@ export class ReferencesService implements OnModuleInit {
   private async loadFromPrisma(): Promise<ReferenceBootstrap> {
     const [currencies, unitsOfMeasure, brands, manufacturers, categories] =
       await Promise.all([
-        this.prismaService.refCurrency.findMany({ orderBy: { code: 'asc' } }),
+        this.listCurrencies(),
         this.prismaService.refUnitOfMeasure.findMany({
           orderBy: { code: 'asc' },
         }),
@@ -395,11 +409,7 @@ export class ReferencesService implements OnModuleInit {
       ]);
 
     return {
-      currencies: currencies.map((item) => ({
-        code: item.code,
-        name: item.name,
-        symbol: item.symbol,
-      })),
+      currencies,
       unitsOfMeasure: unitsOfMeasure.map((item) => item.code),
       brands: brands.map((item) => item.name),
       manufacturers: manufacturers.map((item) => item.name),

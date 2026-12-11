@@ -1,5 +1,7 @@
 'use client';
 
+import { DirectoryField } from '@/components/directory-field';
+
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useLocale } from '@/components/providers';
@@ -156,14 +158,11 @@ export function RfqEditForm({ rfqId, responsibleUser, assignedPurchaser, targetR
         <div className="grid gap-3 sm:grid-cols-2">
           <div>
             <label className="mb-1 block text-xs font-medium text-slate-500">{c.responsible}</label>
-            <input value={form.responsibleUser} onChange={(e) => setForm((c) => ({ ...c, responsibleUser: e.target.value }))}
-              className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm" />
+            <DirectoryField kind="employeeName" label={c.responsible} value={form.responsibleUser} onChange={next => setForm((c) => ({ ...c, responsibleUser: next }))} />
           </div>
           <div>
             <label className="mb-1 block text-xs font-medium text-slate-500">{c.purchaser}</label>
-            <input value={form.assignedPurchaser} onChange={(e) => setForm((c) => ({ ...c, assignedPurchaser: e.target.value }))}
-              placeholder={c.notAssigned}
-              className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm" />
+            <DirectoryField kind="employeeName" value={form.assignedPurchaser} onChange={next => setForm((c) => ({ ...c, assignedPurchaser: next }))} label={c.purchaser} />
           </div>
         </div>
         <div>

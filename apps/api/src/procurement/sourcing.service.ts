@@ -18,6 +18,7 @@ import {
   assertSourcingUuid,
   retrySourcingTransaction,
   sourcingCandidate,
+  sourcingTierView,
   sourcingCriteriaFor,
   sourcingHash,
   sourcingInquiryNumber,
@@ -186,7 +187,7 @@ export class ProcurementSourcingService {
       rfqId,
       { withSuggestions: true },
     );
-    return snapshot.result;
+    return sourcingTierView(snapshot.result, actor);
   }
 
   async getEligibleDemandSuppliers(
@@ -516,7 +517,8 @@ export class ProcurementSourcingService {
                       moq: link?.moq ?? null,
                       qtyMultiple: link?.qtyMultiple ?? null,
                       leadTimeDays: link?.leadTimeDays ?? null,
-                      lastKnownPrice: link?.lastKnownPrice ?? null,
+                      ...(link?.priceSchedule ? { priceSchedule: link.priceSchedule } : {}),
+                      lastKnownPrice: link?.priceSchedule ? sourcingCandidate(link, rfqLine.quantity?.toString() ?? null).tierPricingBasis?.effectiveUnitPrice ?? null : link?.lastKnownPrice ?? null,
                       currency: link?.lastPriceCurrencyCode ?? null,
                       effectiveFrom: link?.effectiveFrom ?? null,
                       effectiveUntil: link?.effectiveUntil ?? null,
@@ -734,7 +736,7 @@ export class ProcurementSourcingService {
     const lines: EligibleSupplierLine[] = rfq.lines.map((line) => {
       const candidates = eligibleLinks
         .filter((link) => link.productId === line.productId)
-        .map(sourcingCandidate)
+        .map(link => sourcingCandidate(link, line.quantity?.toString() ?? null))
         .sort(
           (left, right) =>
             Number(right.preferred) - Number(left.preferred) ||

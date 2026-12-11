@@ -1,5 +1,8 @@
 'use client';
 
+import { SupplierPriceScheduleEditor } from "@/components/supplier-price-schedule";
+import { useLocale } from "@/components/providers";
+import { DirectoryField } from "@/components/directory-field";
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 import type { CompanyListItem, SupplierProductLink } from '@/lib/domain';
@@ -13,6 +16,8 @@ export function SupplierLinkUpsertForm({
   companies: CompanyListItem[];
   link?: SupplierProductLink;
 }) {
+  const { locale } = useLocale();
+  const dates = { en: ['Valid from', 'Valid through'], ru: ['Действует с', 'Действует по'], he: ['בתוקף מתאריך', 'בתוקף עד'] }[locale];
   const router = useRouter();
   const [form, setForm] = useState({
     supplierCompanyId: link?.supplierCompanyId ?? companies[0]?.id ?? '',
@@ -22,6 +27,10 @@ export function SupplierLinkUpsertForm({
     leadTimeDays: String(link?.leadTimeDays ?? 7),
     preferred: link?.preferred ?? false,
     lastKnownPrice: link?.lastKnownPrice ?? '',
+    priceSchedule: link?.priceSchedule,
+    effectiveFrom: link?.effectiveFrom?.slice(0, 10) ?? '',
+    effectiveUntil: link?.effectiveUntil?.slice(0, 10) ?? '',
+    currency: link?.lastKnownPrice?.match(/^([A-Z]{3}) /)?.[1] ?? '',
   });
   const [error, setError] = useState<string | null>(null);
   const [isPending, setIsPending] = useState(false);
@@ -44,7 +53,10 @@ export function SupplierLinkUpsertForm({
           qtyMultiple: Number(form.qtyMultiple),
           leadTimeDays: Number(form.leadTimeDays),
           preferred: form.preferred,
-          lastKnownPrice: form.lastKnownPrice,
+          ...(form.effectiveFrom !== (link?.effectiveFrom?.slice(0, 10) ?? '') && { effectiveFrom: form.effectiveFrom || null }),
+          ...(form.effectiveUntil !== (link?.effectiveUntil?.slice(0, 10) ?? '') && { effectiveUntil: form.effectiveUntil || null }),
+          ...(form.priceSchedule === undefined ? {} : { priceSchedule: form.priceSchedule }),
+          lastKnownPrice: form.priceSchedule ? `${form.currency} ${form.priceSchedule.tiers[0]?.unitPrice ?? ''}` : form.lastKnownPrice,
         }),
       },
     );
@@ -74,7 +86,11 @@ export function SupplierLinkUpsertForm({
         <input value={form.qtyMultiple} onChange={(event) => setForm((current) => ({ ...current, qtyMultiple: event.target.value }))} inputMode="numeric" placeholder="Multiple" className="rounded-lg border border-slate-300 px-4 py-3 text-base" />
         <input value={form.leadTimeDays} onChange={(event) => setForm((current) => ({ ...current, leadTimeDays: event.target.value }))} inputMode="numeric" placeholder="Lead days" className="rounded-lg border border-slate-300 px-4 py-3 text-base" />
       </div>
-      <input value={form.lastKnownPrice} onChange={(event) => setForm((current) => ({ ...current, lastKnownPrice: event.target.value }))} placeholder="Last known price, e.g. EUR 128.40" className="rounded-lg border border-slate-300 px-4 py-3 text-base" />
+      <SupplierPriceScheduleEditor value={form.priceSchedule} firstPrice={form.lastKnownPrice.replace(/^[A-Z]{3}\s+/, '')} onChange={priceSchedule => setForm(current => ({ ...current, priceSchedule }))} />
+      {form.priceSchedule ? <DirectoryField kind="currency" value={form.currency} onChange={currency => setForm(current => ({ ...current, currency }))} /> : <input value={form.lastKnownPrice} onChange={(event) => setForm((current) => ({ ...current, lastKnownPrice: event.target.value }))} placeholder="Last known price, e.g. EUR 128.40" className="rounded-lg border border-slate-300 px-4 py-3 text-base" />}
+      {(['effectiveFrom', 'effectiveUntil'] as const).map((name, index) => <label key={name} className="grid gap-1 text-sm">
+        {dates[index]}<input type="date" value={form[name]} onChange={event => setForm(current => ({ ...current, [name]: event.target.value }))} />
+      </label>)}
       <label className="flex items-center gap-2 text-sm text-slate-700">
         <input type="checkbox" checked={form.preferred} onChange={(event) => setForm((current) => ({ ...current, preferred: event.target.checked }))} />
         Preferred supplier

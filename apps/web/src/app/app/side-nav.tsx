@@ -1,12 +1,12 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
-import { useSyncExternalStore, type ReactElement } from "react";
+import { usePathname, useSearchParams } from "next/navigation";
+import { useEffect, useSyncExternalStore, type ReactElement } from "react";
 import { useLocale } from "@/components/providers";
 import { useNavBadges } from "./nav-badges";
 import { formatInboxUntriagedBadge } from "@/lib/work-counter-copy";
-import { navGroupsForPermissions, navRouteLabel, type NavIconName } from "./nav-routes";
+import { NAV_ROUTE_GROUPS, navGroupsForPermissions, navRouteLabel, type NavGroupKey, type NavIconName, type NavRoute } from "./nav-routes";
 
 const COLLAPSE_KEY = "sidenav.collapsed";
 const COLLAPSE_EVT = "sidenav-collapse-change";
@@ -30,6 +30,52 @@ function getCollapseServerSnapshot() {
   return false;
 }
 
+
+const CLOSED_GROUPS_KEY = "sidenav.closedGroups";
+let unsavedGroups: string | undefined;
+
+function closedGroupsSnapshot() {
+  if (unsavedGroups !== undefined) return unsavedGroups;
+  try {
+    return localStorage.getItem(CLOSED_GROUPS_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function setGroupClosed(key: NavGroupKey, closed: boolean) {
+  const keys = new Set(closedGroupsSnapshot().split(",").filter(Boolean));
+  if (keys.has(key) === closed) return;
+  if (closed) keys.add(key);
+  else keys.delete(key);
+  const value = [...keys].join(",");
+  try {
+    localStorage.setItem(CLOSED_GROUPS_KEY, value);
+    unsavedGroups = undefined;
+  } catch {
+    unsavedGroups = value;
+  }
+  window.dispatchEvent(new Event(COLLAPSE_EVT));
+}
+
+function serverGroupsSnapshot() { return ""; }
+
+// Some detail screens live outside their visible parent URL.
+const parentLinks: Record<string, string> = {
+  "/app/contracts": "/app/companies",
+  "/app/help/manual": "/app/support",
+  "/app/users": "/app/settings/users",
+  "/app/roles": "/app/settings/roles",
+  "/app/my-tasks": "/app/my-work",
+  "/app/settings/icount": "/app/settings/integrations",
+  "/app/settings/qb-export": "/app/settings/integrations",
+  "/app/settings/messenger": "/app/settings/integrations",
+};
+
+const groupIcons: Record<NavGroupKey, NavIconName> = {
+  workspace: "work", sales: "invoice", procurement: "cube", catalog: "catalog",
+  finance: "money", compliance: "shield", settings: "settings",
+};
 /* ────────────────────────────────────────────────────────────────────────
    Icon set — abstract, industry-neutral (design brief §5.9 / §1).
    Stroke 1.6, 16px default, currentColor.
@@ -267,6 +313,7 @@ export function SideNav({
   userPermissions?: string[];
 }) {
   const pathname = usePathname();
+  const params = useSearchParams();
   const { locale, t } = useLocale();
   const navGroups = navGroupsForPermissions(userPermissions);
   const { getBadge } = useNavBadges();
@@ -286,12 +333,25 @@ export function SideNav({
     }
   }
 
-  const activeHref = navGroups.flatMap((group) => group.items)
-    .filter(
-      (item) => pathname === item.href || pathname.startsWith(item.href + "/"),
-    )
-    .sort((left, right) => right.href.length - left.href.length)[0]?.href;
+  const matchesPath = (item: NavRoute) => pathname === item.href ||
+    (!item.exactMatchOnly && pathname.startsWith(item.href + "/"));
+  const matchedGroup = NAV_ROUTE_GROUPS.flatMap(group =>
+    group.items.filter(matchesPath).map(item => ({ key: group.key, item })),
+  ).sort((a, b) => b.item.href.length - a.item.href.length)[0];
+  const links = navGroups.flatMap(group => group.items);
+  const matchedHref = matchedGroup?.item.href;
+  const parentHref = matchedHref === "/app/settings/email"
+    ? (params.get("scope") === "personal" ? "/app/settings/profile" : "/app/settings/integrations")
+    : matchedHref && parentLinks[matchedHref];
+  const activeHref = links.find(item => item.href === parentHref)?.href ??
+    links.filter(matchesPath).sort((a, b) => b.href.length - a.href.length)[0]?.href;
+  const activeGroup = navGroups.find(group => group.items.some(item => item.href === activeHref))?.key ??
+    navGroups.find(group => group.key === matchedGroup?.key)?.key;
 
+  const closedGroups = useSyncExternalStore(subscribeCollapse, closedGroupsSnapshot, serverGroupsSnapshot);
+  useEffect(() => {
+    if (activeGroup) setGroupClosed(activeGroup, false);
+  }, [activeGroup, activeHref, pathname]);
   const widthClass = collapsed ? "w-14" : "w-14 md:w-52";
 
   return (
@@ -312,97 +372,98 @@ export function SideNav({
       </button>
 
       <div className="flex-1 overflow-x-hidden overflow-y-auto">
-        {navGroups.map((group, gi) => (
-          <div key={group.key} className={`${gi > 0 ? "mt-3" : ""}`}>
-            {!collapsed ? (
-              <>
-                {gi > 0 && (
-                  <div
-                    className="mx-3 my-2 h-px bg-slate-200 md:hidden dark:bg-slate-800"
-                    aria-hidden
-                  />
-                )}
-                <p className="mb-1 hidden px-3 font-mono text-[10px] uppercase tracking-[0.22em] text-slate-400 md:block">
-                  {t.nav.groups[group.key]}
-                </p>
-              </>
-            ) : (
-              gi > 0 && (
-                <div
-                  className="mx-3 my-2 h-px bg-slate-200 dark:bg-slate-800"
-                  aria-hidden
-                />
-              )
-            )}
-            <ul className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-0.5 px-1.5">
-              {group.items.map((item) => {
-                const label = navRouteLabel(t, item.labelKey);
-                // Active = exact match or sub-path. The previous "settings
-                // prefix shortcut" highlighted EVERY settings/* item when
-                // any settings page was open (BUG-110: 10+ items rendered
-                // as active simultaneously, looked like the sidebar broke).
-                const active = item.href === activeHref;
-                const badgeCount = getBadge(item.href);
-                const badgeLabel =
-                  item.href === "/app/inbox"
-                    ? formatInboxUntriagedBadge(locale, badgeCount)
-                    : `${label}: ${badgeCount}`;
-                return (
-                  <li key={item.href} className="min-w-0">
-                    <Link
-                      href={item.href}
-                      title={label}
-                      aria-label={badgeCount > 0 ? badgeLabel : label}
-                      className={`relative flex h-8 min-w-0 w-full items-center rounded-md px-2.5 text-[13px] font-medium transition ${
-                        active
-                          ? "bg-[var(--accent-tint)] text-[var(--accent)]"
-                          : "text-slate-600 hover:bg-slate-100 hover:text-slate-950 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
-                      } ${collapsed ? "justify-center" : "justify-center md:justify-start md:gap-2.5"}`}
-                    >
-                      {active && (
-                        <span
-                          aria-hidden
-                          className="absolute inset-y-1.5 start-0 w-0.5 rounded-full bg-[var(--accent)]"
-                        />
-                      )}
-                      <span
-                        className={
-                          active ? "text-[var(--accent)]" : "text-slate-400"
-                        }
+        {navGroups.map((group, gi) => {
+          const expanded = !closedGroups.split(",").includes(group.key);
+          const listId = "sidenav-items-" + group.key;
+          const groupLabel = t.nav.groups[group.key];
+          return (
+            <div key={group.key} className={`${gi > 0 ? "mt-3" : ""}`}>
+              <button
+                type="button"
+                aria-expanded={expanded}
+                aria-controls={listId}
+                aria-label={groupLabel}
+                title={groupLabel}
+                onClick={() => setGroupClosed(group.key, expanded)}
+                className={`mb-1 flex h-7 w-full items-center justify-center gap-1 rounded-md px-2 text-slate-500 hover:bg-slate-100 hover:text-slate-800 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--accent)] dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100 ${collapsed ? "" : "md:justify-between md:px-3"}`}
+              >
+                <span aria-hidden className={collapsed ? "" : "md:hidden"}>{NAV_ICON[groupIcons[group.key]]}</span>
+                {!collapsed && <span className="hidden truncate font-mono text-[10px] uppercase tracking-[0.16em] md:block">{groupLabel}</span>}
+                <svg aria-hidden width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" className={expanded ? "" : "-rotate-90 rtl:rotate-90"}>
+                  <path d="m2 4 4 4 4-4" />
+                </svg>
+              </button>
+              <ul id={listId} hidden={!expanded} className={expanded ? "grid min-w-0 grid-cols-[minmax(0,1fr)] gap-0.5 px-1.5" : "hidden"}>
+                {group.items.map((item) => {
+                  const label = navRouteLabel(t, item.labelKey);
+                  // Active = exact match or sub-path. The previous "settings
+                  // prefix shortcut" highlighted EVERY settings/* item when
+                  // any settings page was open (BUG-110: 10+ items rendered
+                  // as active simultaneously, looked like the sidebar broke).
+                  const active = item.href === activeHref;
+                  const badgeCount = getBadge(item.href);
+                  const badgeLabel =
+                    item.href === "/app/inbox"
+                      ? formatInboxUntriagedBadge(locale, badgeCount)
+                      : `${label}: ${badgeCount}`;
+                  return (
+                    <li key={item.href} className="min-w-0">
+                      <Link
+                        href={item.href}
+                        title={label}
+                        aria-current={active ? "page" : undefined}
+                        aria-label={badgeCount > 0 ? badgeLabel : label}
+                        className={`relative flex h-8 min-w-0 w-full items-center rounded-md px-2.5 text-[13px] font-medium transition ${
+                          active
+                            ? "bg-[var(--accent-tint)] text-[var(--accent)]"
+                            : "text-slate-600 hover:bg-slate-100 hover:text-slate-950 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+                        } ${collapsed ? "justify-center" : "justify-center md:justify-start md:gap-2.5"}`}
                       >
-                        {NAV_ICON[item.icon]}
-                      </span>
-                      {!collapsed && (
-                        <>
-                          <span className="hidden min-w-0 flex-1 truncate md:block">
-                            {label}
-                          </span>
-                          {badgeCount > 0 && (
-                            <span className="hidden shrink-0 md:inline-flex">
-                              <SideBadge count={badgeCount} label={badgeLabel} />
-                            </span>
-                          )}
-                          {badgeCount > 0 && (
-                            <span
-                              aria-hidden="true"
-                              className="absolute end-1 top-1 h-1.5 w-1.5 rounded-full bg-rose-500 md:hidden"
-                            />
-                          )}
-                        </>
-                      )}
-                      {collapsed && badgeCount > 0 && (
+                        {active && (
+                          <span
+                            aria-hidden
+                            className="absolute inset-y-1.5 start-0 w-0.5 rounded-full bg-[var(--accent)]"
+                          />
+                        )}
                         <span
-                          aria-hidden="true"
-                          className="absolute end-1 top-1 h-1.5 w-1.5 rounded-full bg-rose-500"
-                        />
-                      )}
-                    </Link>
-                  </li>
-                );
-              })}
-            </ul>
-          </div>
-        ))}
+                          className={
+                            active ? "text-[var(--accent)]" : "text-slate-400"
+                          }
+                        >
+                          {NAV_ICON[item.icon]}
+                        </span>
+                        {!collapsed && (
+                          <>
+                            <span className="hidden min-w-0 flex-1 truncate md:block">
+                              {label}
+                            </span>
+                            {badgeCount > 0 && (
+                              <span className="hidden shrink-0 md:inline-flex">
+                                <SideBadge count={badgeCount} label={badgeLabel} />
+                              </span>
+                            )}
+                            {badgeCount > 0 && (
+                              <span
+                                aria-hidden="true"
+                                className="absolute end-1 top-1 h-1.5 w-1.5 rounded-full bg-rose-500 md:hidden"
+                              />
+                            )}
+                          </>
+                        )}
+                        {collapsed && badgeCount > 0 && (
+                          <span
+                            aria-hidden="true"
+                            className="absolute end-1 top-1 h-1.5 w-1.5 rounded-full bg-rose-500"
+                          />
+                        )}
+                      </Link>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          );
+        })}
       </div>
     </nav>
   );

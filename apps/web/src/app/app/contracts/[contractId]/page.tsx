@@ -1,3 +1,4 @@
+import { LinkedTradeDocuments } from './linked-trade-documents';
 import Link from 'next/link';
 import { notFound, redirect } from 'next/navigation';
 import { ApiError } from '@/lib/api';
@@ -231,6 +232,8 @@ export default async function ContractDetailPage({
             </section>
           )
         )}
+        {permissions.includes('purchase_order.read') && <LinkedTradeDocuments key={contract.id + '-trades'} contractId={contract.id} section="trades" locale={locale} />}
+        {permissions.includes('shipment.read') && <LinkedTradeDocuments key={contract.id + '-shipments'} contractId={contract.id} section="shipments" locale={locale} />}
         <EntityAttachments
           entityType="contract"
           entityId={contract.id}

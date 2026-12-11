@@ -1,5 +1,7 @@
 'use client';
 
+import { DirectoryField } from '@/components/directory-field';
+
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import type { InventoryBalanceItem, InventoryProductOption } from '@/lib/domain';
@@ -62,12 +64,14 @@ export interface CreateMovementLabels {
 
 export function CreateMovementButton({
   availability,
+  sourceTrade,
   blockedReason,
   balances,
   labels,
   locale,
 }: {
   availability: StockWriteAvailability;
+  sourceTrade?: string;
   blockedReason: string;
   balances: InventoryBalanceItem[];
   labels: CreateMovementLabels;
@@ -75,7 +79,7 @@ export function CreateMovementButton({
 }) {
   const l = labels;
   const router = useRouter();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(Boolean(sourceTrade) && availability === 'available');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // BUG-212: this used to send a free-text product name and nothing else, so
@@ -210,6 +214,7 @@ export function CreateMovementButton({
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
         body: JSON.stringify({
+          ...(sourceTrade && { sourceDirectTradeNo: sourceTrade }),
           productId: form.productId,
           productName: selectedProduct?.defaultName ?? '',
           quantity: isCount ? 0 : parseFloat(form.quantity),
@@ -268,6 +273,7 @@ export function CreateMovementButton({
         <p className="min-w-0 break-words font-mono text-xs uppercase tracking-[0.22em] text-slate-500">{l.heading}</p>
         <button onClick={() => { setOpen(false); setError(null); }} className="text-xs text-slate-400 hover:text-slate-700">{l.cancel}</button>
       </div>
+      {sourceTrade && <p className="mb-3 text-sm font-medium"><bdi>{sourceTrade}</bdi></p>}
       <form onSubmit={handleSubmit} className="grid min-w-0 gap-4 [&_input]:min-w-0 [&_select]:min-w-0">
         <div className="grid min-w-0 gap-4 md:grid-cols-2">
           <div>
@@ -405,8 +411,7 @@ export function CreateMovementButton({
           )}
           <div>
             <label className="mb-1 block text-xs font-medium text-slate-500">{l.uomLabel}</label>
-            <input value={form.uom} onChange={(e) => setForm((c) => ({ ...c, uom: e.target.value }))}
-              className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm" placeholder="pcs" />
+            <DirectoryField kind="unit" value={form.uom} onChange={next => setForm((c) => ({ ...c, uom: next }))} label={l.uomLabel} />
           </div>
           <div>
             <label className="mb-1 block text-xs font-medium text-slate-500">{l.noteLabel}</label>

@@ -1,5 +1,7 @@
 'use client';
 
+import { DirectoryField, useRecipientLabels } from '@/components/directory-field';
+
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import type { MessengerWorkspace, MessengerConnectionRecord, MessengerUserLink } from '@/lib/domain';
@@ -165,7 +167,6 @@ function Step2({ onNext, onBack, onConnected }: {
 
 // ── Step 3 ────────────────────────────────────────────────────────────────────
 
-interface SystemUser { id: string; login: string; displayName: string | null; }
 
 function Step3({ workspace, onNext, onBack, onWorkspaceUpdate }: {
   workspace: MessengerWorkspace;
@@ -177,19 +178,13 @@ function Step3({ workspace, onNext, onBack, onWorkspaceUpdate }: {
   const m = t.messenger;
   const [platformUserId, setPlatformUserId] = useState('');
   const [systemUserId, setSystemUserId] = useState('');
-  const [systemUsers, setSystemUsers] = useState<SystemUser[]>([]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
-  useEffect(() => {
-    fetch('/api/proxy/users', { credentials: 'include' })
-      .then((r) => r.json())
-      .then((data: { items: SystemUser[] }) => setSystemUsers(data.items ?? []))
-      .catch(() => {});
-  }, []);
 
   const telegramLinks = workspace.userLinks.filter((l) => l.platform === 'telegram');
+  const employeeLabels = useRecipientLabels('employee', telegramLinks.length > 0);
 
   async function handleAddLink(e: React.FormEvent) {
     e.preventDefault();
@@ -249,7 +244,7 @@ function Step3({ workspace, onNext, onBack, onWorkspaceUpdate }: {
                 <tr key={link.id} className="border-b border-slate-50 dark:border-slate-800">
                   <td className="py-2 pe-4 font-mono text-xs">{link.platformUserId}</td>
                   <td className="py-2 pe-4 text-xs text-slate-500 dark:text-slate-400">{link.displayName ?? '—'}</td>
-                  <td className="py-2 font-mono text-xs text-slate-500 dark:text-slate-400">{link.systemUserId ?? '—'}</td>
+                  <td className="py-2 font-mono text-xs text-slate-500 dark:text-slate-400">{link.systemUserId ? employeeLabels[link.systemUserId] ?? link.systemUserId : '—'}</td>
                 </tr>
               ))}
             </tbody>
@@ -282,30 +277,7 @@ function Step3({ workspace, onNext, onBack, onWorkspaceUpdate }: {
             <label className="mb-1.5 block text-sm font-medium text-slate-700 dark:text-slate-300">
               {m.step3SystemLogin}
             </label>
-            {systemUsers.length > 0 ? (
-              <select
-                value={systemUserId}
-                onChange={(e) => setSystemUserId(e.target.value)}
-                disabled={saving}
-                className="w-full rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-sm outline-none transition focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-              >
-                <option value="">—</option>
-                {systemUsers.map((u) => (
-                  <option key={u.id} value={u.id}>
-                    {u.displayName ? `${u.displayName} (${u.login})` : u.login}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <input
-                type="text"
-                value={systemUserId}
-                onChange={(e) => setSystemUserId(e.target.value)}
-                placeholder="ivan.ivanov"
-                disabled={saving}
-                className="w-full rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-sm outline-none transition focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-              />
-            )}
+            <DirectoryField kind="employee" label={m.step3SystemLogin} value={systemUserId} onChange={setSystemUserId} disabled={saving} />
           </div>
         </div>
 

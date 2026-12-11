@@ -1,9 +1,11 @@
+import { readableReceiptDocument } from './receipt-document-projection';
 import { assertOperationalPurchaseOrder } from './purchase-order-origin';
 import { createHash, randomUUID } from 'node:crypto';
 import { createInflateRaw } from 'node:zlib';
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   forwardRef,
   Inject,
   Injectable,
@@ -22,9 +24,12 @@ import { AuditService } from '../users/audit.service';
 import type {
   ConfirmPurchaseOrderReceiptImportRequest,
   PurchaseOrderReceiptColumnMapping,
+  PurchaseOrderReceiptDocument,
+  PurchaseOrderReceiptDocumentSnapshot,
   PurchaseOrderReceiptImportPreview,
   PurchaseOrderReceiptImportResult,
   PurchaseOrderReceiptPreviewRow,
+  ReceiptQuantityPartSnapshot,
 } from './purchase-order-receipt-import.types';
 import { purchaseOrderInboundLockKey } from './purchase-order-inbound-lock';
 import { lockInventoryStock } from '../inventory/inventory-stock-lock';
@@ -101,6 +106,41 @@ function decimalOrNull(value: string | null): Prisma.Decimal | null {
   }
 }
 
+function normalizeReceiptDocument(value: unknown): PurchaseOrderReceiptDocument | undefined {
+  if (value == null) return undefined;
+  const fields = ['receivedBy', 'receivedOn', 'carrier', 'customerName', 'customerOrderReference', 'linkedSalesOrderId'] as const;
+  if (typeof value !== 'object' || Array.isArray(value) ||
+      Object.keys(value).some((key) => !fields.some((field) => field === key))) {
+    throw new BadRequestException('Invalid receipt document fields');
+  }
+  const document: PurchaseOrderReceiptDocument = {};
+  for (const field of fields) {
+    const raw = (value as Record<string, unknown>)[field];
+    if (raw == null) continue;
+    if (typeof raw !== 'string' || raw.trim().length > 250) {
+      throw new BadRequestException(`Invalid receipt document field: ${field}`);
+    }
+    if (raw.trim()) document[field] = raw.trim();
+  }
+  if (document.receivedOn) {
+    const date = new Date(`${document.receivedOn}T00:00:00Z`);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(document.receivedOn) || !Number.isFinite(date.getTime()) ||
+        date.toISOString().slice(0, 10) !== document.receivedOn) {
+      throw new BadRequestException('Receipt date must be a calendar date in YYYY-MM-DD format');
+    }
+  }
+  if (document.linkedSalesOrderId && !UUID_PATTERN.test(document.linkedSalesOrderId)) {
+    throw new BadRequestException('Invalid linked sales order ID');
+  }
+  return Object.keys(document).length ? document : undefined;
+}
+
+function normalizeReceiptDocumentForReplay(snapshot?: PurchaseOrderReceiptDocumentSnapshot) {
+  if (!snapshot) return undefined;
+  const { linkedSalesOrderNo: _orderNo, linkedCustomerName: _customer, ...input } = snapshot;
+  return normalizeReceiptDocument(input);
+}
+
 @Injectable()
 export class PurchaseOrderReceiptImportService {
   constructor(
@@ -164,20 +204,16 @@ export class PurchaseOrderReceiptImportService {
           message: 'Preview key was already used for another workbook or mapping',
         });
       }
-      return this.storedPreview(keyedExisting);
+      return this.storedPreview(keyedExisting, actor);
     }
 
-    const appliedWorkbook = await this.prisma.procPurchaseOrderReceiptImport.findFirst({
-      where: {
-        tenantId,
-        purchaseOrderId,
-        contentHash,
-        status: 'applied',
-      },
-      include: { purchaseOrder: { select: { poNo: true } }, reversal: true },
-      orderBy: { appliedAt: 'desc' },
-    });
-    if (appliedWorkbook) return this.storedPreview(appliedWorkbook);
+    const appliedId = await this.appliedWorkbookPart(this.prisma, tenantId, purchaseOrderId, contentHash, normalizedMapping);
+    if (appliedId) {
+      const applied = await this.prisma.procPurchaseOrderReceiptImport.findFirstOrThrow({
+        where: { id: appliedId, tenantId, purchaseOrderId }, include: { purchaseOrder: { select: { poNo: true } }, reversal: true },
+      });
+      return this.storedPreview(applied, actor);
+    }
 
     if (!RECEIVABLE_STATUSES.has(purchaseOrder.status)) {
       throw new ConflictException(
@@ -198,6 +234,16 @@ export class PurchaseOrderReceiptImportService {
       purchaseOrder.supplierCompanyId,
       tenantId,
     );
+    if (parsed.mapping.quantityPart) {
+      const row = rows[0];
+      if (!row || row.status !== 'matched' || !row.quantity || row.serialNumber ||
+          new Prisma.Decimal(parsed.mapping.quantityPart.quantity).gt(row.quantity)) {
+        throw new BadRequestException({ code: 'PO_RECEIPT_PART_INVALID', message: 'Split one matched non-serialized row within its original quantity.' });
+      }
+      row.sourceQuantity = row.quantity;
+      row.quantity = parsed.mapping.quantityPart.quantity;
+      await this.appliedWorkbookPart(this.prisma, tenantId, purchaseOrderId, contentHash, parsed.mapping, row);
+    }
     const counts = this.countRows(rows);
     const previewHash = this.hash(
       stableStringify({
@@ -214,7 +260,7 @@ export class PurchaseOrderReceiptImportService {
       where: { tenantId, purchaseOrderId, fingerprint },
       include: { purchaseOrder: { select: { poNo: true } }, reversal: true },
     });
-    if (fingerprintExisting) return this.storedPreview(fingerprintExisting);
+    if (fingerprintExisting) return this.storedPreview(fingerprintExisting, actor);
     const attachment = await this.attachments.uploadBinary(
       {
         entityType: 'purchase_order',
@@ -301,7 +347,7 @@ export class PurchaseOrderReceiptImportService {
             message: 'Preview key was already used for another workbook or mapping',
           });
         }
-        return this.storedPreview(winner);
+        return this.storedPreview(winner, actor);
       }
       throw error;
     }
@@ -343,7 +389,9 @@ export class PurchaseOrderReceiptImportService {
     if (!body.previewHash?.trim()) {
       throw new BadRequestException('previewHash is required');
     }
+    const document = normalizeReceiptDocument(body.document);
     const request = {
+      ...(document ? { document } : {}),
       previewHash: body.previewHash.trim(),
       acknowledgeExcludedRows: body.acknowledgeExcludedRows === true,
       location,
@@ -386,33 +434,49 @@ export class PurchaseOrderReceiptImportService {
           reversal: receiptReversalSummary(staged.reversal),
         };
       }
-      const sameWorkbookApplied = await tx.procPurchaseOrderReceiptImport.findFirst({
-        where: {
-          tenantId,
-          purchaseOrderId,
-          contentHash: staged.contentHash,
-          status: 'applied',
-          id: { not: staged.id },
-        },
-        orderBy: { appliedAt: 'desc' },
-        include: { reversal: true },
-      });
-      if (sameWorkbookApplied?.responseJson) {
-        return {
-          ...(sameWorkbookApplied.responseJson as unknown as PurchaseOrderReceiptImportResult),
-          replayed: true,
-          reversal: receiptReversalSummary(sameWorkbookApplied.reversal),
-        };
+      const mapping = staged.mappingJson as unknown as PurchaseOrderReceiptColumnMapping;
+      const sourceRows = mapping?.sourceRows;
+      const rows = this.rowsFromJson(staged.rowsJson);
+      const appliedId = await this.appliedWorkbookPart(tx, tenantId, purchaseOrderId, staged.contentHash, mapping, rows[0]);
+      if (appliedId) {
+        const existing = await tx.procPurchaseOrderReceiptImport.findFirstOrThrow({
+          where: { id: appliedId, tenantId, purchaseOrderId }, include: { reversal: true },
+        });
+        const applied = existing.responseJson as unknown as PurchaseOrderReceiptImportResult;
+        if (stableStringify(normalizeReceiptDocumentForReplay(applied.document) ?? null) !== stableStringify(document ?? null)) {
+          throw new ConflictException('Receipt rows were already applied with different document details');
+        }
+        return { ...applied, replayed: true, reversal: receiptReversalSummary(existing.reversal) };
       }
       if (staged.previewHash !== request.previewHash) {
         throw new ConflictException('Preview changed; upload and review the workbook again');
+      }
+      let documentSnapshot: PurchaseOrderReceiptDocumentSnapshot | undefined = document;
+      if (document?.linkedSalesOrderId) {
+        if (!actor.permissions.includes('sales_order.read')) {
+          throw new ForbiddenException('Reading sales orders is required to link a receipt');
+        }
+        const order = await tx.salesOrder.findFirst({
+          where: { id: document.linkedSalesOrderId, tenantId },
+          select: { orderNo: true, customerCompanyName: true },
+        });
+        if (!order) throw new NotFoundException('Sales order not found');
+        documentSnapshot = { ...document, linkedSalesOrderNo: order.orderNo, linkedCustomerName: order.customerCompanyName };
       }
       const inspectionRequired = stagedReceiptInspection(staged.mappingJson);
       if (inspectionRequired !== receiptInspectionRequired()) {
         throw new ConflictException({code: 'PO_RECEIPT_INSPECTION_CHANGED', message: 'Warehouse inspection policy changed. Preview the workbook again.'});
       }
-      const rows = this.rowsFromJson(staged.rowsJson);
       const matchedRows = rows.filter((row) => row.status === 'matched');
+      if (mapping?.quantityPart) {
+        const row = matchedRows[0];
+        const product = row?.productId && await tx.catalogProduct.findFirst({
+          where: { id: row.productId, tenantId }, select: { tracksSerial: true, tracksBatch: true },
+        });
+        if (!product || product.tracksSerial || (product.tracksBatch && !row?.batchNumber)) {
+          throw new ConflictException({ code: 'PO_RECEIPT_PART_INVALID', message: 'The product tracking rules do not allow this quantity part.' });
+        }
+      }
       const excludedRows = rows.length - matchedRows.length;
       if (matchedRows.length === 0) {
         throw new ConflictException('No matched receipt rows are available to apply');
@@ -590,6 +654,10 @@ export class PurchaseOrderReceiptImportService {
           )
           .toString(),
         movementIds,
+        recordedByName: actor.displayName || actor.login,
+        ...(mapping?.quantityPart ? { quantityPart: this.partSnapshot(mapping, matchedRows[0]!) } : {}),
+        ...(sourceRows ? { sourceRows: matchedRows.map((row) => row.rowNumber) } : {}),
+        ...(documentSnapshot ? { document: documentSnapshot } : {}),
         status: 'applied',
         replayed: false,
       };
@@ -633,7 +701,57 @@ export class PurchaseOrderReceiptImportService {
     });
     rememberedAudits.forEach((event) => this.audit.rememberEvent(event));
     this.inventory.invalidateCache();
-    return result;
+    return { ...result, document: readableReceiptDocument(result.document, actor) };
+  }
+
+  private partSnapshot(mapping: PurchaseOrderReceiptColumnMapping, row: PurchaseOrderReceiptPreviewRow): ReceiptQuantityPartSnapshot {
+    if (!mapping.quantityPart || !row.sourceQuantity || row.serialNumber || row.quantity !== mapping.quantityPart.quantity) {
+      throw new ConflictException('Invalid staged quantity part');
+    }
+    // Compare the documented quantity, unit and physical identity across all parts of this worksheet row.
+    const sourceIdentity = this.hash(stableStringify([mapping.quantity, row.sourceQuantity, row.purchaseOrderLineId,
+      row.productId, row.batchNumber, row.condition ?? 'OK', row.uom]));
+    return { ...mapping.quantityPart, sourceQuantity: row.sourceQuantity, sourceIdentity };
+  }
+
+  private async appliedWorkbookPart(tx: Tx, tenantId: string, purchaseOrderId: string, contentHash: string,
+    mapping: PurchaseOrderReceiptColumnMapping | null, row?: PurchaseOrderReceiptPreviewRow) {
+    const sourceRows = mapping?.sourceRows;
+    const part = mapping?.quantityPart;
+    const imports = await tx.procPurchaseOrderReceiptImport.findMany({
+      where: { tenantId, purchaseOrderId, contentHash, status: 'applied' },
+      select: { id: true, mappingJson: true, responseJson: true },
+    });
+    const selection = new Set(sourceRows);
+    // An exact retry still returns its first result after a later import receives previously excluded rows.
+    for (const row of imports) {
+      const previous = row.mappingJson as unknown as PurchaseOrderReceiptColumnMapping;
+      const sameRows = !previous?.sourceRows && !sourceRows || previous?.sourceRows?.length === selection.size &&
+        previous.sourceRows.every((n) => selection.has(n));
+      if (!previous?.quantityPart && !part && sameRows) return row.id;
+      if (part && previous?.quantityPart?.reference === part.reference) {
+        if (sameRows && part.quantity === previous.quantityPart.quantity) return row.id;
+        throw new ConflictException({ code: 'PO_RECEIPT_PART_CHANGED', message: 'That part reference already identifies a different receipt.' });
+      }
+    }
+    const snapshot = part && row ? this.partSnapshot(mapping!, row) : null;
+    let posted = new Prisma.Decimal(0);
+    for (const existing of imports) {
+      const response = existing.responseJson as unknown as PurchaseOrderReceiptImportResult;
+      const received = response?.sourceRows;
+      if (sourceRows && received && !received.some((n) => selection.has(n))) continue;
+      if (!part || !response?.quantityPart) {
+        throw new ConflictException({ code: 'PO_RECEIPT_ROWS_OVERLAP', message: 'This workbook already has a receipt for these rows. Check the receipt history and select unused rows.' });
+      }
+      if (snapshot && response.quantityPart.sourceIdentity !== snapshot.sourceIdentity) {
+        throw new ConflictException({ code: 'PO_RECEIPT_PART_CHANGED', message: 'Source quantity or identity differs from the first partial receipt.' });
+      }
+      posted = posted.add(response.quantityPart.quantity);
+    }
+    if (snapshot && posted.add(snapshot.quantity).gt(snapshot.sourceQuantity)) {
+      throw new ConflictException({ code: 'PO_RECEIPT_PART_EXCEEDED', message: 'The combined receipts exceed the quantity on this workbook row.' });
+    }
+    return null;
   }
 
   private async parseWorkbook(
@@ -679,6 +797,7 @@ export class PurchaseOrderReceiptImportService {
         ),
       };
     });
+    const selectedRows = mapping.sourceRows && new Set(mapping.sourceRows);
     const resolvedMapping = this.resolveHeaderMapping(mapping, columns);
     const supplierCodeColumn = this.columnNumber(resolvedMapping.supplierCode);
     const internalSkuColumn = this.columnNumber(resolvedMapping.internalSku);
@@ -701,6 +820,7 @@ export class PurchaseOrderReceiptImportService {
       rowNumber <= worksheet.rowCount;
       rowNumber += 1
     ) {
+      if (selectedRows && !selectedRows.has(rowNumber)) continue;
       const row = worksheet.getRow(rowNumber);
       const supplierCode = this.cellText(
         supplierCodeColumn ? row.getCell(supplierCodeColumn).value : null,
@@ -747,6 +867,9 @@ export class PurchaseOrderReceiptImportService {
     }
     if (rows.length === 0) {
       throw new BadRequestException('Workbook contains no receipt rows');
+    }
+    if (selectedRows && rows.length !== selectedRows.size) {
+      throw new BadRequestException({ code: 'PO_RECEIPT_ROWS_INVALID', message: 'Every selected row must contain receipt data.' });
     }
     return { mapping: resolvedMapping, columns, rows };
   }
@@ -932,6 +1055,24 @@ export class PurchaseOrderReceiptImportService {
     };
     if (mapping.dataStartRow <= mapping.headerRow) {
       throw new BadRequestException('dataStartRow must be after headerRow');
+    }
+    if (input.sourceRows !== undefined) {
+      const rows = input.sourceRows;
+      if (!Array.isArray(rows) || !rows.length || rows.length > MAX_ROWS ||
+          rows.some((n) => !Number.isInteger(n) || n < mapping.dataStartRow || n >= mapping.dataStartRow + MAX_ROWS) ||
+          new Set(rows).size !== rows.length) {
+        throw new BadRequestException({ code: 'PO_RECEIPT_ROWS_INVALID', message: 'Select distinct data row numbers from the workbook.' });
+      }
+      mapping.sourceRows = [...rows].sort((a, b) => a - b);
+    }
+    if (input.quantityPart !== undefined) {
+      const part = input.quantityPart;
+      const quantity = typeof part?.quantity === 'string' && part.quantity.length <= 32 && this.parseQuantity(part.quantity);
+      if (!quantity || mapping.sourceRows?.length !== 1 || typeof part?.reference !== 'string' ||
+          !part.reference.trim() || part.reference.trim().length > 100) {
+        throw new BadRequestException({ code: 'PO_RECEIPT_PART_INVALID', message: 'Select one row and enter a positive quantity and unique part reference.' });
+      }
+      mapping.quantityPart = { reference: part.reference.trim(), quantity };
     }
     return mapping;
   }
@@ -1345,7 +1486,7 @@ export class PurchaseOrderReceiptImportService {
     responseJson: Prisma.JsonValue | null;
     reversal?: Parameters<typeof receiptReversalSummary>[0];
     purchaseOrder: { poNo: string };
-  }): PurchaseOrderReceiptImportPreview {
+  }, actor: AuthUser): PurchaseOrderReceiptImportPreview {
     const rows = this.rowsFromJson(staged.rowsJson);
     const appliedResult = staged.status === 'applied' && staged.responseJson
       ? {
@@ -1366,7 +1507,7 @@ export class PurchaseOrderReceiptImportService {
       counts: staged.countsJson as unknown as PurchaseOrderReceiptImportPreview['counts'],
       attachmentId: staged.attachmentId,
       alreadyApplied: Boolean(appliedResult),
-      appliedResult,
+      appliedResult: appliedResult ? { ...appliedResult, document: readableReceiptDocument(appliedResult.document, actor) } : null,
     };
   }
 

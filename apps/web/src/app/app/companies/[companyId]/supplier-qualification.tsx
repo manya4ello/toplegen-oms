@@ -18,7 +18,7 @@ const styles = {
 type Scope = { id: string; kind: string; value: string; label: string; enabled: boolean; revision: number };
 type Decision = { id: string; scopeId: string; revision: number; outcome: string; criteria: string; evidence: string;
   reason: string; validFrom: string; validUntil: string | null; reviewDueAt: string | null; actorName: string };
-export type QualificationWorkspace = { scopes: Scope[]; decisions: Decision[]; checks: {
+export type QualificationWorkspace = { categories?: string[]; scopes: Scope[]; decisions: Decision[]; checks: {
   id: string; action: string; createdAt: string; subjectId: string; evidenceJson: { result: string }[];
 }[] };
 
@@ -67,6 +67,9 @@ export function SupplierQualification({companyId, data, locale, canAssess, canSe
   const [chosenScope, setScopeId] = useState('');
   const scopeId = chosenScope || data.scopes[0]?.id || '';
   const scopeValue = kind === 'all' ? '' : kind === 'product' ? product : category.trim().toLowerCase();
+  const categoryOptions = new Map<string, string>();
+  for (const scope of data.scopes) if (scope.kind === 'category') categoryOptions.set(scope.value, scope.label);
+  for (const name of data.categories ?? []) categoryOptions.set(name.trim().toLowerCase(), name);
   const expectedScope = data.scopes.find((s) => s.kind === kind && s.value === scopeValue);
   const [outcome, setOutcome] = useState('approved');
   const [pending, setPending] = useState(false), [feedback, setFeedback] = useState(''), [failed, setFailed] = useState(false);
@@ -124,7 +127,8 @@ export function SupplierQualification({companyId, data, locale, canAssess, canSe
       <form className={styles.form} onSubmit={(e) => save(e, true)}>
         <label>{t('scope')}<select value={kind} onChange={(e) => setKind(e.target.value)}>
           {(['all','category','product'] as const).map((key) => <option key={key} value={key}>{t(key)}</option>)}</select></label>
-        {kind === 'category' && <label>{t('category')}<input required maxLength={200} value={category} onChange={(e) => setCategory(e.target.value)}/></label>}
+        {kind === 'category' && <label>{t('category')}<AutocompleteSelect value={category} onChange={setCategory} required placeholder={t('category')}
+          options={Array.from(categoryOptions, ([value, label]) => ({ value, label }))} /></label>}
         {kind === 'product' && <div><label htmlFor="qualification-product">{t('product')}</label>
           <AutocompleteSelect inputId="qualification-product" value={product} onChange={setProduct} required
             endpoint="/api/proxy/products?limit=50" mapResponse={productOptionsResponse} placeholder={t('search')}/></div>}

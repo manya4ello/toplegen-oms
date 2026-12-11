@@ -64,7 +64,11 @@ const participants = obj({ schemaVersion: z.literal(1), scheme: s,
 const layout = z.union([obj({ type: z.literal('product'), lineId: id }),
   obj({ type: z.enum(['section', 'note']), id, text: s })]);
 const pricingRule = obj({ ruleId: id, ruleName: s, scopeType: s, ruleType: s, ruleValue: s, computedMarkupPct: n });
-const award = obj({ awardId: id.nullable(), demandGroupId: id.nullable(), demandItemId: id.nullable(),
+const supplierTier = obj({ fromQuantity: s, unitPrice: s });
+const tierBasis = obj({ schedule: obj({ mode: z.enum(['all_units', 'graduated']), tiers: arr(supplierTier) }),
+  quantity: s, appliedTier: supplierTier, nextTier: supplierTier.nullable(), lineTotal: s, effectiveUnitPrice: s,
+  currency: s, baseCurrency: s, fxRate: s, baseLineTotal: s });
+const award = obj({ tierPricingBasis: tierBasis.nullish(), awardId: id.nullable(), demandGroupId: id.nullable(), demandItemId: id.nullable(),
   offerId: id.nullable(), offerNo: s.nullable(), offerLineId: id.nullable(), supplierCompanyId: id.nullable(),
   supplierName: s.nullable(), supplierReference: s.nullable(), awardedQuantity: s.nullable(), nativeCurrency: s.nullable(),
   nativeUnitCost: s.nullable(), baseCurrency: s.nullable(), baseUnitCost: s.nullable(), quotationCurrency: s,

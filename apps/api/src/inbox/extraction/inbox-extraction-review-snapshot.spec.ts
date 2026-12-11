@@ -319,7 +319,8 @@ describe('server original extraction snapshot', () => {
     expect(() => buildExtractionReviewBaseline(legacy as never)).toThrow(
       'Invalid completed review baseline',
     );
-    const { matching: _matching, ...captured } = value.sourceSnapshotJson;
+    const captured = { ...value.sourceSnapshotJson };
+    Reflect.deleteProperty(captured, 'matching');
     const baseline = buildLegacyExtractionReviewBaseline(
       legacy as never,
       captured,
@@ -338,7 +339,8 @@ describe('server original extraction snapshot', () => {
   });
   it('retains recognized saved evidence when an older known-source result has no baseline', () => {
     const value = storedJob();
-    const { matching: _matching, ...captured } = value.sourceSnapshotJson;
+    const captured = { ...value.sourceSnapshotJson };
+    Reflect.deleteProperty(captured, 'matching');
     const original = readExtractionReviewOriginal(
       buildLegacyExtractionReviewBaseline(
         value as never,
@@ -353,8 +355,8 @@ describe('server original extraction snapshot', () => {
       observedSenderHash: 'd'.repeat(64),
       items: [
         {
-          sourceEvidence: value.items[0].sourceEvidenceJson,
-          matchingReceipt: value.items[0].matchCandidatesJson,
+          sourceEvidence: value.items[0]!.sourceEvidenceJson,
+          matchingReceipt: value.items[0]!.matchCandidatesJson,
         },
       ],
     });
@@ -362,7 +364,8 @@ describe('server original extraction snapshot', () => {
   it('rejects legacy capture with foreign manifest ancestry or ambiguous item identity', () => {
     const value = storedJob();
     const legacy = { ...value, sourceSchemaVersion: null };
-    const { matching: _matching, ...captured } = value.sourceSnapshotJson;
+    const captured = { ...value.sourceSnapshotJson };
+    Reflect.deleteProperty(captured, 'matching');
     legacy.items[0]!.ordinal = 2;
     expect(() =>
       buildLegacyExtractionReviewBaseline(

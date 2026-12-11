@@ -180,12 +180,12 @@ export function DocumentChain({
   if (nodes.length === 0) return null;
   return (
     <div
-      className={`flex flex-wrap items-center gap-1 ${className}`}
+      className={`flex min-w-0 flex-wrap items-center gap-1 ${className}`}
       aria-label={ariaLabel}
       dir={dir}
     >
       {nodes.map((node, idx) => (
-        <span key={`${node.type}-${node.id ?? idx}`} className="flex items-center gap-1">
+        <span key={`${node.type}-${node.id ?? idx}`} className="flex min-w-0 max-w-full items-center gap-1">
           {idx > 0 && (
             <Arrow reversal={node.state === 'reversal'} rtl={dir === 'rtl'} />
           )}
@@ -272,7 +272,7 @@ function ChainChip({
       <span className={node.state === 'current' ? 'text-[var(--accent)]' : 'text-[var(--text-3)]'}>
         {icon}
       </span>
-      <span className="mono text-[12.5px] font-semibold" style={{ color: 'var(--text-1)' }}>
+      <span className="mono min-w-0 [overflow-wrap:anywhere] text-[12.5px] font-semibold" dir="auto" style={{ color: 'var(--text-1)' }}>
         {node.no ?? label}
       </span>
       {node.status && (
@@ -284,7 +284,7 @@ function ChainChip({
   );
 
   return wrapMaybeLink(
-    <span className="inline-flex items-center gap-1.5">{inner}</span>,
+    <span className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1.5">{inner}</span>,
     node.href,
     chipBaseStyle(node.state),
     buildTooltip(node),
@@ -334,7 +334,7 @@ function wrapMaybeLink(
   style: CSSProperties,
   title?: string,
 ) {
-  const cls = 'inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 transition';
+  const cls = 'inline-flex min-h-7 min-w-0 max-w-full items-center gap-1.5 rounded-md px-2.5 py-0.5 transition';
   if (href) {
     return (
       <Link

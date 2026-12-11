@@ -5,7 +5,7 @@ import {
   OnApplicationShutdown,
   Optional,
 } from '@nestjs/common';
-import { PrismaClient, Prisma } from '@prisma/client';
+import { PrismaClient } from '@prisma/client';
 import { TenantContextService } from '../common/tenant-context.service';
 
 /**
@@ -14,6 +14,7 @@ import { TenantContextService } from '../common/tenant-context.service';
  * Used by the tenant query extension to auto-inject tenantId.
  */
 export const TENANT_SCOPED_MODELS = new Set([
+  'ProcDirectTradeDraft',
   'TenantLifecycleLog',
   'AuthUser',
   'AuthUserIdentifier',
@@ -48,6 +49,8 @@ export const TENANT_SCOPED_MODELS = new Set([
   'ProcSupplierQualificationScope',
   'ProcSupplierQualificationDecision',
   'ProcSupplierQualificationCheck',
+  'DirectTradeShipmentLink',
+  'ProcDirectTradePayment',
   'ProcPurchaseOrder',
   'ProcPurchaseOrderReceiptReversal',
   'ExternalIntakePreview',
@@ -268,11 +271,10 @@ export class PrismaService
   }
 
   private buildTenantClient() {
-    const self = this;
     return this.$extends({
       query: {
         $allModels: {
-          async $allOperations({
+          $allOperations: ({
             model,
             operation,
             args,
@@ -282,8 +284,8 @@ export class PrismaService
             operation: string;
             args: Record<string, unknown>;
             query: (args: Record<string, unknown>) => Promise<unknown>;
-          }) {
-            const injected = self.injectTenantId(model, operation, args);
+          }) => {
+            const injected = this.injectTenantId(model, operation, args);
             return query(injected);
           },
         },

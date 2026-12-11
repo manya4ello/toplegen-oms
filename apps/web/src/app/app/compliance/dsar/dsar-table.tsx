@@ -1,5 +1,7 @@
 'use client';
 
+import { DirectoryField } from '@/components/directory-field';
+
 import { useRouter } from 'next/navigation';
 import { Fragment, useState } from 'react';
 import { StatusBadge } from '@/components/status-badge';
@@ -92,13 +94,7 @@ function RowExpanded({ item, onDone }: { item: DsarDto; onDone: () => void }) {
                 </option>
               ))}
             </select>
-            <input
-              type="text"
-              value={assignedTo}
-              onChange={(e) => setAssignedTo(e.target.value)}
-              placeholder="Assigned to (name or email)"
-              className="rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm outline-none focus:border-slate-950"
-            />
+            <DirectoryField kind="employeeName" value={assignedTo} onChange={next => setAssignedTo(next)} label="Assigned to (name or email)" />
             <input
               type="text"
               value={notes}

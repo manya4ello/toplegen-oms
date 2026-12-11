@@ -1,5 +1,7 @@
 'use client';
 
+import { DirectoryField } from '@/components/directory-field';
+
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { CompanyAutocomplete } from '@/components/company-autocomplete';
@@ -7,7 +9,6 @@ import { UserAutocomplete } from '@/components/user-autocomplete';
 
 interface CompanyOption { id: string; displayName: string; }
 interface UserOption { id: string; displayName: string; login: string; }
-interface OrderOption { id: string; orderNo: string; customerCompanyName: string; }
 
 const CLAIM_TYPES = [
   { value: 'from_customer', label: 'От клиента' },
@@ -31,7 +32,6 @@ export function CreateClaimButton() {
 
   const [companies, setCompanies] = useState<CompanyOption[]>([]);
   const [users, setUsers] = useState<UserOption[]>([]);
-  const [orders, setOrders] = useState<OrderOption[]>([]);
   const [loadingData, setLoadingData] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -60,15 +60,13 @@ export function CreateClaimButton() {
     Promise.all([
       load('/api/proxy/companies'),
       load('/api/proxy/users'),
-      load('/api/proxy/sales-orders?limit=200'),
       fetch('/api/proxy/auth/me', { credentials: 'include' })
         .then((r) => (r.ok ? (r.json() as Promise<{ user?: { displayName?: string } }>) : Promise.resolve({ user: undefined })))
         .catch(() => ({ user: undefined })),
     ])
-      .then(([c, u, o, me]) => {
+      .then(([c, u, me]) => {
         setCompanies((c.items as CompanyOption[]) ?? []);
         setUsers((u.items as UserOption[]) ?? []);
-        setOrders((o.items as OrderOption[]) ?? []);
         const meName = (me as { user?: { displayName?: string } }).user?.displayName;
         if (meName) setForm((f) => ({ ...f, responsibleUser: meName }));
       })
@@ -194,15 +192,7 @@ export function CreateClaimButton() {
         <div className="grid gap-4 sm:grid-cols-2">
           <div>
             <label className="mb-1 block text-xs font-medium text-slate-500">Связанный заказ</label>
-            <select
-              value={form.linkedOrderNo}
-              onChange={(e) => setForm((c) => ({ ...c, linkedOrderNo: e.target.value }))}
-              disabled={loadingData}
-              className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm"
-            >
-              <option value="">Нет</option>
-              {orders.map((o) => <option key={o.id} value={o.orderNo}>{o.orderNo} · {o.customerCompanyName}</option>)}
-            </select>
+            <DirectoryField kind="claimOrder" label="Связанный заказ" value={form.linkedOrderNo} onChange={linkedOrderNo => setForm(c => ({ ...c, linkedOrderNo }))} />
           </div>
           <div>
             <label className="mb-1 block text-xs font-medium text-slate-500">Сумма</label>
@@ -211,13 +201,7 @@ export function CreateClaimButton() {
           </div>
           <div>
             <label htmlFor="claim-currency" className="mb-1 block text-xs font-medium text-slate-500">Валюта</label>
-            <select id="claim-currency" value={form.currencyCode}
-              required={Boolean(form.claimAmount.trim())}
-              onChange={(e) => setForm((c) => ({ ...c, currencyCode: e.target.value }))}
-              className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm">
-              <option value="">Выберите валюту</option>
-              {['USD', 'EUR', 'ILS', 'RUB', 'GBP', 'CNY', 'CHF', 'JPY'].map(code => <option key={code} value={code}>{code}</option>)}
-            </select>
+            <DirectoryField kind="currency" value={form.currencyCode} onChange={next => setForm((c) => ({ ...c, currencyCode: next }))} required={Boolean(form.claimAmount.trim())} inputId="claim-currency" />
           </div>
           <div>
             <label className="mb-1 block text-xs font-medium text-slate-500">Срок</label>

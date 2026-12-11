@@ -1,6 +1,7 @@
 'use client';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useLocale } from '@/components/providers';
+import { SourceRecordPicker } from '@/components/source-record-picker';
 import { Button } from '@/components/button';
 import { familyLabels, fieldLabels, reasonLabels, residualCopy, adapterLabels, modernFamilies, extraCopy, effectLabels, fileStoreLabels } from './residual-erasure-copy';
 
@@ -50,6 +51,7 @@ export function ResidualErasurePanel({ jobId, actorId, initialTarget }: { jobId:
   const [open, setOpen] = useState(false), [mode, setMode] = useState<Mode>('data'), [kind, setKind] = useState<Kind>('legacy');
   const [family, setFamily] = useState('crm_activities'), [store, setStore] = useState('crm_activity_attachments'), [effect, setEffect] = useState('field-redaction');
   const [id, setId] = useState(''), [contactId, setContactId] = useState(''), [membershipId, setMembershipId] = useState('');
+  const [pickedName, setPickedName] = useState<{ value: string; label: string } | null>(null);
   const [candidateIds, setCandidateIds] = useState<string[] | null>(null), [cursor, setCursor] = useState<string | null>(null);
   const [reviewed, setReviewed] = useState<Review | null>(null), [choices, setChoices] = useState<Record<string, Choice>>({}), [cacheIds, setCacheIds] = useState<string[]>([]);
   const [highlight, setHighlight] = useState<Record<string, Range>>({});
@@ -65,7 +67,7 @@ export function ResidualErasurePanel({ jobId, actorId, initialTarget }: { jobId:
   const resultLabels: Record<string, string> = { selected: t.selected, preserved: t.preserved, erased: t.erased, deleted: t.deleted, metadata_deleted: x.metadataDeleted, pending: t.pending, preview: t.previewState, completed_with_exceptions: t.done, files_pending: t.filesPending };
   const resultLabel = (value: string) => resultLabels[value] ?? t.protected;
   function clearReview() { generation.current++; setReviewed(null); setChoices({}); setCacheIds([]); setHighlight({}); setSubject(false); setEvidence(false); setAck(false); }
-  function clearForm() { clearReview(); setId(''); setContactId(''); setMembershipId(''); setCandidateIds(null); setCursor(null); }
+  function clearForm() { clearReview(); setPickedName(null); setId(''); setContactId(''); setMembershipId(''); setCandidateIds(null); setCursor(null); }
   const save = (value: Pointer) => { sessionStorage.setItem(storageKey, JSON.stringify(value)); setPointer(value); };
   async function request<T>(route: string, body?: unknown, current = generation.current): Promise<T> {
     const response = await fetch(`${base}/${route}`, { method: body === undefined ? 'GET' : 'POST', headers: body === undefined ? undefined : { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body), cache: 'no-store', credentials: 'include', signal: AbortSignal.timeout(40000) });
@@ -205,7 +207,15 @@ export function ResidualErasurePanel({ jobId, actorId, initialTarget }: { jobId:
         {mode === 'data' && <label className="grid gap-1 text-sm">{x.adapter}<select className={inputClass} value={kind} disabled={locked} onChange={event => { const next = event.target.value as Kind; setKind(next); setFamily(next === 'legacy' ? 'crm_activities' : Object.keys(modernFamilies[next])[0]!); setEffect(next === 'portal_subject/v1' || next === 'messenger_subject/v1' ? 'identity-erasure' : 'field-redaction'); clearForm(); }}>{Object.entries(adapterLabels).map(([value, names]) => <option key={value} value={value}>{names[li]}</option>)}</select></label>}
         {(mode === 'files' || kind === 'legacy') && <div className="flex flex-wrap gap-2"><Button style={buttonStyle} type="button" disabled={locked} onClick={() => void action(() => loadCandidates())}>{t.candidates}</Button>{cursor && <Button style={buttonStyle} type="button" disabled={locked} onClick={() => void action(() => loadCandidates(true))}>{t.more}</Button>}</div>}
         {candidateIds && <div className="grid min-w-0 gap-1">{!candidateIds.length && <p className="text-sm">{t.empty}</p>}{candidateIds.map(candidate => <button key={candidate} type="button" disabled={locked} className="break-all text-start text-sm underline focus-visible:outline-2 focus-visible:outline-[var(--accent)]" onClick={() => { clearReview(); setId(candidate); setContactId(''); setMembershipId(''); }}><bdi>{candidate}</bdi></button>)}<p className="text-sm text-[var(--text-2)]">{t.unassessed}</p></div>}
-        <label className="grid gap-1 text-sm">{t.id}<input className={inputClass} dir="ltr" value={id} disabled={locked} autoComplete="off" onChange={event => { setId(event.target.value.trim()); clearReview(); }} /></label>
+        {mode === 'data' && (kind === 'staff_contact/v1' || kind === 'portal_subject/v1') && <SourceRecordPicker
+          key={family} inputId={`erasure-${jobId}-subject`} label={modernFamilies[kind][family]?.[li] ?? t.subject}
+          locale={lang} disabled={locked} endpoint={`${base}/subject-options/${family}`} value={id} selectedOption={pickedName?.value === id ? pickedName : { value: id, label: id }}
+          onChange={(value, label, key) => { clearReview(); setPickedName({ value, label }); setId(value); setMembershipId(kind === 'portal_subject/v1' ? key || '' : ''); }} />}
+        {mode === 'data' && family === 'sales_rfqs' && uuid.test(id) && <SourceRecordPicker
+          key={id} inputId={`erasure-${jobId}-contact`} label={modernFamilies['staff_contact/v1'].crm_contacts![li]!}
+          locale={lang} disabled={locked} endpoint={`${base}/subject-options/crm_contacts?rfqId=${encodeURIComponent(id)}`}
+          value={contactId} onChange={value => { clearReview(); setContactId(value); }} />}
+        <label className="grid gap-1 text-sm">{t.id}<input className={inputClass} dir="ltr" value={id} disabled={locked} autoComplete="off" onChange={event => { setId(event.target.value.trim()); setContactId(''); setMembershipId(''); setPickedName(null); clearReview(); }} /></label>
         {mode === 'data' && family === 'sales_rfqs' && <label className="grid gap-1 text-sm">{t.contact}<input className={inputClass} dir="ltr" autoComplete="off" value={contactId} disabled={locked} onChange={event => { setContactId(event.target.value.trim()); clearReview(); }} /></label>}
         {mode === 'data' && kind === 'portal_subject/v1' && <label className="grid gap-1 text-sm">{x.membership}<input className={inputClass} dir="ltr" value={membershipId} disabled={locked} autoComplete="off" onChange={event => { setMembershipId(event.target.value.trim()); clearReview(); }} /></label>}
         {mode === 'data' && kind !== 'legacy' && <>

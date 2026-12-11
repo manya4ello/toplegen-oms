@@ -1,3 +1,6 @@
+import { PublicSupplierResponseController } from './public-supplier-response.controller';
+import { ReferencesModule } from '../references/references.module';
+import { PublicReferenceDataController } from './public-reference-data.controller';
 import { DocumentsModule } from '../documents/documents.module';
 import { ServicePrincipalReadController } from './service-principal-read.controller';
 import { ServicePrincipalReadService } from './service-principal-read.service';
@@ -28,6 +31,7 @@ import { PublicInventoryActionsController } from './public-inventory-actions.con
 @Module({
   imports: [
     DocumentsModule,
+    ReferencesModule,
     AuthModule,
     BalancesModule,
     CompaniesModule,
@@ -44,7 +48,7 @@ import { PublicInventoryActionsController } from './public-inventory-actions.con
     SettingsModule,
     InventoryModule,
   ],
-  controllers: [ServicePrincipalReadController, PublicDocumentArtifactsController, PublicApiController, OperationalApiController, PublicInboxController, PublicEmailExtractionSettingsController, PublicInventoryActionsController],
+  controllers: [PublicSupplierResponseController, PublicReferenceDataController, ServicePrincipalReadController, PublicDocumentArtifactsController, PublicApiController, OperationalApiController, PublicInboxController, PublicEmailExtractionSettingsController, PublicInventoryActionsController],
   providers: [SalesOrderStatusService, ServicePrincipalReadService],
 })
 export class PublicApiModule {}

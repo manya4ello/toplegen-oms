@@ -1,8 +1,9 @@
 'use client';
+
+import { DirectoryField } from '@/components/directory-field';
 import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useLocale } from '@/components/providers';
-import { CompanyAutocomplete } from '@/components/company-autocomplete';
 import type { DirectTradeRecordItem } from '@/lib/domain';
 const fields = ['purchaseGoodsAmount','purchaseAdditionalCost','purchaseTotalAmount','purchaseCurrencyCode','saleTotalAmount','saleCurrencyCode'] as const;
 const copy = {
@@ -19,18 +20,13 @@ export function DirectTradeFinancialForm({ record }: { record: DirectTradeRecord
   const [values, setValues] = useState(() => Object.fromEntries(fields.map(f => [f, record[f] ?? ''])) as Record<typeof fields[number], string>);
   const [lines, setLines] = useState<Line[]>(record.lines);
   const [parties, setParties] = useState({ supplier: { id: record.supplierCompanyId ?? '', name: record.supplierCompanyName }, customer: { id: record.customerCompanyId ?? '', name: record.customerCompanyName ?? '' } });
-  const [companies, setCompanies] = useState<Array<{ id: string; displayName: string }>>(() => [{ id: record.supplierCompanyId, displayName: record.supplierCompanyName }, { id: record.customerCompanyId, displayName: record.customerCompanyName }].flatMap(party => party.id && party.displayName ? [{ id: party.id, displayName: party.displayName }] : []));
   useEffect(() => { let active = true; (async () => { try {
     const response = await fetch('/api/proxy/auth/me', { cache: 'no-store', signal: AbortSignal.timeout(20_000) });
     const data = await response.json(); if (!response.ok || typeof data.user?.id !== 'string') throw new Error();
     const key = `trade-financial:${data.user.id}:${record.id}`; const saved = sessionStorage.getItem(key);
     if (active) { setStorage(key); if (saved) { setAttempt(JSON.parse(saved)); setOpen(true); } }
   } catch { if (active) setMessage(c.failed); } })(); return () => { active = false; }; }, [record.id, c.failed]);
-  async function edit() { setOpen(true); setBusy(true); try {
-    const all: typeof companies = []; const signal = AbortSignal.timeout(20_000);
-    for (;;) { const response = await fetch(`/api/proxy/companies?limit=200&offset=${all.length}`, { signal, cache: 'no-store' }); if (!response.ok) throw new Error(); const data = await response.json(); all.push(...data.items); if (!data.items.length || all.length >= data.total) break; }
-    setCompanies(all);
-  } catch { setMessage(c.failed); } finally { setBusy(false); } }
+  function edit() { setOpen(true); }
   const facts: Record<string, unknown> = {};
   for (const field of fields) if (values[field] !== (record[field] ?? '')) facts[field] = values[field];
   for (const role of ['supplier','customer'] as const) {
@@ -68,8 +64,8 @@ export function DirectTradeFinancialForm({ record }: { record: DirectTradeRecord
   const display = (key: string, value: unknown) => {
     if (key === 'lines') return lineSummary(value as Line[]);
     if (key.endsWith('CompanyId')) {
-      const found = companies.find(company => company.id === value);
-      if (found) return found.displayName;
+      const chosen = key.startsWith('supplier') ? parties.supplier : parties.customer;
+      if (chosen.id === value) return chosen.name;
       if (value === record.supplierCompanyId && key.startsWith('supplier')) return record.supplierCompanyName;
       if (value === record.customerCompanyId && key.startsWith('customer')) return record.customerCompanyName ?? '—';
     }
@@ -82,9 +78,9 @@ export function DirectTradeFinancialForm({ record }: { record: DirectTradeRecord
     {message && <p role="status" className="text-sm">{message} <button type="button" className="underline" onClick={() => window.location.reload()}>{ { ru: 'Обновить запись', en: 'Refresh record', he: 'רענון הרשומה' }[locale] }</button></p>}
     {!open && <button type="button" className={button} disabled={!storage || busy} onClick={edit}>{c.title}</button>}
     {open && attempt ? <div className="space-y-3"><p>{c.unknown}</p><button type="button" className={button} disabled={busy} onClick={recover}>{c.recover}</button>{read && <><label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={ack} disabled={busy} onChange={e => setAck(e.target.checked)} />{c.ack}</label><button type="button" className={button} disabled={busy || !ack} onClick={save}>{c.retry}</button></>}</div> : open && <>
-      {!review ? <><div className="grid min-w-0 gap-3 sm:grid-cols-2">{fields.map((field,i) => <label key={field} className="grid min-w-0 gap-1 text-sm">{c.labels[i]}<input className={control} value={values[field]} disabled={busy} inputMode={field.endsWith('Code') ? 'text' : 'decimal'} onChange={e => setValues(v => ({ ...v, [field]: e.target.value }))} /></label>)}</div>
-      {(['supplier','customer'] as const).map(role => <div key={role} className="space-y-2"><h3 className="text-sm font-medium">{c[role]}</h3><CompanyAutocomplete ariaLabel={`${c[role]}: ${c.company}`} labels={{ loading: c.loading, clear: c.clear, empty: c.empty, refine: c.refine }} options={companies} value={parties[role].id} placeholder={c.company} disabled={busy} onChange={(id,name) => { if (!id && (role === 'supplier' ? record.supplierCompanyId : record.customerCompanyId)) return; setParties(p => ({ ...p, [role]: { id, name: id ? name : p[role].name } })); }} />{!parties[role].id && <label className="grid gap-1 text-sm">{c.name}<input className={control} value={parties[role].name} disabled={busy} onChange={e => setParties(p => ({ ...p, [role]: { ...p[role], name: e.target.value } }))} /></label>}</div>)}
-      <h3 className="text-sm font-medium">{c.lines}</h3>{lines.map((line,index) => <div key={index} className="space-y-2 border-t border-border-1 pt-3"><div className="grid min-w-0 gap-2 sm:grid-cols-2">{lineFields.map((field,i) => <label key={field} className="grid min-w-0 gap-1 text-xs">{lineLabels[i]}<input className={control} value={line[field] ?? ''} disabled={busy} onChange={e => setLines(previous => previous.map((l,n) => n !== index ? l : { ...l, [field]: field === 'quantity' ? Number(e.target.value) : field.endsWith('Price') ? (e.target.value === '' ? undefined : Number(e.target.value)) : e.target.value }))} /></label>)}</div><button type="button" className={button} disabled={busy || lines.length === 1} onClick={() => setLines(l => l.filter((_,n) => n !== index))}>{c.remove}</button></div>)}<button type="button" className={button} disabled={busy || lines.length >= 200} onClick={() => setLines(l => [...l, { description: '', quantity: 1, uom: 'pcs' }])}>{c.add}</button>
+      {!review ? <><div className="grid min-w-0 gap-3 sm:grid-cols-2">{fields.map((field,i) => <label key={field} className="grid min-w-0 gap-1 text-sm">{c.labels[i]}{field.endsWith('CurrencyCode') ? <DirectoryField kind="currency" value={values[field]} label={c.labels[i]} disabled={busy} onChange={value => setValues(v => ({ ...v, [field]: value }))} /> : <input className={control} value={values[field]} disabled={busy} inputMode={field.endsWith('Code') ? 'text' : 'decimal'} onChange={e => setValues(v => ({ ...v, [field]: e.target.value }))} />}</label>)}</div>
+      {(['supplier','customer'] as const).map(role => <div key={role} className="space-y-2"><h3 className="text-sm font-medium">{c[role]}</h3><DirectoryField kind="company" label={`${c[role]}: ${c.company}`} selectedLabel={parties[role].id ? parties[role].name : undefined} value={parties[role].id} disabled={busy} onChange={(id,name) => { if (!id && (role === 'supplier' ? record.supplierCompanyId : record.customerCompanyId)) return; setParties(p => ({ ...p, [role]: { id, name: id ? name : p[role].name } })); }} />{!parties[role].id && <label className="grid gap-1 text-sm">{c.name}<input className={control} value={parties[role].name} disabled={busy} onChange={e => setParties(p => ({ ...p, [role]: { ...p[role], name: e.target.value } }))} /></label>}</div>)}
+      <h3 className="text-sm font-medium">{c.lines}</h3>{lines.map((line,index) => <div key={index} className="space-y-2 border-t border-border-1 pt-3"><div className="grid min-w-0 gap-2 sm:grid-cols-2">{lineFields.map((field,i) => <label key={field} className="grid min-w-0 gap-1 text-xs">{lineLabels[i]}{field === 'uom' ? <DirectoryField kind="unit" label={c.uom} value={line.uom} disabled={busy} onChange={uom => setLines(previous => previous.map((item, n) => n === index ? { ...item, uom } : item))} /> : <input className={control} value={line[field] ?? ''} disabled={busy} onChange={e => setLines(previous => previous.map((l,n) => n !== index ? l : { ...l, [field]: field === 'quantity' ? Number(e.target.value) : field.endsWith('Price') ? (e.target.value === '' ? undefined : Number(e.target.value)) : e.target.value }))} />}</label>)}</div><button type="button" className={button} disabled={busy || lines.length === 1} onClick={() => setLines(l => l.filter((_,n) => n !== index))}>{c.remove}</button></div>)}<button type="button" className={button} disabled={busy || lines.length >= 200} onClick={() => setLines(l => [...l, { description: '', quantity: 1, uom: 'pcs' }])}>{c.add}</button>
       <label className="grid gap-1 text-sm">{c.reason}<textarea className={control} maxLength={1000} value={reason} disabled={busy} onChange={e => setReason(e.target.value)} /></label><button type="button" className={button} disabled={busy || !changed || reason.trim().length < 5} onClick={() => setReview(true)}>{c.review}</button></> : <>
         <dl className="space-y-3">{Object.entries(facts).map(([key,value]) => <div key={key} className="min-w-0"><dt className="text-sm font-medium">{label(key)}</dt><dd className="whitespace-pre-wrap break-words text-sm">{c.before}: <bdi>{display(key, record[key as keyof DirectTradeRecordItem])}</bdi><br />{c.after}: <bdi>{display(key,value)}</bdi></dd></div>)}</dl><p className="break-words text-sm">{c.reason}: {reason}</p><label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={ack} disabled={busy} onChange={e => setAck(e.target.checked)} />{c.ack}</label><button type="button" className={button} disabled={busy || !ack} onClick={save}>{c.confirm}</button>
       </>}<button type="button" className={button} disabled={busy} onClick={() => { setOpen(false); setReview(false); setAck(false); }}>{c.cancel}</button>

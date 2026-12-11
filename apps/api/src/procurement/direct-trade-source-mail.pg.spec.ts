@@ -1,3 +1,6 @@
+import { DirectTradeDraftService } from './direct-trade-draft.service';
+import { DirectTradeSourceMailService } from './direct-trade-source-mail';
+import { EmailConnectorAccessService } from '../email/email-connector-access.service';
 import { createHash, randomUUID } from 'node:crypto';
 import { Test } from '@nestjs/testing';
 import http from 'supertest';
@@ -124,6 +127,24 @@ describePg('direct trade source mail PostgreSQL contract', () => {
     expect((await service.get(record.id, coworker)).sourceMail).toBeNull();
   });
 
+  it('pages identical subjects and senders across the fiftieth authorized item', async () => {
+    const sameSubject = `Paging ${randomUUID()}`;
+    const ids = Array.from({ length: 51 }, () => randomUUID()).sort();
+    const messageIds = Array.from({ length: 51 }, () => randomUUID()).sort();
+    const box = await mailbox('GOOGLE', `pages-${randomUUID()}@example.test`);
+    await db.salesIntakeThread.createMany({ data: ids.map(id => ({ id, tenantId, sourceType: 'email', status: 'new',
+      ownerUserId: owner.id, subject: sameSubject, senderText: 'Same sender' })) });
+    await db.salesIntakeMessage.createMany({ data: messageIds.map(id => ({ id, threadId: ids[0]!, channel: 'email',
+      connectorId: box.id, direction: 'incoming', senderText: 'Same sender', bodyText: 'Same source', receivedAt: new Date() })) });
+    for (const [kind, expected] of [['thread', ids], ['message', messageIds]] as const) {
+      const first = await service.sourceMailOptions(owner, kind, sameSubject);
+      expect(first.items.map(r => r.value)).toEqual(expected.slice(0, 50));
+      const last = await service.sourceMailOptions(owner, kind, sameSubject, undefined, first.nextCursor!);
+      expect(last.items.map(r => r.value)).toEqual([expected[50]]);
+      expect(last.nextCursor).toBeNull();
+    }
+  });
+
   it('does not disclose an existing protected mailbox and rejects cross-tenant or mismatched internal IDs', async () => {
     const externalId = '18ac0a0987654321';
     const protectedMailbox = await mailbox('GOOGLE', 'protected@example.test');
@@ -132,6 +153,14 @@ describePg('direct trade source mail PostgreSQL contract', () => {
     await foreign.connectIfConfigured();
     try {
       const foreignEntry = await arrived(randomUUID(), externalId, outsider, foreign);
+      for (const [kind, id] of [['thread', protectedMessage.thread.id], ['message', protectedMessage.message.id]] as const) {
+        const found = await service.sourceMailOptions(owner, kind, 'thetic sour');
+        expect(found.items.map(item => item.value)).toContain(id);
+        expect(found.items.map(item => item.value)).not.toContain(kind === 'thread' ? foreignEntry.thread.id : foreignEntry.message.id);
+        expect((await service.sourceMailOptions(coworker, kind, 'thetic sour')).items.map(item => item.value)).not.toContain(id);
+      }
+      const scoped = await service.sourceMailOptions(owner, 'message', '', protectedMessage.thread.id);
+      expect(scoped.items.map(item => item.value)).toEqual([protectedMessage.message.id]);
       const typed = { kind: 'provider', provider: 'gmail', mailbox: 'protected@example.test', externalId } as const;
       const opaque = await service.create({ ...body(), sourceMail: typed }, coworker, randomUUID());
       expect(opaque.sourceMail).toEqual(typed);
@@ -294,6 +323,8 @@ describePg('direct trade source mail PostgreSQL contract', () => {
     dependencies.delete(DirectTradeRecordService);
     const test = await Test.createTestingModule({ controllers, providers: [
       ...[...dependencies].map(provide => ({ provide, useValue: {} })),
+      { provide: DirectTradeDraftService, useValue: new DirectTradeDraftService(db, context, service,
+        new DirectTradeSourceMailService(db, new EmailConnectorAccessService(db)), audit, new IdempotencyService(db)) },
       { provide: DirectTradeRecordService, useValue: service }, AuthGuard, PermissionsGuard,
       { provide: RequestContextService, useValue: requestContext },
       { provide: AuthService, useValue: { authenticateBearerToken: (value: string) => authTenant.run(tenantId, () => auth.authenticateBearerToken(value)) } },
@@ -303,6 +334,24 @@ describePg('direct trade source mail PostgreSQL contract', () => {
     await app.init();
     try {
       const api = http(app.getHttpServer());
+      const rawDraft = { mode: 'direct_active', customerCompanyName: 'Draft customer', lines: body().lines,
+        sourceMail: { kind: 'inbox', threadId: thread.id, messageId: message.id } };
+      const draft = (await api.post('/api/v1/direct-trade-drafts').auth(staff, { type: 'bearer' })
+        .set('Idempotency-Key', randomUUID()).send(rawDraft).expect(201)).body;
+      expect(draft).toMatchObject({ status: 'draft', sourceMail: rawDraft.sourceMail });
+      for (const prefix of ['', '/api/v1']) {
+        await api.get(prefix + '/direct-trade-drafts/' + draft.id).auth(unrelated, { type: 'bearer' }).expect(200)
+          .expect(({ body }) => expect(body).toMatchObject({ sourceMail: null, sourceThreadId: null, sourceMessageId: null }));
+        await api.get(prefix + '/direct-trade-drafts').query({ q: message.id }).auth(unrelated, { type: 'bearer' }).expect(200)
+          .expect(({ body }) => expect(body.total).toBe(0));
+        await api.get(prefix + '/direct-trade-drafts/' + draft.id).auth(agent, { type: 'bearer' }).expect(403);
+      }
+      const saved = (await api.patch('/direct-trade-drafts/' + draft.id).auth(unrelated, { type: 'bearer' })
+        .set('Idempotency-Key', randomUUID()).send({ expectedUpdatedAt: draft.updatedAt, supplierCompanyId: supplierId, purchaseCurrencyCode: 'USD' }).expect(200)).body;
+      expect(saved.sourceMail).toBeNull();
+      await api.post('/api/v1/direct-trade-drafts/' + draft.id + '/confirm').auth(staff, { type: 'bearer' })
+        .set('Idempotency-Key', randomUUID()).send({ expectedUpdatedAt: saved.updatedAt }).expect(201)
+        .expect(({ body }) => expect(body).toMatchObject({ id: draft.id, sourceMail: rawDraft.sourceMail }));
       const record = (await api.post('/direct-trade-records').auth(staff, { type: 'bearer' }).set('Idempotency-Key', randomUUID()).send(body()).expect(201)).body;
       const path = `/api/v1/direct-trade-records/${record.id}/source-mail`;
       const command = { sourceMail: { kind: 'inbox', threadId: thread.id, messageId: message.id }, expectedUpdatedAt: record.updatedAt };

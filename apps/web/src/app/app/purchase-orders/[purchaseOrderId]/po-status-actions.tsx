@@ -1,5 +1,8 @@
 'use client';
 
+import { SupplierTierSummary } from "@/components/supplier-price-schedule";
+import { DeliveryTermsField } from '@/components/directory-field';
+
 import { useId, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -214,6 +217,7 @@ export function PoStatusActions({
   const [confirmedQuantities, setConfirmedQuantities] = useState<
     Record<string, string>
   >(() => Object.fromEntries(lines.map((line) => [line.id, String(line.quantity)])));
+  const [amendQuantities, setAmendQuantities] = useState<Record<string, string>>({});
   const operation = useRef<{
     action: ActionKind;
     fingerprint: string;
@@ -256,7 +260,10 @@ export function PoStatusActions({
       } else if (action === 'amend') {
         method = 'PATCH';
         endpoint = 'amend';
+        const repriceLines = lines.filter(line => line.tierPricingBasis && amendQuantities[line.id] !== undefined &&
+          amendQuantities[line.id] !== String(line.quantity)).map(line => ({ lineId: line.id, quantity: amendQuantities[line.id] }));
         body = {
+          ...(repriceLines.length ? { repriceLines } : {}),
           expectedRevision,
           paymentTerms,
           incoterm,
@@ -430,12 +437,7 @@ export function PoStatusActions({
                   />
                 </Field>
                 <Field label={copy.incoterm}>
-                  <input
-                    required
-                    value={incoterm}
-                    onChange={(event) => setIncoterm(event.target.value)}
-                    className={inputClass}
-                  />
+                  <DeliveryTermsField value={incoterm} onChange={next => setIncoterm(next)} required />
                 </Field>
                 <Field label={copy.expectedShipDate}>
                   <input
@@ -448,6 +450,16 @@ export function PoStatusActions({
               </div>
             )}
 
+            {activeAction === 'amend' && lines.filter(line => line.tierPricingBasis).map(line => (
+              <div key={line.id} className="grid gap-2 rounded-md border border-slate-200 p-3">
+                <Field label={`${line.requestedText} · ${copy.orderedQty} (${line.uom})`}>
+                  <input type="number" required min="0.000001" step="any" className={inputClass}
+                    value={amendQuantities[line.id] ?? String(line.quantity)}
+                    onChange={event => setAmendQuantities(current => ({ ...current, [line.id]: event.target.value }))} />
+                </Field>
+                <SupplierTierSummary basis={line.tierPricingBasis!} currency={line.tierPricingBasis!.currency} proposedQuantity={amendQuantities[line.id]} />
+              </div>
+            ))}
             {activeAction === 'confirm' && (
               <div className="grid gap-2">
                 {lines.map((line) => (
@@ -462,6 +474,7 @@ export function PoStatusActions({
                       <p className="mt-1 text-xs text-slate-500">
                         {copy.orderedQty}: {line.quantity} {line.uom}
                       </p>
+                      {line.tierPricingBasis && <SupplierTierSummary basis={line.tierPricingBasis} currency={line.tierPricingBasis.currency} proposedQuantity={confirmedQuantities[line.id]} />}
                     </div>
                     <Field label={copy.confirmedQty}>
                       <input

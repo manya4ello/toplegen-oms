@@ -1,30 +1,32 @@
 'use client';
 
+import { useId } from 'react';
+import { SourceRecordPicker } from '@/components/source-record-picker';
 import { useLocale } from '@/components/providers';
 import type { DirectTradeSourceMail } from '@/lib/domain';
 
 export const sourceMailCopy = {
-  en: { title: 'Source email', none: 'None', inbox: 'Toplegen Inbox', gmail: 'Gmail', microsoft: 'Microsoft', imap: 'IMAP',
-    thread: 'Inbox thread ID', message: 'Inbox message ID', mailbox: 'Mailbox email address', external: 'Provider message ID',
-    inboxHelp: 'Enter a thread ID, a message ID, or both.', gmailHelp: 'Use the 16-character hexadecimal Gmail message ID.',
+  en: { more: 'Load more matches', title: 'Source email', none: 'None', inbox: 'Toplegen Inbox', gmail: 'Gmail', microsoft: 'Microsoft', imap: 'IMAP',
+    thread: 'Inbox thread', message: 'Inbox message', mailbox: 'Mailbox email address', external: 'Provider message ID',
+    inboxHelp: 'Search by subject or sender. Choose a thread, a message, or both.', gmailHelp: 'Use the 16-character hexadecimal Gmail message ID.',
     microsoftHelp: 'Use the Microsoft Graph message ID, including any trailing =.', imapHelp: 'Use INBOX:UIDVALIDITY:UID, or the full IMAP message ID.',
     open: 'Open in Inbox', pending: 'No accessible Inbox match', add: 'Add source email', save: 'Save source email',
-    invalid: 'Check the source email format and required fields.', ambiguous: 'Several Inbox sources match. Use the exact Inbox message ID.',
+    invalid: 'Check the source email format and required fields.', ambiguous: 'Several Inbox sources match. Use the exact Inbox message.',
     unavailable: 'The Inbox source is unavailable. Check the IDs and your mailbox access.', exists: 'A source email is already attached.',
     stale: 'The record changed. Reload before saving.', failed: 'Could not save the source email. Retry the same request.', cancel: 'Cancel',
   },
-  ru: { title: 'Письмо-источник', none: 'Не указано', inbox: 'Входящие Toplegen', gmail: 'Gmail', microsoft: 'Microsoft', imap: 'IMAP',
-    thread: 'ID переписки во «Входящих»', message: 'ID письма во «Входящих»', mailbox: 'Адрес почтового ящика', external: 'ID письма у провайдера',
-    inboxHelp: 'Введите ID переписки, ID письма или оба значения.', gmailHelp: 'Введите шестнадцатеричный ID письма Gmail из 16 символов.',
+  ru: { more: 'Ещё результаты', title: 'Письмо-источник', none: 'Не указано', inbox: 'Входящие Toplegen', gmail: 'Gmail', microsoft: 'Microsoft', imap: 'IMAP',
+    thread: 'Переписка во «Входящих»', message: 'Письмо во «Входящих»', mailbox: 'Адрес почтового ящика', external: 'ID письма у провайдера',
+    inboxHelp: 'Найдите переписку или письмо по теме или отправителю.', gmailHelp: 'Введите шестнадцатеричный ID письма Gmail из 16 символов.',
     microsoftHelp: 'Введите ID письма Microsoft Graph вместе со знаком = в конце, если он есть.', imapHelp: 'Введите INBOX:UIDVALIDITY:UID или полный ID письма IMAP.',
     open: 'Открыть во «Входящих»', pending: 'Доступное письмо во «Входящих» не найдено', add: 'Добавить письмо-источник', save: 'Сохранить письмо-источник',
-    invalid: 'Проверьте формат и заполните обязательные поля.', ambiguous: 'Найдено несколько писем. Укажите точный ID письма во «Входящих».',
+    invalid: 'Проверьте формат и заполните обязательные поля.', ambiguous: 'Найдено несколько писем. Укажите точный Письмо во «Входящих».',
     unavailable: 'Письмо недоступно. Проверьте ID и доступ к почтовому ящику.', exists: 'Письмо-источник уже добавлено.',
     stale: 'Запись изменилась. Обновите её перед сохранением.', failed: 'Не удалось сохранить письмо-источник. Повторите тот же запрос.', cancel: 'Отмена',
   },
-  he: { title: 'הודעת מקור', none: 'ללא', inbox: 'תיבת Toplegen', gmail: 'Gmail', microsoft: 'Microsoft', imap: 'IMAP',
-    thread: 'מזהה שיחה בתיבה', message: 'מזהה הודעה בתיבה', mailbox: 'כתובת תיבת דואר', external: 'מזהה הודעה אצל הספק',
-    inboxHelp: 'הזינו מזהה שיחה, מזהה הודעה, או את שניהם.', gmailHelp: 'הזינו מזהה הודעת Gmail בן 16 ספרות הקסדצימליות.',
+  he: { more: 'הצגת תוצאות נוספות', title: 'הודעת מקור', none: 'ללא', inbox: 'תיבת Toplegen', gmail: 'Gmail', microsoft: 'Microsoft', imap: 'IMAP',
+    thread: 'שיחה בתיבה', message: 'הודעה בתיבה', mailbox: 'כתובת תיבת דואר', external: 'מזהה הודעה אצל הספק',
+    inboxHelp: 'אפשר לבחור שיחה או הודעה לפי נושא או שולח.', gmailHelp: 'הזינו מזהה הודעת Gmail בן 16 ספרות הקסדצימליות.',
     microsoftHelp: 'הזינו מזהה הודעת Microsoft Graph כולל הסימן = בסוף, אם קיים.', imapHelp: 'הזינו INBOX:UIDVALIDITY:UID או מזהה הודעת IMAP מלא.',
     open: 'פתיחה בתיבה', pending: 'לא נמצאה הודעה נגישה בתיבה', add: 'הוספת הודעת מקור', save: 'שמירת הודעת מקור',
     invalid: 'בדקו את הפורמט ואת מילוי שדות החובה.', ambiguous: 'נמצאו כמה הודעות. השתמשו במזהה ההודעה המדויק בתיבה.',
@@ -74,6 +76,7 @@ const control = 'min-h-9 w-full rounded-md border border-[var(--border-2)] bg-[v
 
 export function DirectTradeSourceMailFields({ value, onChange }: { value: SourceMailDraft; onChange: (value: SourceMailDraft) => void }) {
   const { locale } = useLocale();
+  const inputId = useId();
   const c = sourceMailCopy[locale];
   return <fieldset className="min-w-0 space-y-2">
     <legend className="mb-1 text-sm font-medium">{c.title}</legend>
@@ -85,8 +88,12 @@ export function DirectTradeSourceMailFields({ value, onChange }: { value: Source
     {value.kind && <>
       <div className="grid min-w-0 gap-2 sm:grid-cols-2">
         {value.kind === 'inbox' ? <>
-          <label className="text-sm">{c.thread}<input dir="ltr" autoComplete="off" maxLength={36} data-testid="source-mail-thread-id" className={control} value={value.threadId} onChange={e => onChange({ ...value, threadId: e.target.value })} /></label>
-          <label className="text-sm">{c.message}<input dir="ltr" autoComplete="off" maxLength={36} data-testid="source-mail-message-id" className={control} value={value.messageId} onChange={e => onChange({ ...value, messageId: e.target.value })} /></label>
+          <SourceRecordPicker locale={locale} inputId={inputId + '-thread'} label={c.thread} nextPageLabel={c.more} testId="source-mail-thread-id"
+            endpoint="/api/proxy/direct-trade-source-mail/options?kind=thread" value={value.threadId}
+            onChange={threadId => onChange({ ...value, threadId, messageId: '' })} />
+          <SourceRecordPicker key={value.threadId} locale={locale} inputId={inputId + '-message'} label={c.message} nextPageLabel={c.more} testId="source-mail-message-id"
+            endpoint={`/api/proxy/direct-trade-source-mail/options?kind=message${value.threadId ? '&threadId=' + encodeURIComponent(value.threadId) : ''}`}
+            value={value.messageId} onChange={messageId => onChange({ ...value, messageId })} />
         </> : <>
           <label className="text-sm">{c.mailbox}<input dir="ltr" type="text" inputMode="email" autoComplete="off" required maxLength={254} data-testid="source-mail-mailbox" className={control} value={value.mailbox} onChange={e => onChange({ ...value, mailbox: e.target.value })} /></label>
           <label className="text-sm">{c.external}<input dir="ltr" autoComplete="off" required maxLength={512} data-testid="source-mail-external-id" className={control} value={value.externalId} onChange={e => onChange({ ...value, externalId: e.target.value })} /></label>

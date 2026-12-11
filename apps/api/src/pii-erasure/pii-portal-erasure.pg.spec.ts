@@ -80,6 +80,15 @@ suite('portal identity erasure: access revocation and concurrent native writers'
   }
   const confirm = (s: Awaited<ReturnType<typeof subject>>, p: { operationId: string; previewDigest: string }) => run(() => service.confirm(s.job.id, p.operationId, { previewDigest: p.previewDigest }, actor));
 
+  it('selects only the subject membership in the current organization for review', async () => {
+    const { user, member, other, job } = await subject(true);
+    const matches = await run(() => service.subjectOptions(job.id, 'portal_users', 'private', undefined, actor));
+    expect(matches.items).toHaveLength(1);
+    expect(matches.items[0]).toMatchObject({ value: user.id, key: member.id });
+    expect(JSON.stringify(matches)).not.toContain(other!.id);
+    expect((await run(() => service.subjectOptions(job.id, 'portal_users', 'different name', undefined, actor))).items).toEqual([]);
+    expect(await base.piiResidualOperation.count({ where: { tenantId, jobId: job.id } })).toBe(0);
+  });
   it('exclusive identity revokes native password/cookie/token/invite/reset/challenge and replays exact receipt once', async () => {
     const s = await subject(), p = await preview(s);
     const quote = await base.salesQuotation.create({ data: { tenantId, quotationNo: randomUUID(), status: 'accepted', currentRevisionNo: 1, requesterCompanyName: 'Preserved company', requesterCompanyId: companyId,

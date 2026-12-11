@@ -122,7 +122,7 @@ function buildHarness(companies: FakeCompany[]) {
       },
     ),
   };
-  const tx = { $executeRaw: jest.fn(), crmCompany, crmContract };
+  const tx = { $executeRaw: jest.fn(), $queryRaw: jest.fn(), procDirectTradeRecord: { count: jest.fn().mockResolvedValue(0) }, crmCompany, crmContract };
   const prisma = {
     connectionEnabled: true,
     $transaction: jest.fn((cb: (tx: unknown) => unknown) => cb(tx)),

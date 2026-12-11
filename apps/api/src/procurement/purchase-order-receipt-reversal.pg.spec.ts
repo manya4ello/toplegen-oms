@@ -1,3 +1,4 @@
+import { DirectTradeDraftService } from './direct-trade-draft.service';
 import { createHash, randomUUID } from 'node:crypto';
 import { ProductsService } from '../products/products.service';
 import { Test } from '@nestjs/testing';
@@ -108,6 +109,7 @@ describePostgres('BUG-230 receipt reversal PostgreSQL HTTP and concurrency contr
         listPurchaseOrders: procurement.listPurchaseOrders.bind(procurement),
         invalidateCurrentTenantBucket: procurement.invalidateCurrentTenantBucket.bind(procurement),
       } },
+      { provide: DirectTradeDraftService, useValue: {} },
       { provide: ProcurementComparisonService, useValue: {} },
       { provide: ProcurementSourcingService, useValue: {} },
       { provide: SupplierInquiryDeliveryService, useValue: {} },

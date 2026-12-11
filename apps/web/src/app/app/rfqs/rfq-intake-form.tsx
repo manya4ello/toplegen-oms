@@ -1,5 +1,7 @@
 "use client";
 
+import { DirectoryField } from '@/components/directory-field';
+
 import { requestQuantityCopy } from '@/lib/request-quantity';
 
 import {
@@ -335,7 +337,6 @@ export function RfqIntakeLauncher({
   const [draftReady, setDraftReady] = useState(mode === "phone");
   const [submissionId, setSubmissionId] = useState(uuid);
   const [draft, setDraft] = useState<IntakeDraft>(emptyDraft);
-  const [companies, setCompanies] = useState<AutocompleteOption[]>([]);
   const [contacts, setContacts] = useState<AutocompleteOption[]>([]);
   const [users, setUsers] = useState<UserOption[]>([]);
   const [serverIssues, setServerIssues] = useState<IntakeIssue[]>([]);
@@ -486,11 +487,7 @@ export function RfqIntakeLauncher({
     setReferenceLoading(true);
     setReferenceError(null);
     try {
-      const [companyData, userData] = await Promise.all([
-        getJson("/api/proxy/companies?roles=customer&limit=200&offset=0"),
-        getJson("/api/proxy/tasks/assignees"),
-      ]);
-      setCompanies(jsonOptions(companyData));
+      const userData = await getJson("/api/proxy/tasks/assignees");
       setUsers(userOptions(userData));
     } catch {
       setReferenceError(copy.referenceLoadFailed);
@@ -1054,9 +1051,9 @@ export function RfqIntakeLauncher({
                     >
                       {copy.company}
                     </label>
-                    <AutocompleteSelect
+                    <DirectoryField kind="company" companyRole="customer"
                       inputId={fieldDomId("requesterCompanyId")}
-                      options={companies}
+                      selectedLabel={draft.requesterCompanyName}
                       value={draft.requesterCompanyId}
                       onChange={(value, label) => {
                         setContacts([]);
@@ -1076,16 +1073,7 @@ export function RfqIntakeLauncher({
                           ? `${fieldDomId("requesterCompanyId")}-error`
                           : undefined
                       }
-                      placeholder={
-                        referenceLoading
-                          ? copy.loadingCompanies
-                          : copy.searchCompanies
-                      }
-                      clearLabel={copy.clearSelection}
-                      loadingLabel={copy.loading}
-                      noResultsLabel={copy.noResults}
-                      typeToSearchLabel={copy.typeToSearch}
-                      moreResultsLabel={copy.moreResults}
+                      label={copy.searchCompanies}
                     />
                   </div>
                   <div>
@@ -1246,29 +1234,7 @@ export function RfqIntakeLauncher({
                         className="text-xs font-medium text-text-2"
                       >
                         {copy.unit}
-                        <select
-                          id={fieldDomId(`lines[${index}].uom`)}
-                          value={line.uom}
-                          onChange={(e) =>
-                            updateLine(line.id, { uom: e.target.value })
-                          }
-                          required
-                          aria-invalid={Boolean(
-                            issueFor(`lines[${index}].uom`),
-                          )}
-                          aria-describedby={
-                            issueFor(`lines[${index}].uom`)
-                              ? `${fieldDomId(`lines[${index}].uom`)}-error`
-                              : undefined
-                          }
-                          className="mt-1 h-10 w-full rounded-input border border-border-1 bg-surface px-3 text-sm text-text-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-border"
-                        >
-                          <option value="pcs">pcs</option>
-                          <option value="set">set</option>
-                          <option value="kg">kg</option>
-                          <option value="m">m</option>
-                          <option value="box">box</option>
-                        </select>
+                        <DirectoryField kind="unit" value={line.uom} onChange={next => updateLine(line.id, { uom: next }) } required inputId={fieldDomId(`lines[${index}].uom`)} />
                       </label>
                       <button
                         type="button"

@@ -1,5 +1,7 @@
 'use client';
 
+import { DirectoryField } from '@/components/directory-field';
+
 import { useRouter } from 'next/navigation';
 import { useRef, useState } from 'react';
 import { ConfirmDialog } from '@/components/confirm-dialog';
@@ -412,12 +414,7 @@ export function BalanceEntryStatusForm({
               <option key={item.value} value={item.value}>{item.label}</option>
             ))}
           </select>
-          <input
-            value={discrepancyOwner}
-            onChange={(event) => setDiscrepancyOwner(event.target.value)}
-            placeholder={discrepancyCopy.ownerPlaceholder}
-            className="rounded-input border border-border-2 bg-surface px-3 py-2 text-sm text-text-1"
-          />
+          <DirectoryField kind="employeeName" value={discrepancyOwner} onChange={next => setDiscrepancyOwner(next)} label={discrepancyCopy.ownerPlaceholder} />
           <input
             value={discrepancyDescription}
             onChange={(event) => setDiscrepancyDescription(event.target.value)}
@@ -453,12 +450,7 @@ export function BalanceEntryStatusForm({
         </div>
       </section>
       <div className="grid gap-2 md:grid-cols-[0.38fr_0.24fr_0.38fr]">
-        <input
-          value={followUpOwner}
-          onChange={(event) => setFollowUpOwner(event.target.value)}
-          placeholder="Assigned to (name or email)"
-          className="rounded-lg border border-slate-300 px-4 py-3 text-sm"
-        />
+        <DirectoryField kind="employeeName" value={followUpOwner} onChange={next => setFollowUpOwner(next)} label="Assigned to (name or email)" />
         <select
           value={followUpPriority}
           onChange={(event) =>

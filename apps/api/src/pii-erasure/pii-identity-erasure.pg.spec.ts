@@ -46,7 +46,7 @@ suite('employee and contact identity erasure on PostgreSQL through native auth a
     const identities = new PiiIdentityErasureService(db, context, requests, auth, audit);
     service = new PiiResidualErasureService(db, context, requests, audit, new EmailConnectorAccessService(db),
       { withRfqWriteLock: (_id: string, fn: () => Promise<unknown>) => fn(), reloadFromDb: async () => undefined } as unknown as RfqsService,
-      { invalidateCommittedThreadCache: () => undefined } as unknown as InboxService, identities);
+      { invalidateCommittedThreadCache: () => undefined } as unknown as InboxService, identities, undefined, undefined, undefined, auth);
     companies = new CompaniesService(db, audit, context);
     await base.crmCompany.create({ data: { id: companyId, tenantId, displayName: 'Synthetic', legalName: 'Synthetic' } });
   });
@@ -83,6 +83,17 @@ suite('employee and contact identity erasure on PostgreSQL through native auth a
   }
   const confirm = (job: string, p: { operationId: string; previewDigest: string }) => run(() => service.confirm(job, p.operationId, { previewDigest: p.previewDigest }, actor));
 
+  it('searches only the job subject and visible matching contacts without previewing erasure', async () => {
+    const email = `${randomUUID()}@example.test`;
+    const user = await base.authUser.create({ data: { tenantId, login: email, email, displayName: 'Subject Alpha' } });
+    const job = await base.dataErasureJob.create({ data: { tenantId, targetUserId: user.id, targetEmail: email, requestedBy: 'synthetic', status: 'completed' } });
+    const contact = await base.crmContact.create({ data: { companyId, fullName: 'Subject Alpha', email } });
+    await base.crmContact.create({ data: { companyId, fullName: 'Subject Alpha', email: `other-${email}` } });
+    expect((await run(() => service.subjectOptions(job.id, 'auth_users', 'alpha', undefined, actor))).items.map(r => r.value)).toEqual([user.id]);
+    expect((await run(() => service.subjectOptions(job.id, 'crm_contacts', 'bject', undefined, actor))).items.map(r => r.value)).toEqual([contact.id]);
+    expect((await run(() => service.subjectOptions(job.id, 'crm_contacts', '', randomUUID(), actor))).items).toEqual([]);
+    expect(await base.piiResidualOperation.count({ where: { tenantId, jobId: job.id } })).toBe(0);
+  });
   it('position-only preserves login, access, all credential rows and replay caches; native profile cannot restore position', async () => {
     const s = await subject(), p = await preview(s, 'field-redaction');
     const credentialsBefore = { token: s.token, grant: s.grant, code: s.code, reset: s.reset, cache: s.cache };

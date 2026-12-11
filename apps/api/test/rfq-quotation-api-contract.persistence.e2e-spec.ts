@@ -1,3 +1,4 @@
+import { DirectTradeDraftService } from '../src/procurement/direct-trade-draft.service';
 import 'reflect-metadata';
 import { INestApplication, UnauthorizedException } from '@nestjs/common';
 import type { Type } from '@nestjs/common';
@@ -43,6 +44,7 @@ const supplierId = randomUUID();
 const rfqIds: [string, string, string, string, string, string] = [
   randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID(),
 ];
+const statusRfqIds = [randomUUID(), randomUUID()] as const;
 const foreignRfqId = randomUUID();
 const taskId = randomUUID();
 const permissions: PermissionCode[] = ['rfq.read', 'rfq.write', 'quotation.read',
@@ -116,6 +118,7 @@ persistenceDescribe('BUG-231 actual guarded HTTP/PostgreSQL contract', () => {
       }
     }
     const module = await Test.createTestingModule({ controllers, providers: [
+      { provide: DirectTradeDraftService, useValue: {} },
       AuthGuard, PermissionsGuard, TenantGuardSmokeGate,
       ...Array.from(realProviders, ([provide, useValue]) => ({ provide, useValue })),
       { provide: AuthService, useValue: {
@@ -168,7 +171,7 @@ persistenceDescribe('BUG-231 actual guarded HTTP/PostgreSQL contract', () => {
       await prisma.crmCompany.create({ data: { id: supplierId, tenantId,
         legalName: 'Synthetic supplier', displayName: 'Synthetic supplier',
         roles: { create: { roleType: 'supplier' } } } });
-      for (const [index, id] of [...rfqIds, foreignRfqId].entries()) {
+      for (const [index, id] of [...rfqIds, foreignRfqId, ...statusRfqIds].entries()) {
         await prisma.salesRfq.create({ data: { id,
           tenantId: id === foreignRfqId ? otherTenantId : tenantId,
           rfqNo: `RFQ-BUG231-${index}`, requesterCompanyId: id === foreignRfqId ? null : companyId,
@@ -463,6 +466,28 @@ persistenceDescribe('BUG-231 actual guarded HTTP/PostgreSQL contract', () => {
       .set('Authorization', 'Bearer writer').send({}).expect(422);
     expect(await snapshot(rfqIds[1])).toEqual(after);
   });
+
+  it.each([['', statusRfqIds[0]], ['/api/v1', statusRfqIds[1]]])(
+    'recovers a rejected mixed status and notes PATCH via the matching %s routes', async (prefix, id) => {
+      const path = prefix + '/rfqs/' + id;
+      const auth = 'Bearer ' + (prefix ? 'public' : 'writer');
+      const patch = (url: string, body: object) => request(app.getHttpServer()).patch(url)
+        .set('Authorization', auth).set('Idempotency-Key', randomUUID()).send(body);
+      const before = await snapshot(id);
+      const { body } = await patch(path, { notes: 'Agent note', status: 'quoted' }).expect(400);
+      expect(body).toMatchObject({ code: 'RFQ_PATCH_FIELD_UNSUPPORTED', field: 'status',
+        message: expect.stringContaining('No fields were saved, including notes'),
+        recovery: { routes: [{ method: 'PATCH', path: path + '/status' }, { method: 'PATCH', path }] } });
+      expect(await snapshot(id)).toEqual(before);
+      await patch(path, { notes: 'Agent note' }).expect(200);
+      await patch(path + '/status', { status: 'quoted' }).expect(200);
+      await patch(path + '/status', { status: 'unsupported' }).expect(400);
+      await request(app.getHttpServer()).patch(path + '/status').set('Authorization', 'Bearer reader')
+        .set('Idempotency-Key', randomUUID()).send({ status: 'closed' }).expect(403);
+      await request(app.getHttpServer()).get(path).set('Authorization', auth).expect(200).expect(({ body }) =>
+        expect(body.rfq).toMatchObject({ status: 'quoted', notes: 'Agent note' }));
+      expect((await snapshot(id)).row).toMatchObject({ status: 'quoted', notes: 'Agent note' });
+    });
 
   it('rejects invalid links and entire mixed metadata PATCH before any stored/cache/audit/handoff write', async () => {
     const before = await snapshot(rfqIds[2]);

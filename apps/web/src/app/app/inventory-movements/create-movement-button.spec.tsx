@@ -20,14 +20,15 @@ describe('warehouse manual movement product lookup', () => {
   afterEach(() => { global.fetch = originalFetch; });
 
   type Request = { url: string; init?: RequestInit };
-  async function open(answer: (request: Request) => Response) {
+  async function open(answer: (request: Request) => Response, sourceTrade?: string) {
     const requests: Request[] = [];
     global.fetch = jest.fn(async (url: string, init?: RequestInit) => {
       requests.push({ url, init });
       return answer({ url, init });
     }) as never;
-    render(<CreateMovementButton availability="available" blockedReason="Denied" balances={[]} labels={labels} locale="en" />);
-    await user.click(screen.getByRole('button', { name: labels.openAction }));
+    render(<CreateMovementButton sourceTrade={sourceTrade} availability="available" blockedReason="Denied" balances={[]} labels={labels} locale="en" />);
+    if (sourceTrade) expect(screen.getByText(sourceTrade)).toBeTruthy();
+    else await user.click(screen.getByRole('button', { name: labels.openAction }));
     return requests;
   }
 
@@ -38,8 +39,8 @@ describe('warehouse manual movement product lookup', () => {
     expect(requests.map((request) => request.url)).toEqual([PRODUCT_OPTIONS]);
   });
 
-  it('names the chosen product in the correction it posts', async () => {
-    const requests = await open(({ init }) => (init?.method === 'POST' ? jsonResponse({}, 201) : jsonResponse({ items: [zeroStockCutter] })));
+  it.each([undefined, 'TRD-2026-0042'])('posts the selected product with its reviewed source trade (%s)', async sourceTrade => {
+    const requests = await open(({ init }) => (init?.method === 'POST' ? jsonResponse({}, 201) : jsonResponse({ items: [zeroStockCutter] })), sourceTrade);
     await user.selectOptions(screen.getByLabelText(labels.productLabel), await screen.findByRole('option', { name: /Zero-stock cutter/ }));
     await user.type(screen.getByRole('spinbutton'), '3');
     await user.click(screen.getByRole('button', { name: labels.submit }));
@@ -47,6 +48,7 @@ describe('warehouse manual movement product lookup', () => {
     await waitFor(() => expect(requests.some((request) => request.init?.method === 'POST')).toBe(true));
     const post = requests.find((request) => request.init?.method === 'POST')!;
     expect(post.url).toBe('/api/proxy/inventory-movements');
+    expect(JSON.parse(String(post.init!.body)).sourceDirectTradeNo).toBe(sourceTrade);
     expect(JSON.parse(String(post.init!.body))).toMatchObject({
       productId: 'zero-stock-product', productName: 'Zero-stock cutter', quantity: 3, movementType: 'manual_adjustment',
     });

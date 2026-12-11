@@ -117,6 +117,38 @@ describePostgres('supplier award PostgreSQL concurrency contract', () => {
     return { groupId, itemId, offerLineId };
   }
 
+  it('compares scalar and tiered offers at the same remaining demand after a partial award', async () => {
+    const row = await fixture(20);
+    await service.award(row.groupId, { awards: [{ offerLineId: row.offerLineId, qty: 10 }] }, actor, 'partial-for-comparison');
+    const source = await prisma.procSupplierOfferLine.findUniqueOrThrow({ where: { id: row.offerLineId } });
+    const offer = await prisma.procSupplierOffer.findUniqueOrThrow({ where: { id: source.offerId } });
+    const otherOfferId = randomUUID();
+    await prisma.procSupplierOffer.create({
+      data: { ...offer, id: otherOfferId, offerNo: otherOfferId, inquiryId: randomUUID(),
+        offerLines: { create: { demandItemId: row.itemId, description: 'Tiered offer', unitPrice: '10',
+          currency: 'USD', tierFxRate: '1', priceSchedule: { mode: 'all_units', tiers: [
+            { fromQuantity: '1', unitPrice: '10' }, { fromQuantity: '20', unitPrice: '8' }] } } } },
+    });
+    const comparison = await service.getComparison(row.groupId);
+    expect(comparison.suppliers.map(supplier => supplier.totalOffer)).toEqual(['100.00', '100.00']);
+  });
+
+  it('prices the requested quantity, independently prices a split and freezes the award schedule', async () => {
+    const row = await fixture(21);
+    const schedule = { mode: 'graduated', tiers: [{ fromQuantity: '1', unitPrice: '12.5' }, { fromQuantity: '20', unitPrice: '11' }] };
+    await prisma.procSupplierOfferLine.update({ where: { id: row.offerLineId }, data: { unitPrice: '12.5', priceSchedule: schedule, tierFxRate: '1' } });
+    const matrix = await service.getComparison(row.groupId);
+    expect(matrix.cells[0]?.tierPricingBasis).toMatchObject({ lineTotal: '259.5', appliedTier: schedule.tiers[1] });
+    expect(matrix.suppliers[0]?.totalOffer).toBe('259.50');
+    const command = { awards: [{ offerLineId: row.offerLineId, qty: 20 }] };
+    const result = await service.award(row.groupId, command, actor, 'split-tier-award');
+    await prisma.procSupplierOfferLine.update({ where: { id: row.offerLineId }, data: { priceSchedule: { ...schedule, mode: 'all_units' } } });
+    expect(await service.award(row.groupId, command, actor, 'split-tier-award')).toEqual(result);
+    const award = await prisma.procDemandAward.findUniqueOrThrow({ where: { id: result.awardIds[0] } });
+    expect(award.unitPrice.toFixed()).toBe('12.425');
+    expect(award.tierPricingBasis).toMatchObject({ schedule, quantity: '20', lineTotal: '248.5' });
+  });
+
   it('serializes same-key calls, replays after service restart, and rejects key reuse', async () => {
     const row = await fixture(10);
     const command = { awards: [{ offerLineId: row.offerLineId, qty: 10 }] };

@@ -1,6 +1,9 @@
+import { canReadSupplierTiers } from '../auth/supplier-tier-visibility';
+import { readSupplierPriceSchedule } from '../procurement/supplier-price-tiers';
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
   OnModuleInit,
@@ -343,7 +346,9 @@ export class ProductsService implements OnModuleInit {
       throw new NotFoundException('Product not found');
     }
 
-    return {...product,availability:unavailableStock(),procurementContext:{...product.procurementContext,openPurchaseOrders:null}};
+    const supplierLinks = actor && !canReadSupplierTiers(actor)
+      ? product.supplierLinks.map(({ priceSchedule: _schedule, ...link }) => link) : product.supplierLinks;
+    return {...product,supplierLinks,availability:unavailableStock(),procurementContext:{...product.procurementContext,openPurchaseOrders:null}};
   }
 
   async findProductsByBarcode(barcode: string): Promise<
@@ -555,6 +560,7 @@ export class ProductsService implements OnModuleInit {
     input: UpsertSupplierProductLinkRequest,
     actor: AuthUser,
   ): Promise<{ supplierLink: ProductWorkspace['supplierLinks'][number] }> {
+    if (input.priceSchedule != null && !canReadSupplierTiers(actor)) throw new ForbiddenException('Supplier price schedule permissions are required');
     if (this.prismaService.connectionEnabled)
       return this.writeSupplierLinkDurably(productId, null, input, actor);
     const product = await this.getProductWorkspace(productId);
@@ -603,6 +609,7 @@ export class ProductsService implements OnModuleInit {
     input: UpsertSupplierProductLinkRequest,
     actor: AuthUser,
   ): Promise<{ supplierLink: ProductWorkspace['supplierLinks'][number] }> {
+    if (input.priceSchedule != null && !canReadSupplierTiers(actor)) throw new ForbiddenException('Supplier price schedule permissions are required');
     if (this.prismaService.connectionEnabled)
       return this.writeSupplierLinkDurably(productId, supplierCompanyId, input, actor);
     const product = await this.getProductWorkspace(productId);
@@ -615,6 +622,9 @@ export class ProductsService implements OnModuleInit {
     }
 
     const updated = await this.buildSupplierLink(input);
+    if (existing.priceSchedule && updated.priceSchedule === null && !canReadSupplierTiers(actor)) throw new ForbiddenException('Supplier price schedule permissions are required');
+    if (existing.priceSchedule && updated.priceSchedule === undefined && (existing.lastKnownPrice !== updated.lastKnownPrice || existing.supplierCompanyId !== updated.supplierCompanyId))
+      throw new ConflictException('Explicitly replace or clear the current supplier price schedule');
 
     if (
       updated.supplierCompanyId !== supplierCompanyId &&
@@ -627,6 +637,11 @@ export class ProductsService implements OnModuleInit {
       );
     }
 
+    const start = updated.effectiveFrom === undefined ? existing.effectiveFrom : updated.effectiveFrom;
+    const end = updated.effectiveUntil === undefined ? existing.effectiveUntil : updated.effectiveUntil;
+    if (start && end && start > end) throw new BadRequestException('Supplier price validity ends before it starts');
+    existing.effectiveFrom = start;
+    existing.effectiveUntil = end;
     if (updated.preferred) {
       product.supplierLinks.forEach((entry) => {
         entry.preferred = entry.supplierCompanyId === supplierCompanyId;
@@ -641,6 +656,7 @@ export class ProductsService implements OnModuleInit {
     existing.leadTimeDays = updated.leadTimeDays;
     existing.preferred = updated.preferred;
     existing.lastKnownPrice = updated.lastKnownPrice;
+    if (updated.priceSchedule !== undefined) existing.priceSchedule = updated.priceSchedule;
 
 
     await this.auditService.recordEvent({
@@ -681,6 +697,7 @@ export class ProductsService implements OnModuleInit {
       product: { tenantId: actor.tenantId }, supplierCompany: { tenantId: actor.tenantId } } });
     if (!link) throw new NotFoundException('Supplier product link not found');
     const [clock] = await tx.$queryRaw<Array<{ now: Date }>>`SELECT clock_timestamp() AS now`;
+    if (link.priceSchedule != null) throw new ConflictException('Use a complete price schedule when replacing tiered supplier terms');
     if (!clock || (link.effectiveFrom && link.effectiveFrom > clock.now) || (link.effectiveUntil && link.effectiveUntil <= clock.now))
       throw new ConflictException('Supplier product link is not effective');
     if (link.updatedAt.toISOString() !== command.target.updatedAt ||
@@ -734,7 +751,16 @@ export class ProductsService implements OnModuleInit {
       if (currencyCode && !await tx.refCurrency.findUnique({ where: { code: currencyCode } })) throw new BadRequestException('Unknown currency');
       if (normalized.preferred) await tx.catalogSupplierProductLink.updateMany({ where: { productId, preferredFlag: true,
         ...(current ? { id: { not: current.id } } : {}) }, data: { preferredFlag: false } });
-      const data = { supplierCompanyId: normalized.supplierCompanyId, supplierProductCode: normalized.supplierProductCode || null,
+      if (current?.priceSchedule != null && normalized.priceSchedule === null && !canReadSupplierTiers(actor)) throw new ForbiddenException('Supplier price schedule permissions are required');
+      if (current?.priceSchedule != null && normalized.priceSchedule === undefined &&
+        (normalized.supplierCompanyId !== current.supplierCompanyId || currencyCode !== current.lastPriceCurrencyCode || amount == null || !current.lastKnownPrice?.eq(amount))) {
+        throw new ConflictException('Explicitly replace or clear the current supplier price schedule');
+      }
+      const start = normalized.effectiveFrom === undefined ? current?.effectiveFrom : normalized.effectiveFrom && new Date(normalized.effectiveFrom);
+      const end = normalized.effectiveUntil === undefined ? current?.effectiveUntil : normalized.effectiveUntil && new Date(normalized.effectiveUntil);
+      if (start && end && start > end) throw new BadRequestException('Supplier price validity ends before it starts');
+      const data = { ...(normalized.effectiveFrom !== undefined && { effectiveFrom: start || null }),
+        ...(normalized.effectiveUntil !== undefined && { effectiveUntil: end || null }), ...(normalized.priceSchedule === undefined ? {} : { priceSchedule: normalized.priceSchedule ?? Prisma.DbNull }), supplierCompanyId: normalized.supplierCompanyId, supplierProductCode: normalized.supplierProductCode || null,
         moq: normalized.moq, qtyMultiple: normalized.qtyMultiple, leadTimeDays: normalized.leadTimeDays,
         preferredFlag: normalized.preferred, lastKnownPrice: amount === null ? null : new Prisma.Decimal(amount), lastPriceCurrencyCode: currencyCode };
       const link = current ? await tx.catalogSupplierProductLink.update({ where: { id: current.id }, data })
@@ -938,6 +964,9 @@ export class ProductsService implements OnModuleInit {
             | null) ?? [],
       },
       supplierLinks: product.supplierLinks.map((link) => ({
+        effectiveFrom: link.effectiveFrom?.toISOString() ?? null, effectiveUntil: link.effectiveUntil?.toISOString() ?? null,
+        ...(actor && canReadSupplierTiers(actor) && actor.tenantId === product.tenantId &&
+          link.supplierCompany.tenantId === actor.tenantId && isCompanyVisibleTo(link.supplierCompany, actor) && link.priceSchedule != null ? { priceSchedule: readSupplierPriceSchedule(link.priceSchedule) } : {}),
         ...(actor && actor.tenantId === product.tenantId &&
           ['products.read', 'companies.read', 'pricing.cost.read', 'pricing.supplier_terms.read']
             .every(permission => actor.permissions.includes(permission as typeof actor.permissions[number])) &&
@@ -1134,7 +1163,26 @@ export class ProductsService implements OnModuleInit {
       );
     }
 
+    const validity = (value: string | null | undefined, until: boolean) => {
+      if (value == null) return value;
+      if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) throw new BadRequestException('Supplier price validity requires an ISO calendar date');
+      const day = new Date(value + (until ? 'T23:59:59.999Z' : 'T00:00:00.000Z'));
+      if (!Number.isFinite(day.getTime()) || !day.toISOString().startsWith(value)) throw new BadRequestException('Invalid supplier price validity date');
+      return day.toISOString();
+    };
+    const effectiveFrom = validity(input.effectiveFrom, false);
+    const effectiveUntil = validity(input.effectiveUntil, true);
+    if (effectiveFrom && effectiveUntil && effectiveFrom > effectiveUntil) throw new BadRequestException('Supplier price validity ends before it starts');
+    const schedule = input.priceSchedule == null ? input.priceSchedule : readSupplierPriceSchedule(input.priceSchedule);
+    if (schedule) {
+      const firstPrice = /^([A-Z]{3})\s+(\d{1,12}(?:\.\d{1,6})?)$/.exec(input.lastKnownPrice.trim());
+      if (!firstPrice || !new Prisma.Decimal(firstPrice[2]!).eq(schedule.tiers[0]!.unitPrice)) {
+        throw new BadRequestException('Enter the currency and first tier unit price as the supplier price');
+      }
+    }
     return {
+      effectiveFrom, effectiveUntil,
+      ...(schedule === undefined ? {} : { priceSchedule: schedule }),
       supplierCompanyId,
       supplierCompanyName: supplierCompany.displayName,
       supplierProductCode: input.supplierProductCode.trim(),

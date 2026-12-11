@@ -4,6 +4,7 @@ import { requestQuantityCopy } from '@/lib/request-quantity';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
+import { DirectoryField } from '@/components/directory-field';
 import { Button } from '@/components/button';
 import {
   LineItemEditor,
@@ -381,6 +382,7 @@ function columns(copy: Copy, locale: Locale): LineItemColumn<QuotationEditorRow>
     },
     {
       id: 'uom',
+      editor: (value, commit) => <DirectoryField kind="unit" label={copy.uom} value={value} autoFocus retainSelectionWhileSearching onChange={commit} />,
       header: copy.uom,
       kind: 'text',
       width: 80,

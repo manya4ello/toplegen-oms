@@ -1,3 +1,4 @@
+import type { SupplierTierBasis } from './supplier-price-tiers';
 /**
  * Procurement comparison matrix types (FEAT-088 / Brief 2).
  *
@@ -58,6 +59,8 @@ export interface ComparisonSupplier {
 }
 
 export interface ComparisonCell {
+  tierPricingBasis?: SupplierTierBasis | null;
+  tierPricingIssue?: string | null;
   qualification?: { allowed: boolean; reason: string };
   /** Durable offer-line identity used by the award command. */
   offerLineId: string;

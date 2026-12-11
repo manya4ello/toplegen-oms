@@ -3,7 +3,7 @@ import type { AuthUser } from '../auth/auth.types';
 import { companyVisibilityWhere } from '../companies/company-visibility';
 
 export interface CandidateSubject { email: string; jobId: string; userId: string | null; contacts?: { id: string; companyId: string }[] }
-export type CandidateFamily = 'sales_rfqs' | 'sales_quotations' | 'sales_intake_threads' | 'sales_intake_messages'
+export type CandidateFamily = 'crm_contacts' | 'sales_rfqs' | 'sales_quotations' | 'sales_intake_threads' | 'sales_intake_messages'
   | 'crm_activities' | 'crm_activity_attachments' | 'attachments' | 'draft_attachments' | 'wiki_documents' | 'ai_interaction_logs';
 
 /** A closed SQL selector keeps erased-contact evidence relational, never an unbounded ID array. */
@@ -22,6 +22,7 @@ export function candidateQuery(family: CandidateFamily, tenantId: string, subjec
     AND a."companyId" IN (SELECT c."companyId" FROM crm_contacts c WHERE c.id IN (${contacts}))`;
   const threads = Prisma.sql`SELECT t.id FROM sales_intake_threads t WHERE t."tenantId" = ${tenantId} AND t."contactId" IN (${contacts})`;
   switch (family) {
+    case 'crm_contacts': return contacts;
     case 'wiki_documents': return Prisma.sql`SELECT w.id FROM wiki_documents w WHERE w."tenantId" = ${tenantId} AND w."piiErasureOperationId" IS NULL`;
     case 'draft_attachments': return Prisma.sql`SELECT f.id FROM attachments f WHERE f."tenantId" = ${tenantId}
       AND f."entityType" IN ('rfq','quotation','sales_intake_message') AND f."piiErasureOperationId" IS NULL

@@ -27,6 +27,7 @@ export interface AppliedPricingRule {
 }
 
 export interface PricingCalculation {
+  sellingPriceDecimal?: string;
   costPrice: number;            // входная цена (из прайса поставщика)
   sellingPrice: number;         // расчётная цена продажи
   markupPct: number;

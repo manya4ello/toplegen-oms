@@ -45,6 +45,14 @@ function endCustomer(order: OrderEvidence | null) {
   return { id, name };
 }
 
+function classificationSubjects(shipment: Pick<LegacyShipment, 'id' | 'shipmentNo'>, order: OrderEvidence | null) {
+  const customer = endCustomer(order);
+  const companyIds = [order?.companyId, customer.id].flatMap(id => id ? [id] : []);
+  const subject = { id: shipment.id, number: shipment.shipmentNo, companyIds };
+  const orderSubject = { id: order?.id, number: order?.orderNo, labels: [order?.customerCompanyName, customer.name] };
+  return { customer, subject, orderSubject };
+}
+
 interface DispatchEvidence {
   id: string;
   shipment: Pick<LegacyShipment, 'id' | 'shipmentNo'>;
@@ -189,10 +197,7 @@ export class MeetingShipmentsService {
       const date = localMeetingDay(event.occurredAt);
       if (date < window.from || date > window.to) continue;
       const { shipment, order } = event;
-      const customer = endCustomer(order);
-      const companyIds = [order?.companyId, customer.id].flatMap(id => id ? [id] : []);
-      const subject = { id: shipment.id, number: shipment.shipmentNo, companyIds };
-      const orderSubject = { id: order?.id, number: order?.orderNo, labels: [order?.customerCompanyName, customer.name] };
+      const { customer, subject, orderSubject } = classificationSubjects(shipment, order);
       if (classification.excluded(subject) || (order && classification.excluded(orderSubject))) continue;
       const markers = classification.markers(subject);
       const orderMarkers = classification.markers(orderSubject);
@@ -241,7 +246,11 @@ export class MeetingShipmentsService {
           OR: [{ trackingStage: { in: ['shipped', 'delivered'] } }, { mode: 'historical_completed', trackingRef: { not: null } }],
           ...(own && { createdByUserId: actor.id }),
         },
-        select: { id: true, recordNo: true, customerCompanyId: true, customerCompanyName: true, supplierCompanyId: true, supplierCompanyName: true, trackingStage: true, trackingRef: true },
+        select: { id: true, recordNo: true, customerCompanyId: true, customerCompanyName: true, supplierCompanyId: true, supplierCompanyName: true, trackingStage: true, trackingRef: true,
+          contractShipments: { where: { tenantId }, select: { shipment: { select: { ...shipmentSelect, direction: true,
+            events: { where: { tenantId, eventType: dispatchType, quantity: { gt: 0 } }, take: 1, select: { id: true } },
+          } } } },
+        },
       }) : Promise.resolve([]),
       this.legacy(actor, own),
     ]);
@@ -254,16 +263,28 @@ export class MeetingShipmentsService {
           ? [{ shipment, order, reason: issue }] : []),
     ];
     for (const { shipment, order, reason } of uncertain) {
-      const customer = endCustomer(order);
-      const companyIds = [order?.companyId, customer.id].flatMap(id => id ? [id] : []);
-      const subject = { id: shipment.id, number: shipment.shipmentNo, companyIds };
-      const orderSubject = { id: order?.id, number: order?.orderNo, labels: [order?.customerCompanyName, customer.name] };
+      const { customer, subject, orderSubject } = classificationSubjects(shipment, order);
       if (classification.excluded(subject) || (order && classification.excluded(orderSubject))) continue;
       const uat = classification.isUat(subject) || classification.isUat(orderSubject);
       rows.push(this.unassigned('shipment', shipment.id, shipment.shipmentNo, classification.party(order?.companyId, order?.customerCompanyName, customer.id, customer.name), reason, uat));
     }
+    const datedLegacy = new Set(legacyShipment.flatMap(({ shipment, order, dispatches }) => {
+      const { subject, orderSubject } = classificationSubjects(shipment, order);
+      return dispatches.length && !classification.excluded(subject) && !classification.excluded(orderSubject) ? [shipment.id] : [];
+    }));
     for (const trade of legacy) {
       if (!trade.trackingRef?.trim() && trade.trackingStage !== 'shipped' && trade.trackingStage !== 'delivered') continue;
+      // A trade's tracking data supplies no extra dispatch when all its explicitly
+      // linked outbound shipments already have dated, visible evidence.
+      const outbound = trade.contractShipments.map(link => link.shipment).filter(shipment =>
+        shipment.tenantId === tenantId && shipment.direction !== 'incoming');
+      if (outbound.length && outbound.every(shipment => {
+        if (shipment.direction === 'legacy') return datedLegacy.has(shipment.id);
+        const order = shipment.sourceSalesOrder?.tenantId === tenantId ? shipment.sourceSalesOrder : null;
+        const { subject, orderSubject } = classificationSubjects(shipment, order);
+        return shipment.direction === 'outgoing' && shipment.events.length && (!own || order?.responsibleUserId === actor.id) &&
+          !classification.excluded(subject) && !classification.excluded(orderSubject);
+      })) continue;
       const companyIds = [trade.customerCompanyId, trade.supplierCompanyId].flatMap(id => id ? [id] : []);
       const subject = { id: trade.id, number: trade.recordNo, companyIds, labels: [trade.customerCompanyName, trade.supplierCompanyName] };
       if (classification.excluded(subject)) continue;

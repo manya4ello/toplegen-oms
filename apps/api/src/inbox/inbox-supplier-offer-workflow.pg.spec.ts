@@ -1,3 +1,6 @@
+import { lastValueFrom, of } from 'rxjs';
+import type { ExecutionContext } from '@nestjs/common';
+import { SupplierTierVisibilityInterceptor, MISSING_SUPPLIER_TIER_METHOD } from '../auth/supplier-tier-visibility';
 /* eslint-disable @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-argument */
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -646,6 +649,51 @@ describePostgres('supplier response workflow PostgreSQL contract', () => {
       ...rows.flatMap((row) => (row.storageKey ? [row.storageKey] : [])),
     );
   }
+
+  it.each(['known', 'unknown'])('projects %s-mode parsed email tiers as confidential structured evidence', async method => {
+    const row = await fixture();
+    const tiers = [{ fromQuantity: '1', unitPrice: '12.5' }, { fromQuantity: '19', unitPrice: '9.876543' }];
+    const source = parsedResult();
+    const line = source.parsed.lines[0]!;
+    line.supplierNote = 'Ship only in matched pairs. Supplier mentioned a confidential rate 9.876543 in passing.';
+    if (method === 'known') line.priceSchedule = { mode: 'all_units', tiers };
+    else line.unconfirmedTiers = tiers;
+    const { service } = workflow(jest.fn(async () => source));
+    const parsed = await service.createParse(row.threadId, { inquiryId: row.inquiryId }, actor, 'tier-mode-' + row.inquiryId);
+    const saved = parsed.latestRevision!.lines[0]!;
+    expect(saved.supplierNote).toContain('Ship only in matched pairs.');
+    if (method === 'unknown') expect(saved.supplierNote).toContain(MISSING_SUPPLIER_TIER_METHOD);
+    const evidence = await prisma.procSupplierResponse.findUniqueOrThrow({ where: { id: parsed.id } });
+    expect(JSON.stringify(evidence.parseResultJson)).toContain('confidential rate 9.876543');
+    const project = async (permissions: AuthUser['permissions']) => {
+      const context = { switchToHttp: () => ({ getRequest: () => ({ user: { ...actor, permissions } }) }) } as ExecutionContext;
+      return lastValueFrom(new SupplierTierVisibilityInterceptor().intercept(context, { handle: () => of(parsed) }));
+    };
+    for (const permissions of [[], ['pricing.cost.read'], ['pricing.supplier_terms.read']] as AuthUser['permissions'][]) {
+      expect(JSON.stringify(await project(permissions))).not.toContain('9.876543');
+    }
+    const full = await project(['pricing.cost.read', 'pricing.supplier_terms.read']) as typeof parsed;
+    expect(full.latestRevision!.lines[0]?.supplierNote).toContain('Ship only in matched pairs.');
+    expect(full.latestRevision!.lines[0]).toMatchObject(method === 'known'
+      ? { disposition: 'quoted', priceSchedule: { mode: 'all_units', tiers } }
+      : { disposition: 'unresolved', unitPrice: null, unconfirmedTiers: tiers });
+  });
+
+  it('reviews a tiered supplier response and preserves its stated method and quoted total', async () => {
+    const row = await fixture();
+    const { service } = workflow(jest.fn());
+    const schedule = { mode: 'all_units' as const, tiers: [{ fromQuantity: '1', unitPrice: '12.5' }, { fromQuantity: '5', unitPrice: '11' }] };
+    const request = { sourceChannel: 'phone' as const, sourceOccurredAt: '2026-07-12T06:30:00.000Z', senderSnapshot: 'Fixture seller',
+      attestationNote: 'Supplier confirmed volume prices', responseText: 'USD 12.50 each or USD 11 for all pieces from five',
+      currencyCode: 'USD', validUntil: '2099-12-31', leadTimeDays: 6,
+      lines: correction(row).lines.map(line => ({ ...line, priceSchedule: schedule, unitPrice: '12.5', quotedQty: '5' })) };
+    const result = await service.createManualResponse(row.inquiryId, request, actor, 'tiers-capture-' + row.inquiryId);
+    const reviewed = await service.reviewRevision(result.revision.id, actor, 'tiers-review-' + row.inquiryId);
+    expect(reviewed.revision.lines[0]?.priceSchedule).toEqual(schedule);
+    const offer = await prisma.procSupplierOffer.findUniqueOrThrow({ where: { id: reviewed.offer.id }, include: { offerLines: true } });
+    expect(offer.totalAmount).toBe('55');
+    expect(offer.offerLines[0]?.priceSchedule).toEqual(schedule);
+  });
 
   it('converges attested WhatsApp capture and reviews it into one canonical offer', async () => {
     const row = await fixture();

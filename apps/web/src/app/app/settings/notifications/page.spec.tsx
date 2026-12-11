@@ -25,6 +25,8 @@ describe('notification rule senders', () => {
   async function open(identities: () => Response) {
     const fetcher = jest.fn().mockImplementation(async (url: string, init?: RequestInit) => {
       if (init?.method === 'POST') return jsonResponse({ ...JSON.parse(String(init.body)), id: 'rule-new', isActive: true }, 201);
+      if (url.endsWith('/roles')) return jsonResponse({ items: [{ code: 'sales_manager', displayName: 'Sales manager' }] });
+      if (url.endsWith('/assignees')) return jsonResponse({ items: [{ id: 'staff-241', displayName: 'Fixture Operator' }] });
       if (url.endsWith('/notifications/rules')) return jsonResponse({ items: [rule] });
       if (url.endsWith('/communication/email-identities')) return identities();
       throw new Error(`unexpected request ${url}`);
@@ -83,6 +85,26 @@ describe('notification rule senders', () => {
     await screen.findByText('Margin watch');
     expect(posts(fetcher)).toHaveLength(1);
     expect(JSON.parse(posts(fetcher)[0][1].body)).toMatchObject({ name: 'Margin watch', channels: ['in_app', 'email'], senderIdentityId: 'google:organization-sales' });
+  });
+
+  it('resets a role on recipient-type change and saves the selected employee by ID', async () => {
+    const fetcher = await open(() => jsonResponse({ items: [] }));
+    await user.click(screen.getByRole('button', { name: '+ Add rule' }));
+    await user.type(screen.getByPlaceholderText(/^e\.g\./), 'Warehouse alert');
+    const recipient = screen.getByLabelText('Recipient');
+    await user.selectOptions(recipient, 'role');
+    await user.type(screen.getByRole('combobox', { name: 'Role name' }), 'manager');
+    await user.click(await screen.findByRole('option', { name: /Sales manager/ }));
+    await user.selectOptions(recipient, 'specific_user');
+    const employee = screen.getByRole('combobox', { name: 'Employee' }) as HTMLInputElement;
+    expect(employee.value).toBe('');
+    await user.type(employee, 'fixture');
+    await screen.findByRole('option', { name: /Fixture Operator/ });
+    await user.keyboard('{ArrowDown}{Enter}');
+    await user.click(screen.getByRole('button', { name: 'Create rule' }));
+    await screen.findByText('Warehouse alert');
+    expect(JSON.parse(posts(fetcher)[0][1].body)).toMatchObject({ recipientType: 'specific_user', recipientValue: 'staff-241' });
+    expect(screen.getByText(/Fixture Operator/)).toBeTruthy();
   });
 
   it('says no organization mailbox is available when none is ready', async () => {

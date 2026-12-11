@@ -1,5 +1,7 @@
 'use client';
 
+import { DirectoryField, useRecipientLabels } from '@/components/directory-field';
+
 import { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
 import { useLocale } from '@/components/providers';
@@ -146,6 +148,9 @@ export default function NotificationsSettingsPage() {
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const roleLabels = useRecipientLabels('role', rules.some(rule => rule.recipientType === 'role') || form.recipientType === 'role');
+  const employeeLabels = useRecipientLabels('employee', rules.some(rule => rule.recipientType === 'specific_user') || form.recipientType === 'specific_user');
+  const recipientName = (kind: RecipientType, value: string) => (kind === 'role' ? roleLabels : employeeLabels)[value] ?? value;
   const senderSelectRef = useRef<HTMLSelectElement>(null);
 
   useEffect(() => {
@@ -207,7 +212,7 @@ export default function NotificationsSettingsPage() {
   }
 
   function patchForm(field: keyof CreateRuleInput, value: unknown) {
-    setForm((prev) => ({ ...prev, [field]: value }));
+    setForm((prev) => ({ ...prev, [field]: value, ...(field === 'recipientType' ? { recipientValue: null } : {}) }));
   }
 
   function toggleChannel(ch: Channel) {
@@ -230,6 +235,7 @@ export default function NotificationsSettingsPage() {
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!form.name.trim()) { setError('Rule name is required.'); return; }
+    if (form.recipientType !== 'responsible_user' && !form.recipientValue) { setError('Select a recipient.'); return; }
     if (form.channels.length === 0) { setError('Select at least one channel.'); return; }
     if (form.channels.includes('email') && !form.senderIdentityId) {
       setError(emailCopy.validation);
@@ -378,7 +384,7 @@ export default function NotificationsSettingsPage() {
                         )}
                         <span className="rounded-full bg-surface-2 px-2.5 py-0.5 text-xs font-medium text-text-2">
                           {RECIPIENT_TYPE_LABELS[rule.recipientType]}
-                          {rule.recipientValue ? `: ${rule.recipientValue}` : ''}
+                          {rule.recipientValue ? `: ${recipientName(rule.recipientType, rule.recipientValue)}` : ''}
                         </span>
                       </div>
                     </div>
@@ -539,10 +545,11 @@ export default function NotificationsSettingsPage() {
 
               {/* Recipient type */}
               <div className="grid gap-1.5">
-                <label className="text-xs font-medium uppercase tracking-wide text-text-3">
+                <label htmlFor="notification-recipient-type" className="text-xs font-medium uppercase tracking-wide text-text-3">
                   Recipient
                 </label>
                 <select
+                  id="notification-recipient-type"
                   value={form.recipientType}
                   onChange={(e) => patchForm('recipientType', e.target.value as RecipientType)}
                   className="rounded-lg border border-border-1 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-text-1"
@@ -559,17 +566,9 @@ export default function NotificationsSettingsPage() {
               {form.recipientType !== 'responsible_user' && (
                 <div className="grid gap-1.5">
                   <label className="text-xs font-medium uppercase tracking-wide text-text-3">
-                    {form.recipientType === 'role' ? 'Role name' : 'User ID or email'}
+                    {form.recipientType === 'role' ? 'Role name' : 'Employee'}
                   </label>
-                  <input
-                    type="text"
-                    value={form.recipientValue ?? ''}
-                    onChange={(e) => patchForm('recipientValue', e.target.value || null)}
-                    placeholder={
-                      form.recipientType === 'role' ? 'e.g. manager' : 'e.g. user@company.com'
-                    }
-                    className="rounded-lg border border-border-1 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-text-1"
-                  />
+                  <DirectoryField kind={form.recipientType === 'role' ? 'role' : 'employee'} label={form.recipientType === 'role' ? 'Role name' : 'Employee'} required selectedLabel={form.recipientValue ? (form.recipientType === 'role' ? roleLabels : employeeLabels)[form.recipientValue] : undefined} value={form.recipientValue ?? ''} onChange={next => patchForm('recipientValue', next || null)} />
                 </div>
               )}
 

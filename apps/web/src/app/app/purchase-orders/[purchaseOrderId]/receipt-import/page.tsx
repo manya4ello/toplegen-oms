@@ -52,6 +52,7 @@ export default async function PurchaseOrderReceiptImportPage({
           purchaseOrderId={purchaseOrderId}
           purchaseOrderNo={workspace.purchaseOrder.poNo}
           supplierName={workspace.purchaseOrder.supplierCompanyName}
+          canLinkSalesOrder={permissions.includes('sales_order.read')}
           locale={locale}
         />
       </section>

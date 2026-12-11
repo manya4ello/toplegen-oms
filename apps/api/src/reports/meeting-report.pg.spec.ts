@@ -2,6 +2,8 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { Global, Module, type INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { Prisma } from '@prisma/client';
+import { configurationRevision, mirrorDays } from '../integrations/sync/document-mirror-evidence';
+import { newClientLedgerReport } from '../integrations/icount/icount-client-ledger';
 import { Workbook } from 'exceljs';
 import http from 'supertest';
 import { AuthGuard } from '../auth/auth.guard';
@@ -47,6 +49,7 @@ describePg('meeting report PostgreSQL contract', () => {
   let app: INestApplication;
   let token: string;
   let costDenied: string;
+  let noTrade: string;
   let noDashboard: string;
   let serviceToken: string;
 
@@ -90,6 +93,7 @@ describePg('meeting report PostgreSQL contract', () => {
     }
     token = await principal(directorId, all);
     costDenied = await principal(randomUUID(), all.filter(code => code !== 'pricing.cost.read'));
+    noTrade = await principal(randomUUID(), all.filter(code => code !== 'purchase_order.read'));
     noDashboard = await principal(randomUUID(), []);
     serviceToken = await principal(randomUUID(), all, 'service');
     const makeCompany = (organization: string, name: string, countryCode: string | null) => db.crmCompany.create({
@@ -104,8 +108,8 @@ describePg('meeting report PostgreSQL contract', () => {
       ['default', 'USD', '2026-11-27', '3.6', 'bank_of_israel'],
       [foreignId, 'USD', '2026-11-29', '88', 'manual'],
       ['default', 'USD', '2026-12-07', '67', 'bank_of_israel'],
-    ]) {
-      await db.exchangeRate.create({ data: { tenantId: organization, fromCurrency, toCurrency: 'ILS', rate, rateDate: new Date(rateDate), source } });
+    ] as const) {
+      await db.exchangeRate.createMany({ data: [{ tenantId: organization, fromCurrency, toCurrency: 'ILS', rate, rateDate: new Date(rateDate), source }], skipDuplicates: true });
     }
     const orderLine = randomUUID();
     const order = await db.salesOrder.create({ data: {
@@ -290,6 +294,101 @@ describePg('meeting report PostgreSQL contract', () => {
       expect(allCells).not.toContain('TRD-MEETING-UAT');
       if (pat === token) expect(allCells).toContain('TRD-MEETING-CURRENCY');
       else expect(allCells).not.toContain('TRD-MEETING-CURRENCY');
+    }
+  });
+
+  it('keeps a real dispatch once when explicitly linked to a trade that also carries tracking', async () => {
+    const trade = await db.procDirectTradeRecord.findUniqueOrThrow({ where: { tenantId_recordNo: { tenantId, recordNo: 'TRD-MEETING-LEGACY' } } });
+    const shipment = await db.logShipment.findUniqueOrThrow({ where: { tenantId_shipmentNo: { tenantId, shipmentNo: 'SH-MEETING-1' } } });
+    const link = { tenantId, tradeId: trade.id, shipmentId: shipment.id };
+    await db.directTradeShipmentLink.create({ data: link });
+    try {
+      const report = await read('/reports/meeting').expect(200);
+      expect(report.body.current.shipments).toMatchObject({ documentCount: 1, rowCount: 3, ilsAmount: '180' });
+      const gaps = await read('/reports/meeting/rows', { ...anchor, section: 'shipments', comparison: 'unallocated' }).expect(200);
+      expect(gaps.body.rows.map((r: { number: string }) => r.number)).not.toContain(trade.recordNo);
+    } finally {
+      await db.directTradeShipmentLink.delete({ where: { tenantId_tradeId_shipmentId: link } });
+    }
+  });
+
+  it('reconciles issued invoices and credits, separates receipt facts and counts a linked trade payment once', async () => {
+    const trade = await db.procDirectTradeRecord.findUniqueOrThrow({ where: { tenantId_recordNo: { tenantId, recordNo: 'TRD-MEETING-LEGACY' } } });
+    const config = await db.integrationConfig.create({ data: { tenantId, provider: 'icount', credentialsJson: 'synthetic-mirror' } });
+    const fromDate = '2026-11-01', throughDate = '2026-12-05', testDay = new Date('2026-12-01');
+    const docs = await Promise.all(([
+      ['tax_invoice', '100', '100'], ['credit_note', '101', '15'], ['receipt', '102', '25'],
+      ['tax_invoice_receipt', '103', '40'], ['tax_invoice', '104', '999'], ['receipt', '105', '33'],
+    ] as const).map(([docType, docNo, totalAmount]) => db.fiscalDocument.create({ data: { tenantId, provider: 'icount', docType,
+      docNo, externalId: docNo, currencyCode: 'ILS', totalAmount, issuedAt: testDay, companyId: trade.customerCompanyId,
+      status: docNo === '104' ? 'cancelled' : 'issued', rawJson: { sourceData: { currency_code: 'ILS', is_cancelled: docNo === '104', is_cancellation: docNo === '105' } } } })));
+    const receipt = docs[2]!;
+    const entry = await db.finBalanceEntry.create({ data: { tenantId, kind: 'receivable', companyId: trade.customerCompanyId!,
+      companyName: 'Workshop Buyer', referenceType: 'invoice', referenceNo: randomUUID(), currencyCode: 'ILS', originalAmount: 25, amount: '25', openAmount: 0, dueDate: '2026-12-01', status: 'settled', note: '' } });
+    const event = await db.finBalanceEvent.create({ data: { tenantId, balanceEntryId: entry.id, sourceFiscalDocumentId: receipt.id,
+      eventType: 'settled', sourceType: 'fiscal_document', sourceId: receipt.id, currencyCode: 'ILS', signedAmount: -25, openAmountAfter: 0,
+      actorUserId: directorId, actorName: 'Synthetic finance', occurredAt: testDay } });
+    const pay = (amount: string, direction: string, balanceEventId?: string) => db.procDirectTradePayment.create({ data: {
+      tenantId, recordId: trade.id, direction, amount, currencyCode: 'ILS', paymentDate: testDay,
+      payer: 'Example Buyer', payee: 'Example Seller', bank: 'Private bank', reference: 'Private reference', createdBy: directorId,
+      operationHash: randomUUID(), requestHash: randomUUID(), balanceEventId } });
+    const linkedPayment = await pay('25', 'incoming', event.id);
+    const unlinkedPayment = await pay('10', 'incoming');
+    await pay('75', 'outgoing');
+    const ledger = { ...newClientLedgerReport(fromDate, throughDate), phase: 'verified', outcome: 'matched', clientSetStable: true,
+      retrievedThrough: new Date().toISOString(), sourceClientCount: 0, notAttemptedCount: 0 };
+    const reportJson = { version: 1, scope: 'imported_document_mirror', outcome: 'matched', nativeLedgerCompared: false,
+      configurationRevision: configurationRevision(config.id, config.credentialsJson), fromDate, throughDate,
+      sourceCount: docs.length, localCount: docs.length, missingCount: 0, unexpectedCount: 0, documentMismatchCount: 0, unknownFinancialCount: 0,
+      mirrorDays: mirrorDays(docs), clientLedger: ledger };
+    await db.externalSyncLog.create({ data: { tenantId, provider: 'icount', entityType: 'documents', status: 'done', finishedAt: new Date(),
+      reportJson: reportJson as unknown as Prisma.InputJsonValue } });
+    try {
+      const report = await read('/reports/meeting').expect(200);
+      expect(report.body.current).toMatchObject({
+        invoices: { status: 'available', documentCount: 3, ilsAmount: '125', groups: [{ territory: 'israel', ilsAmount: '125' }] },
+        receipts: { status: 'available', documentCount: 2, ilsAmount: '65' },
+        receiptReconciliation: { status: 'available', linked: { ilsAmount: '25' }, additional: { ilsAmount: '40' }, combined: null, overlapStatus: 'unresolved' },
+        tradeReceipts: { status: 'available', documentCount: 2, ilsAmount: '35' },
+      });
+      const native = await read('/reports/meeting/rows', { ...anchor, section: 'tradeReceipts' }).expect(200);
+      expect(native.body).toMatchObject({ total: 2 });
+      expect(JSON.stringify(native.body)).not.toMatch(/Private bank|Private reference/);
+      const limited = await read('/reports/meeting', anchor, noTrade).expect(200);
+      expect(limited.body.current.tradeReceipts.status).toBe('permission_required');
+      expect(limited.body.current.receipts.ilsAmount).toBe('65');
+      // Fiscal issue date stays in this window even when both bank payments belong to the prior window.
+      await db.procDirectTradePayment.updateMany({ where: { tenantId, id: { in: [linkedPayment.id, unlinkedPayment.id] } },
+        data: { paymentDate: new Date('2026-11-27') } });
+      const split = await read('/reports/meeting').expect(200);
+      expect(split.body.current).toMatchObject({ receipts: { ilsAmount: '65' }, tradeReceipts: { rowCount: 0 },
+        receiptReconciliation: { linked: { ilsAmount: '25' }, additional: { ilsAmount: '40' }, combined: { ilsAmount: '40' }, overlapStatus: 'reconciled' } });
+      expect(split.body.previous.receiptReconciliation).toMatchObject({ combined: { ilsAmount: '35' }, overlapStatus: 'reconciled' });
+      const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Jerusalem', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+      const start = today.slice(0, 4) + '-01-01';
+      const cutoff = start;
+      const partialLedger = { ...ledger, requestedPeriod: { startDate: start, endDate: cutoff } };
+      const partialLog = await db.externalSyncLog.create({ data: { tenantId, provider: 'icount', entityType: 'documents', status: 'done', finishedAt: new Date(),
+        reportJson: { ...reportJson, fromDate: start, throughDate: cutoff, mirrorDays: {}, sourceCount: 0, localCount: 0,
+          clientLedger: partialLedger } as unknown as Prisma.InputJsonValue } });
+      try {
+        const current = await read('/reports/meeting', { anchor: today, period: 'year' }).expect(200);
+        expect(current.body.current.invoices).toMatchObject({ status: 'partial', coveredThrough: cutoff, documentCount: 0 });
+        const partialRows = await read('/reports/meeting/rows', { anchor: today, period: 'year', section: 'invoices' }).expect(200);
+        expect(partialRows.body).toMatchObject({ status: 'partial', coveredThrough: cutoff, total: 0 });
+        expect(current.body.previous.invoices.status).toBe('source_unverified');
+      } finally {
+        await db.externalSyncLog.delete({ where: { id: partialLog.id } });
+      }
+      await db.fiscalDocument.update({ where: { id: receipt.id, tenantId }, data: { totalAmount: 30 } });
+      const stale = await read('/reports/meeting/rows', { ...anchor, section: 'receipts' }).expect(200);
+      expect(stale.body).toMatchObject({ status: 'source_unverified', total: 0, rows: [] });
+      await db.fiscalDocument.update({ where: { id: receipt.id, tenantId }, data: { totalAmount: 25 } });
+      await db.integrationConfig.update({ where: { id: config.id }, data: { credentialsJson: 'synthetic-rotated' } });
+      const rotated = await read('/reports/meeting').expect(200);
+      expect(rotated.body.current.invoices).toEqual({ status: 'source_unverified' });
+    } finally {
+      await db.integrationConfig.delete({ where: { id: config.id } });
     }
   });
 

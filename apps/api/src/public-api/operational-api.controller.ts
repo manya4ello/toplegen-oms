@@ -1,3 +1,4 @@
+import { DirectTradeDraftService } from '../procurement/direct-trade-draft.service';
 import type { UpdateDirectTradeSourceMail } from '../procurement/direct-trade-source-mail';
 import type { ParticipantsInput } from '../common/transaction-participants';
 import {
@@ -8,6 +9,8 @@ import {
   Headers,
   HttpCode,
   Param,
+  ParseUUIDPipe,
+  Inject,
   Patch,
   Post,
   Query,
@@ -45,6 +48,7 @@ import {
 import { DirectTradeRecordService } from '../procurement/direct-trade-record.service';
 import type {
   CreateDirectTradeRecordRequest,
+  DirectTradeDraftInput,
   RestoreDirectTradeRecordRequest,
   VoidDirectTradeRecordRequest,
 } from '../procurement/direct-trade-record.types';
@@ -96,6 +100,9 @@ interface PublicCreateQuotationRequest extends Omit<CreateQuotationRequest, 'cop
 @Controller('api/v1')
 @UseGuards(AuthGuard, PermissionsGuard)
 export class OperationalApiController {
+  @Inject(DirectTradeDraftService)
+  private readonly drafts!: DirectTradeDraftService;
+
   constructor(
     private readonly tasksService: TasksService,
     private readonly quotationsService: QuotationsService,
@@ -110,6 +117,59 @@ export class OperationalApiController {
     private readonly idempotencyService: IdempotencyService,
     private readonly salesOrderStatusService: SalesOrderStatusService,
   ) {}
+
+  @HideDirectTradeCost()
+  @Get('direct-trade-drafts')
+  @RequirePermissions('purchase_order.read')
+  listDirectTradeDrafts(@CurrentUser() actor: AuthUser, @Query('q') q?: string,
+    @Query('limit') limitRaw?: string, @Query('offset') offsetRaw?: string) {
+    const { limit, offset } = parsePaginationParams(limitRaw, offsetRaw);
+    return this.drafts.list(actor, q, limit, offset);
+  }
+
+  @HideDirectTradeCost()
+  @Get('direct-trade-drafts/:id')
+  @RequirePermissions('purchase_order.read')
+  getDirectTradeDraft(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() actor: AuthUser) {
+    return this.drafts.get(id, actor);
+  }
+
+  @HideDirectTradeCost()
+  @Post('direct-trade-drafts')
+  @RequirePermissions('purchase_order.write')
+  createDirectTradeDraft(@Body() body: DirectTradeDraftInput, @CurrentUser() actor: AuthUser,
+    @Headers('idempotency-key') key?: string, @Headers('x-direct-trade-expected-tenant-id') tenant?: string,
+    @Headers('x-direct-trade-expected-user-id') user?: string) {
+    return this.drafts.create(body, actor, key, false, tenant, user);
+  }
+
+  @HideDirectTradeCost()
+  @Post('direct-trade-drafts/operation-lookup')
+  @RequirePermissions('purchase_order.read', 'purchase_order.write')
+  lookupDirectTradeDraft(@Body() body: DirectTradeDraftInput, @CurrentUser() actor: AuthUser,
+    @Headers('idempotency-key') key?: string, @Headers('x-direct-trade-expected-tenant-id') tenant?: string,
+    @Headers('x-direct-trade-expected-user-id') user?: string) {
+    return this.drafts.create(body, actor, key, true, tenant, user);
+  }
+
+  @HideDirectTradeCost()
+  @Patch('direct-trade-drafts/:id')
+  @RequirePermissions('purchase_order.write')
+  updateDirectTradeDraft(@Param('id', ParseUUIDPipe) id: string, @Body() body: Record<string, unknown>,
+    @CurrentUser() actor: AuthUser, @Headers('idempotency-key') key?: string) {
+    return this.drafts.update(id, body, actor, key);
+  }
+
+  @HideDirectTradeCost()
+  @Post('direct-trade-drafts/:id/confirm')
+  @RequirePermissions('purchase_order.write')
+  confirmDirectTradeDraft(@Param('id', ParseUUIDPipe) id: string, @Body() body: { expectedUpdatedAt?: string },
+    @CurrentUser() actor: AuthUser, @Headers('idempotency-key') key?: string) {
+    if (!body || Object.keys(body).some(name => name !== 'expectedUpdatedAt')) {
+      throw new BadRequestException('Confirm accepts only expectedUpdatedAt');
+    }
+    return this.drafts.confirm(id, body.expectedUpdatedAt, actor, key);
+  }
 
   @HideDirectTradeCost()
   @Get('direct-trade-records')

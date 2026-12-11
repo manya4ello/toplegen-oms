@@ -274,6 +274,37 @@ export class PiiResidualErasureService {
     })) };
   }
 
+  async subjectOptions(jobId: string, family: string, q: string, rfqId: string | undefined, actor: AuthUser) {
+    if (typeof q !== 'string' || q.length > 250 || (rfqId && !UUID.test(rfqId))) throw new BadRequestException('Invalid subject search');
+    if (rfqId && family !== 'crm_contacts') throw new BadRequestException('RFQ filter requires the contact directory');
+    if (family === 'portal_users' && this.portal) return this.portal.options(jobId, q, actor);
+    if (!['auth_users', 'crm_contacts'].includes(family)) throw new BadRequestException('Unknown subject directory');
+    return this.prisma.$transaction(async db => {
+      const current = await this.currentActor(db, actor);
+      const needed: PermissionCode[] = rfqId ? ['rfq.read', 'rfq.write', 'companies.read']
+        : family === 'auth_users' ? ['users.read', 'users.manage'] : ['companies.read', 'companies.write'];
+      if (!needed.every(permission => current.permissions.includes(permission))) throw new ForbiddenException('Source permission required');
+      const subject = await this.subject(db, current.tenantId, jobId);
+      const match = { contains: q.trim(), mode: 'insensitive' as const };
+      if (family === 'auth_users') {
+        const rows = subject.userId ? await db.authUser.findMany({
+          where: { id: subject.userId, tenantId: current.tenantId, principalType: 'human', OR: [{ displayName: match }, { login: match }] },
+          select: { id: true, displayName: true, login: true },
+        }) : [];
+        return { items: rows.map(row => ({ value: row.id, label: row.displayName || row.login, secondary: [row.login, row.id].join(' · ') })) };
+      }
+      const allowed = candidateQuery('crm_contacts', current.tenantId, subject, current);
+      const visibleRfq = rfqId ? Prisma.sql`AND EXISTS (SELECT 1 FROM sales_rfqs r WHERE r.id = ${rfqId}::uuid
+        AND r."tenantId" = ${current.tenantId} AND r."requesterCompanyId" = c."companyId" AND r."requesterContactId" = c.id)` : Prisma.empty;
+      const rows = await db.$queryRaw<Array<{ id: string; fullName: string; company: string }>>(Prisma.sql`
+        SELECT c.id, c."fullName", co."displayName" AS company FROM crm_contacts c
+        JOIN crm_companies co ON co.id = c."companyId" WHERE c.id IN (${allowed}) ${visibleRfq}
+        AND (strpos(lower(c."fullName"), lower(${q.trim()})) > 0 OR strpos(lower(co."displayName"), lower(${q.trim()})) > 0)
+        ORDER BY c."fullName", c.id LIMIT 50`);
+      return { items: rows.map(row => ({ value: row.id, label: row.fullName, secondary: [row.company, row.id].join(' · ') })) };
+    });
+  }
+
   async candidates(jobId: string, familyValue: string, cursor: string | undefined, actor: AuthUser) {
     this.actor(actor);
     if (!Object.prototype.hasOwnProperty.call(RESIDUAL_FIELDS, familyValue) || (cursor !== undefined && !UUID.test(cursor))) throw new BadRequestException('Invalid candidate page');

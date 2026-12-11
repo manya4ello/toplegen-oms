@@ -40,6 +40,8 @@ const poLine = {
 function harness() {
   const tx = {
     procPurchaseOrderReceiptImport: {
+      findMany: jest.fn().mockResolvedValue([]),
+      findFirstOrThrow: jest.fn(),
       create: jest.fn(),
       findFirst: jest.fn(),
       update: jest.fn(),
@@ -62,7 +64,7 @@ function harness() {
   const prisma = {
     connectionEnabled: true,
     procPurchaseOrder: { findFirst: jest.fn() },
-    procPurchaseOrderReceiptImport: { findFirst: jest.fn().mockResolvedValue(null) },
+    procPurchaseOrderReceiptImport: { findFirst: jest.fn().mockResolvedValue(null), findMany: jest.fn().mockResolvedValue([]), findFirstOrThrow: jest.fn() },
     catalogSupplierProductLink: { findMany: jest.fn() },
     $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) =>
       callback(tx),
@@ -448,9 +450,8 @@ describe('PurchaseOrderReceiptImportService', () => {
     };
 
     h.prisma.procPurchaseOrderReceiptImport.findFirst.mockReset();
-    h.prisma.procPurchaseOrderReceiptImport.findFirst
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce(appliedStored);
+    h.prisma.procPurchaseOrderReceiptImport.findMany.mockResolvedValue([appliedStored]);
+    h.prisma.procPurchaseOrderReceiptImport.findFirstOrThrow.mockResolvedValue(appliedStored);
     const appliedWorkbookReplay = await h.service.preview(
       purchaseOrderId,
       upload(buffer),
@@ -512,9 +513,9 @@ describe('PurchaseOrderReceiptImportService', () => {
         replayed: false,
       },
     };
-    h.tx.procPurchaseOrderReceiptImport.findFirst
-      .mockResolvedValueOnce(staged)
-      .mockResolvedValueOnce(winner);
+    h.tx.procPurchaseOrderReceiptImport.findFirst.mockResolvedValue(staged);
+    h.tx.procPurchaseOrderReceiptImport.findMany.mockResolvedValue([winner]);
+    h.tx.procPurchaseOrderReceiptImport.findFirstOrThrow.mockResolvedValue(winner);
 
     const replay = await h.service.confirm(
       purchaseOrderId,

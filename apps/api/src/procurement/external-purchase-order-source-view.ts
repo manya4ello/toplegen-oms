@@ -24,7 +24,7 @@ function clonePurchaseOrderFacts<T>(
     if (Array.isArray(value)) { value.forEach(scrub); return; }
     if (!value || typeof value !== 'object') return;
     for (const [key, child] of Object.entries(value)) {
-      if ((!cost && costFields.has(key)) || (!terms && ['paymentTerms', 'incoterm'].includes(key))) {
+      if (((!cost || !terms) && (key === 'tierPricingBasis' || key === 'priceSchedule')) || (!cost && costFields.has(key)) || (!terms && ['paymentTerms', 'incoterm'].includes(key))) {
         (value as Facts)[key] = null;
       } else scrub(child);
     }

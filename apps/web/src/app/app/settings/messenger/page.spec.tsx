@@ -20,7 +20,7 @@ describe('messenger settings page', () => {
 
   async function open(workspace: MessengerWorkspace, expectedHeading: string) {
     const fetcher = jest.fn().mockImplementation(async (url: string) =>
-      jsonResponse(url.endsWith('/communication/policies') ? { items: [] } : url.endsWith('/users') ? { items: [] } : workspace),
+      jsonResponse(url.endsWith('/communication/policies') ? { items: [] } : url.endsWith('/assignees') ? { items: [{ id: 'staff-241', displayName: 'Fixture Operator' }] } : workspace),
     );
     global.fetch = fetcher as never;
     render(<MessengerSettingsPage />);
@@ -41,6 +41,19 @@ describe('messenger settings page', () => {
     expect(status()).toBe(copy.step4Active);
     expect(screen.getByText(webhookUrl)).toBeTruthy();
     expect(screen.getByText(copy.policyHeading)).toBeTruthy();
+  });
+
+  it('links a Telegram account to the keyboard-selected active employee ID', async () => {
+    const fetcher = await open({ connections: [telegram], userLinks: [] }, copy.step3Heading);
+    const user = userEvent.setup({ delay: null });
+    await user.type(screen.getByPlaceholderText('123456789'), '241');
+    await user.type(screen.getByRole('combobox', { name: copy.step3SystemLogin }), 'fixture');
+    await screen.findByRole('option', { name: /Fixture Operator/ });
+    await user.keyboard('{ArrowDown}{Enter}');
+    await user.click(screen.getByRole('button', { name: copy.step3LinkUser }));
+    await screen.findByText(copy.step3Success);
+    const request = fetcher.mock.calls.find(([url]) => url.endsWith('/messenger/links'));
+    expect(JSON.parse(request?.[1]?.body)).toEqual({ platform: 'telegram', platformUserId: '241', systemUserId: 'staff-241' });
   });
 
   it('starts the Telegram setup from step 1 when no bot is connected', async () => {

@@ -1,3 +1,13 @@
+export interface ReceiptQuantityPart {
+  reference: string;
+  quantity: string;
+}
+
+export interface ReceiptQuantityPartSnapshot extends ReceiptQuantityPart {
+  sourceQuantity: string;
+  sourceIdentity: string;
+}
+
 export interface PurchaseOrderReceiptColumnMapping {
   supplierCode: string | null;
   internalSku: string | null;
@@ -7,6 +17,8 @@ export interface PurchaseOrderReceiptColumnMapping {
   condition?: string | null;
   /** Installation policy captured by the server when it parses the workbook. */
   inspectionRequired?: true;
+  sourceRows?: number[];
+  quantityPart?: ReceiptQuantityPart;
   headerRow: number;
   dataStartRow: number;
 }
@@ -22,6 +34,7 @@ export interface PurchaseOrderReceiptPreviewRow {
   supplierCode: string;
   internalSku: string;
   quantity: string | null;
+  sourceQuantity?: string;
   serialNumber: string | null;
   batchNumber: string | null;
   condition?: 'OK' | 'Damaged' | 'PendingInspection' | null;
@@ -55,7 +68,22 @@ export interface PurchaseOrderReceiptImportPreview {
   appliedResult: PurchaseOrderReceiptImportResult | null;
 }
 
+export interface PurchaseOrderReceiptDocument {
+  receivedBy?: string;
+  receivedOn?: string;
+  carrier?: string;
+  customerName?: string;
+  customerOrderReference?: string;
+  linkedSalesOrderId?: string;
+}
+
+export interface PurchaseOrderReceiptDocumentSnapshot extends PurchaseOrderReceiptDocument {
+  linkedSalesOrderNo?: string;
+  linkedCustomerName?: string;
+}
+
 export interface ConfirmPurchaseOrderReceiptImportRequest {
+  document?: PurchaseOrderReceiptDocument;
   previewHash: string;
   acknowledgeExcludedRows: boolean;
   location: string;
@@ -68,7 +96,11 @@ export interface PurchaseOrderReceiptImportResult {
   purchaseOrderNo: string;
   appliedRows: number;
   appliedQuantity: string;
+  recordedByName?: string;
+  quantityPart?: ReceiptQuantityPartSnapshot;
+  sourceRows?: number[];
   movementIds: string[];
+  document?: PurchaseOrderReceiptDocumentSnapshot;
   status: 'applied';
   replayed: boolean;
   reversal?: PurchaseOrderReceiptReversalSummary | null;
@@ -99,6 +131,10 @@ export interface PurchaseOrderReceiptImportHistory {
     attachmentId: string;
     appliedAt: string;
     appliedByUserId: string | null;
+    recordedByName?: string;
+    quantityPart?: ReceiptQuantityPartSnapshot;
+    sourceRows?: number[];
+    document?: PurchaseOrderReceiptDocumentSnapshot;
     appliedQuantity: string;
     appliedRows: number;
     movements: Array<{

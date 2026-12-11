@@ -15,7 +15,7 @@ export function serviceDirectTradeView(item: DirectTradeRecordItem) {
     customerCompanyId: item.customerCompanyId, customerCompanyName: item.customerCompanyName,
     saleReference: item.saleReference, saleDate: item.saleDate,
     saleCurrencyCode: item.saleCurrencyCode, saleTotalAmount: item.saleTotalAmount,
-    customerPayment: { status: 'unknown' as const, reason: 'direct_trade_payment_not_recorded' as const },
+    customerPayment: { status: 'unknown' as const, reason: 'direct_trade_payment_not_disclosed' as const },
     carrierName: item.carrierName, trackingRef: item.trackingRef,
     expectedArrivalDate: item.expectedArrivalDate, trackingStage: item.trackingStage,
     createdAt: item.createdAt, updatedAt: item.updatedAt,

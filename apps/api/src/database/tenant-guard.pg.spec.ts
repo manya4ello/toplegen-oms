@@ -44,8 +44,9 @@ describePostgres('global tenant guard PostgreSQL contract', () => {
 
   it('routes a real model query through the tenant extension', async () => {
     const tenantId = 'tenant-guard-postgres-proof';
-    const count = await tenantContext.run(tenantId, async () =>
-      await prisma.authUser.count(),
+    const count = await tenantContext.run(
+      tenantId,
+      async () => await prisma.authUser.count(),
     );
 
     expect(count).toBe(0);
@@ -58,8 +59,9 @@ describePostgres('global tenant guard PostgreSQL contract', () => {
 
   it('intercepts a real query on the extended client itself', async () => {
     const tenantId = 'tenant-guard-extension-proof';
-    const count = await tenantContext.run(tenantId, async () =>
-      await prisma.$tenant.authUser.count(),
+    const count = await tenantContext.run(
+      tenantId,
+      async () => await prisma.$tenant.authUser.count(),
     );
 
     expect(count).toBe(0);
@@ -74,31 +76,109 @@ describePostgres('global tenant guard PostgreSQL contract', () => {
     const tenantIds = [randomUUID(), randomUUID()];
     const reviewIds: string[] = [];
     for (const tenantId of tenantIds) {
-      const thread = await prisma.salesIntakeThread.create({ data: { tenantId, sourceType: 'email', status: 'new' } });
-      const message = await prisma.salesIntakeMessage.create({ data: { threadId: thread.id, direction: 'incoming', bodyText: 'synthetic', receivedAt: new Date() } });
-      const job = await prisma.emailExtractionJob.create({ data: { tenantId, threadId: thread.id, messageId: message.id, requestedByUserId: randomUUID(), sourceContentHash: 'a'.repeat(64), promptVersion: 'synthetic', inputCharCount: 9 } });
+      const thread = await prisma.salesIntakeThread.create({
+        data: { tenantId, sourceType: 'email', status: 'new' },
+      });
+      const message = await prisma.salesIntakeMessage.create({
+        data: {
+          threadId: thread.id,
+          direction: 'incoming',
+          bodyText: 'synthetic',
+          receivedAt: new Date(),
+        },
+      });
+      const job = await prisma.emailExtractionJob.create({
+        data: {
+          tenantId,
+          threadId: thread.id,
+          messageId: message.id,
+          requestedByUserId: randomUUID(),
+          sourceContentHash: 'a'.repeat(64),
+          promptVersion: 'synthetic',
+          inputCharCount: 9,
+        },
+      });
       await tenantContext.run(tenantId, async () => {
-        const review = await prisma.emailExtractionReview.create({ data: { jobId: job.id, generation: 0, sourceSchemaVersion: null, sourceContentHash: 'a'.repeat(64),
-          originalSnapshotHash: 'b'.repeat(64), originalSnapshotJson: { items: [] }, currentStateJson: { items: [] }, completedAt: null } as never });
+        const review = await prisma.emailExtractionReview.create({
+          data: {
+            jobId: job.id,
+            generation: 0,
+            sourceSchemaVersion: null,
+            sourceContentHash: 'a'.repeat(64),
+            originalSnapshotHash: 'b'.repeat(64),
+            originalSnapshotJson: { items: [] },
+            currentStateJson: { items: [] },
+            completedAt: null,
+          } as never,
+        });
         reviewIds.push(review.id);
-        expect(prisma.lastGuardInjection).toEqual({ model: 'EmailExtractionReview', operation: 'create', tenantId });
-        await prisma.emailExtractionEntityProposal.create({ data: { reviewId: review.id, kind: 'company', payloadJson: { displayName: 'Synthetic' } } as never });
-        expect(prisma.lastGuardInjection).toEqual({ model: 'EmailExtractionEntityProposal', operation: 'create', tenantId });
-        await prisma.emailExtractionReviewRevision.create({ data: { reviewId: review.id, revision: 1, operationId: randomUUID(), requestHash: 'c'.repeat(64), actorId: randomUUID(), actorPrincipalType: 'human',
-          targetType: 'counterparty', beforeJson: Prisma.JsonNull, afterJson: { kind: 'unresolved' }, changedCategoriesJson: ['counterparty'] } as never });
-        expect(prisma.lastGuardInjection).toEqual({ model: 'EmailExtractionReviewRevision', operation: 'create', tenantId });
+        expect(prisma.lastGuardInjection).toEqual({
+          model: 'EmailExtractionReview',
+          operation: 'create',
+          tenantId,
+        });
+        await prisma.emailExtractionEntityProposal.create({
+          data: {
+            reviewId: review.id,
+            kind: 'company',
+            payloadJson: { displayName: 'Synthetic' },
+          } as never,
+        });
+        expect(prisma.lastGuardInjection).toEqual({
+          model: 'EmailExtractionEntityProposal',
+          operation: 'create',
+          tenantId,
+        });
+        await prisma.emailExtractionReviewRevision.create({
+          data: {
+            reviewId: review.id,
+            revision: 1,
+            operationId: randomUUID(),
+            requestHash: 'c'.repeat(64),
+            actorId: randomUUID(),
+            actorPrincipalType: 'human',
+            targetType: 'counterparty',
+            beforeJson: Prisma.JsonNull,
+            afterJson: { kind: 'unresolved' },
+            changedCategoriesJson: ['counterparty'],
+          } as never,
+        });
+        expect(prisma.lastGuardInjection).toEqual({
+          model: 'EmailExtractionReviewRevision',
+          operation: 'create',
+          tenantId,
+        });
       });
     }
-    for (const [index, tenantId] of tenantIds.entries()) await tenantContext.run(tenantId, async () => {
-      const originals = await prisma.emailExtractionReview.findMany();
-      expect(originals.map((row) => row.id)).toEqual([reviewIds[index]]);
-      expect(prisma.lastGuardInjection).toEqual({ model: 'EmailExtractionReview', operation: 'findMany', tenantId });
-      expect(await prisma.emailExtractionReviewRevision.count()).toBe(1);
-      expect(prisma.lastGuardInjection).toEqual({ model: 'EmailExtractionReviewRevision', operation: 'count', tenantId });
-      expect(await prisma.emailExtractionEntityProposal.count()).toBe(1);
-      expect(prisma.lastGuardInjection).toEqual({ model: 'EmailExtractionEntityProposal', operation: 'count', tenantId });
-      expect(await prisma.emailExtractionReview.findFirst({ where: { id: reviewIds[1 - index] } })).toBeNull();
+    for (const [index, tenantId] of tenantIds.entries())
+      await tenantContext.run(tenantId, async () => {
+        const originals = await prisma.emailExtractionReview.findMany();
+        expect(originals.map((row) => row.id)).toEqual([reviewIds[index]]);
+        expect(prisma.lastGuardInjection).toEqual({
+          model: 'EmailExtractionReview',
+          operation: 'findMany',
+          tenantId,
+        });
+        expect(await prisma.emailExtractionReviewRevision.count()).toBe(1);
+        expect(prisma.lastGuardInjection).toEqual({
+          model: 'EmailExtractionReviewRevision',
+          operation: 'count',
+          tenantId,
+        });
+        expect(await prisma.emailExtractionEntityProposal.count()).toBe(1);
+        expect(prisma.lastGuardInjection).toEqual({
+          model: 'EmailExtractionEntityProposal',
+          operation: 'count',
+          tenantId,
+        });
+        expect(
+          await prisma.emailExtractionReview.findFirst({
+            where: { id: reviewIds[1 - index] },
+          }),
+        ).toBeNull();
+      });
+    await prisma.emailExtractionJob.deleteMany({
+      where: { tenantId: { in: tenantIds } },
     });
-    await prisma.emailExtractionJob.deleteMany({ where: { tenantId: { in: tenantIds } } });
   });
 });

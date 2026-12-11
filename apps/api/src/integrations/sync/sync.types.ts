@@ -23,6 +23,8 @@ export interface DocumentSyncReport {
   version: 1;
   scope: 'imported_document_mirror';
   nativeLedgerCompared: false;
+  configurationRevision?: string;
+  mirrorDays?: Record<string, string>;
   fromDate: string;
   throughDate: string;
   outcome: 'matched' | 'mismatch' | 'incomplete';

@@ -115,6 +115,7 @@ export function scrubPricingFieldsOnObject<T extends ScrubbableObject>(
   perms: PricingPermissions,
 ): T {
   if (!perms.cost) nullifyFields(obj, COST_FIELDS);
+  if (!perms.cost || !perms.supplierTerms) nullifyFields(obj, ['tierPricingBasis', 'priceSchedule']);
   if (!perms.margin) nullifyFields(obj, MARGIN_FIELDS);
   if (!perms.supplierTerms) nullifyFields(obj, SUPPLIER_TERM_FIELDS);
   return obj;

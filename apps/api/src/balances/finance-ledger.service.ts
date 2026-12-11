@@ -852,88 +852,127 @@ export class FinanceLedgerService {
       input,
       actor,
       operationKey,
-      async (tx, entry, operationId) => {
-        const currentOpen = this.openAmount(entry);
-        if (remainingAmount.gt(currentOpen)) {
-          throw new BadRequestException(
-            `Remaining amount (${remainingAmount.toFixed(2)}) cannot exceed the current open amount (${currentOpen.toFixed(2)})`,
-          );
-        }
-        const evidence = evidenceDocumentId
-          ? await this.requireEvidenceDocument(
-              tx,
-              entry,
-              evidenceDocumentId,
-              kind === 'match_confirmed',
-            )
-          : null;
-        const settledDelta = currentOpen.sub(remainingAmount);
-        if (settledDelta.isZero()) {
-          throw new ConflictException('Settlement does not change the open amount');
-        }
-        const nextRevision = entry.revision + 1;
-        const nextStatus = remainingAmount.isZero() ? 'settled' : 'scheduled';
-        const nextState = remainingAmount.isZero()
-          ? evidence
-            ? 'resolved'
-            : 'evidence_pending'
-          : evidence
-            ? 'follow_up'
-            : 'evidence_pending';
-        await tx.finBalanceEntry.update({
-          where: { id: entry.id },
-          data: {
-            amount: remainingAmount.toFixed(2),
-            openAmount: remainingAmount,
-            settledAmount: entry.settledAmount.add(settledDelta),
-            status: nextStatus,
-            note: this.optionalText(input.note) ?? entry.note,
-            resolutionOutcome: input.outcome,
-            resolutionReason: input.reason,
-            resolutionDocumentId: evidence?.id ?? null,
-            resolutionDocumentNo: evidence?.documentNo ?? null,
-            reconciliationState: nextState,
-            revision: nextRevision,
-          },
-        });
-        const eventId = await this.createEvent(tx, {
-          entry,
-          operationId,
-          eventType: 'settled',
-          signedAmount: settledDelta.negated(),
-          openAmountAfter: remainingAmount,
-          actor,
-          evidenceDocumentId: evidence?.id ?? null,
-          evidenceDocumentNo: evidence?.documentNo ?? null,
-          detail: {
-            previousOpenAmount: currentOpen.toFixed(2),
-            remainingAmount: remainingAmount.toFixed(2),
-            outcome: input.outcome,
-            reason: input.reason,
-            matchingConfirmed: kind === 'match_confirmed',
-          },
-        });
-        const audit = await this.audit(
+      (tx, entry, operationId) => this.applySettlement(tx, entry, actor, operationId, remainingAmount, input, kind, evidenceDocumentId),
+    );
+  }
+
+  async settleTradePayment(
+    tx: Tx, entryId: string, expectedRevision: number, actor: AuthUser,
+    payment: { id: string; date: Date; amount: Prisma.Decimal; currencyCode: string; companyId: string; direction: string },
+  ): Promise<OperationResult> {
+    const tenantId = this.assertActor(actor);
+    await lockFinanceEntry(tx, tenantId, entryId);
+    // Fiscal receipts lock the originating order. Hold the ledger row as well so
+    // a concurrent receipt cannot change its open amount between read and write.
+    await tx.$queryRaw(Prisma.sql`SELECT id FROM fin_balance_entries WHERE id = ${entryId}::uuid AND "tenantId" = ${tenantId} FOR UPDATE`);
+    const entry = await tx.finBalanceEntry.findFirst({ where: { tenantId, id: entryId } });
+    const incoming = payment.direction === 'incoming';
+    if (!entry || entry.companyId !== payment.companyId || entry.kind !== (incoming ? 'receivable' : 'payable') || entry.currencyCode !== payment.currencyCode) {
+      throw new ConflictException('Select a same-party balance in the payment currency and direction.');
+    }
+    this.assertWritableEntry(entry);
+    await this.assertSourceOrder(tx, entry);
+    if (entry.revision !== expectedRevision) throw new ConflictException('The balance changed. Review the current balance and settlements.');
+    if (payment.amount.gt(this.openAmount(entry))) throw new ConflictException('Payment exceeds the open balance.');
+    return this.applySettlement(tx, entry, actor, null, this.openAmount(entry).sub(payment.amount), {
+      outcome: 'paid', reason: incoming ? 'customer_payment_received' : 'supplier_payment_sent',
+    }, 'settled', null, payment);
+  }
+
+  private async applySettlement(
+    tx: Tx, entry: LedgerEntryRow, actor: AuthUser, operationId: string | null, remainingAmount: Prisma.Decimal,
+    input: Pick<SettleBalanceEntryRequest, 'outcome' | 'reason' | 'note'>,
+    kind: 'settled' | 'match_confirmed', evidenceDocumentId: string | null, payment?: { id: string; date: Date },
+  ): Promise<OperationResult> {
+    const currentOpen = this.openAmount(entry);
+    if (remainingAmount.isNegative() || remainingAmount.gt(currentOpen)) {
+      throw new BadRequestException(
+        `Remaining amount (${remainingAmount.toFixed(2)}) cannot exceed the current open amount (${currentOpen.toFixed(2)})`,
+      );
+    }
+    const evidence = evidenceDocumentId
+      ? await this.requireEvidenceDocument(
           tx,
           entry,
-          actor,
-          kind === 'match_confirmed'
-            ? 'balance.match_confirmed'
-            : 'balance.settled',
-          {
-            previousOpenAmount: currentOpen.toFixed(2),
-            remainingAmount: remainingAmount.toFixed(2),
-            settledAmount: settledDelta.toFixed(2),
-            evidenceDocumentId: evidence?.id ?? null,
-            revision: nextRevision,
-          },
-        );
-        return {
-          response: { entryId: entry.id, revision: nextRevision, eventId },
-          audits: [audit],
-        };
+          evidenceDocumentId,
+          kind === 'match_confirmed',
+        )
+      : null;
+    const settledDelta = currentOpen.sub(remainingAmount);
+    if (settledDelta.isZero()) {
+      throw new ConflictException('Settlement does not change the open amount');
+    }
+    const nextRevision = entry.revision + 1;
+    const nextStatus = remainingAmount.isZero() ? 'settled' : 'scheduled';
+    const nextState = remainingAmount.isZero()
+      ? evidence
+        ? 'resolved'
+        : 'evidence_pending'
+      : evidence
+        ? 'follow_up'
+        : 'evidence_pending';
+    await tx.finBalanceEntry.update({
+      where: { id: entry.id },
+      data: {
+        amount: remainingAmount.toFixed(2),
+        openAmount: remainingAmount,
+        settledAmount: entry.settledAmount.add(settledDelta),
+        status: nextStatus,
+        note: this.optionalText(input.note) ?? entry.note,
+        resolutionOutcome: input.outcome,
+        resolutionReason: input.reason,
+        resolutionDocumentId: evidence?.id ?? null,
+        resolutionDocumentNo: evidence?.documentNo ?? null,
+        reconciliationState: nextState,
+        revision: nextRevision,
+      },
+    });
+    const eventId = await this.createEvent(tx, {
+      entry,
+      operationId,
+      ...(payment && { sourceType: 'direct_trade_payment', sourceId: payment.id }),
+      eventType: 'settled',
+      signedAmount: settledDelta.negated(),
+      openAmountAfter: remainingAmount,
+      actor,
+      evidenceDocumentId: evidence?.id ?? null,
+      evidenceDocumentNo: evidence?.documentNo ?? null,
+      detail: {
+        previousOpenAmount: currentOpen.toFixed(2),
+        remainingAmount: remainingAmount.toFixed(2),
+        outcome: input.outcome,
+        reason: input.reason,
+        ...(payment && { paymentDate: payment.date.toISOString().slice(0, 10) }),
+        matchingConfirmed: kind === 'match_confirmed',
+      },
+    });
+    const audit = await this.audit(
+      tx,
+      entry,
+      actor,
+      kind === 'match_confirmed'
+        ? 'balance.match_confirmed'
+        : 'balance.settled',
+      {
+        previousOpenAmount: currentOpen.toFixed(2),
+        remainingAmount: remainingAmount.toFixed(2),
+        settledAmount: settledDelta.toFixed(2),
+        evidenceDocumentId: evidence?.id ?? null,
+        revision: nextRevision,
       },
     );
+    return {
+      response: { entryId: entry.id, revision: nextRevision, eventId },
+      audits: [audit],
+    };
+  }
+
+  private async assertSourceOrder(tx: Tx, entry: LedgerEntryRow) {
+    if (!entry.sourceSalesOrderId) return;
+    const order = await tx.salesOrder.findFirst({ where: { id: entry.sourceSalesOrderId, tenantId: entry.tenantId } });
+    if (!order) throw new NotFoundException('Source sales order not found');
+    assertOperationalSalesOrder(order);
+    assertSalesOrderCustomerResolved(order);
   }
 
   private async runOperation(
@@ -988,12 +1027,7 @@ export class FinanceLedgerService {
         })) as LedgerEntryRow | null;
         if (!entry) throw new NotFoundException('Balance entry not found');
         this.assertWritableEntry(entry);
-        if (entry.sourceSalesOrderId) {
-          const order = await tx.salesOrder.findFirst({ where: { id: entry.sourceSalesOrderId, tenantId } });
-          if (!order) throw new NotFoundException('Source sales order not found');
-          assertOperationalSalesOrder(order);
-          assertSalesOrderCustomerResolved(order);
-        }
+        await this.assertSourceOrder(tx, entry);
         if (
           request.expectedRevision !== undefined &&
           request.expectedRevision !== entry.revision

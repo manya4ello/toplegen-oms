@@ -27,7 +27,9 @@ describe('historical direct-trade entry', () => {
     const posts: Array<Record<string, unknown>> = [];
     global.fetch = jest.fn().mockImplementation(async (url: string, init?: RequestInit) => {
       if (url.endsWith('/auth/me')) return jsonResponse({ user: { id: 'operator-a', tenantId: 'tenant-a' } });
+      if (url.endsWith('/reference-data/bootstrap')) return jsonResponse({ currencies: [{ code: 'EUR' }, { code: 'ILS', name: 'Shekel' }] });
       if (url.startsWith('/api/proxy/companies')) return jsonResponse({ items: [] });
+      if (url.startsWith('/api/proxy/direct-trade-drafts?')) return jsonResponse({ items: [], total: 0, nextOffset: null });
       if (url.startsWith('/api/proxy/direct-trade-records')) {
         if (init?.method === 'POST') {
           const body = JSON.parse(String(init.body));
@@ -56,6 +58,8 @@ describe('historical direct-trade entry', () => {
     const posts = await open(() =>
       jsonResponse({ code: 'DIRECT_TRADE_INVOICE_DUPLICATE', existingRecordId, existingRecordNo: 'TRD-E2E-DUPLICATE-01', message: 'Invoice already exists' }, 409),
     );
+    await user.click(screen.getAllByLabelText('Currency')[0]!);
+    await user.click(await screen.findByRole('option', { name: /^EUR/ }));
     await user.type(field('Supplier'), 'E2E duplicate supplier');
     await user.type(field('Invoice / order number'), 'E2E-duplicate-invoice-409');
     await user.type(description(), 'E2E duplicate item');
@@ -88,6 +92,8 @@ describe('historical direct-trade entry', () => {
         : jsonResponse({ id: 'new-record', recordNo: 'TRD-2' }, 201);
     });
     await user.type(field('Supplier'), 'E2E duplicate supplier');
+    await user.click(screen.getAllByLabelText('Currency')[0]!);
+    await user.click(await screen.findByRole('option', { name: /^EUR/ }));
     await user.type(field('Invoice / order number'), 'INV-1');
     await user.type(description(), 'Item');
     await save();
@@ -103,6 +109,8 @@ describe('historical direct-trade entry', () => {
 
   it('requires and sends the sale currency for a zero amount, without buyer or sale date', async () => {
     const posts = await open(() => jsonResponse({ id: 'new-record', recordNo: 'TRD-UNSPECIFIED-DATE' }, 201));
+    await user.click(screen.getAllByLabelText('Currency')[0]!);
+    await user.click(await screen.findByRole('option', { name: /^EUR/ }));
     await user.type(field('Supplier'), 'Synthetic seller');
     await user.type(description(), 'Synthetic valve');
     await user.type(field('Sale amount'), '0');
@@ -111,7 +119,8 @@ describe('historical direct-trade entry', () => {
     await save();
     expect(posts).toHaveLength(0);
 
-    await user.type(saleCurrency, 'ILS');
+    await user.type(saleCurrency, 'shek');
+    await user.click(await within(screen.getByRole('listbox')).findByRole('option', { name: /ILS/ }));
     await save();
     await waitFor(() => expect(posts).toHaveLength(1));
     expect(posts[0]).toMatchObject({ saleTotalAmount: 0, saleCurrencyCode: 'ILS' });

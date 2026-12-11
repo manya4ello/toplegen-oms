@@ -1,3 +1,4 @@
+import { manualSupplierResponseSchema } from './supplier-response-schema.js';
 import { registerCustomerPoTools } from './customer-po-tools.js';
 import { registerDocumentArtifactTools } from './document-artifact-tools.js';
 import { prepareSchema, lookupSchema, confirmSchema } from "./extraction-actions-schema.js";
@@ -34,6 +35,12 @@ const directTradeSourceMail = z.union([
   if (!valid) context.addIssue({ code: 'custom', path: ['externalId'], message: 'Enter the qualified message ID for the selected provider.' });
 });
 
+const companyAddresses = z.array(z.strictObject({
+  addressType: z.string().trim().min(1), line1: z.string().trim().min(1),
+  line2: z.string().optional(), city: z.string().trim().min(1),
+  postalCode: z.string().optional(), countryCode: z.string().trim().min(1),
+})).describe('Full address list. On update, omission preserves the list and an empty array clears it.');
+
 const qualityText = z.string().trim().min(1).max(4000);
 const qualityStart = z.object({
   action: z.literal("start"),
@@ -63,6 +70,19 @@ export function registerToplegenTools(
 }
 
 function registerTenantTools(server: McpServer, client: ToplegenClient): void {
+  server.registerTool("record_manual_supplier_response", {
+    title: "Record a manual supplier response",
+    description: "After explicit confirmation, capture attested supplier terms for an existing inquiry and create a review task. Specify the supplier's own quantity pricing method and decimal strings. Retain the same idempotency key and payload for deliberate replay. This records a draft and does not award or send an order.",
+    inputSchema: z.strictObject({ confirmed: z.literal(true), inquiryId: z.uuid(), idempotencyKey: z.string().trim().min(1).max(160), response: manualSupplierResponseSchema }),
+  }, async ({ inquiryId, idempotencyKey, response }) => call(() =>
+    client.post(`/api/v1/supplier-inquiries/${inquiryId}/manual-responses`, response, { idempotencyKey })));
+  server.registerTool("list_currencies", {
+    title: "List currencies",
+    description: "Read the full currency directory configured for this Toplegen installation using a staff account with dashboard.read. Returns each currency's code, name and symbol.",
+    inputSchema: z.strictObject({}),
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  }, async () => call(() => client.get("/api/v1/reference-data/currencies")));
+
   server.registerTool("trade_analytics", {
     title: "Analyse sales or purchases",
     description: "Read grouped trade or its supporting document lines, using historical ILS rates. Buying data requires a permitted human token. Missing amounts, currencies and rates are reported separately. Fact rows include the actual ILS rate, rate date, source and basis. Sales without a source date are counted by the record's UTC creation day on the commitment basis and marked as undated.",
@@ -92,7 +112,7 @@ function registerTenantTools(server: McpServer, client: ToplegenClient): void {
     annotations: { readOnlyHint: true },
     inputSchema: z.strictObject({
       ...meetingPeriod,
-      section: z.enum(["shipments", "purchases", "funnel"]),
+      section: z.enum(["shipments", "purchases", "funnel", "tradeReceipts", "invoices", "receipts"]),
       comparison: z.enum(["current", "previous", "unallocated"]),
       stage: z.enum(["rfq", "quote", "order"]).optional(),
       issue: z.enum(["missing_date", "missing_amount", "missing_currency", "missing_rate", "review"]).optional(),
@@ -370,6 +390,7 @@ function registerTenantTools(server: McpServer, client: ToplegenClient): void {
         taxId: z.string().optional(),
         manager: z.string().optional(),
         city: z.string().optional(),
+        addresses: companyAddresses.optional(),
         notes: z.string().optional(),
         roles: z.array(z.string().min(1)).min(1),
         isActive: z.boolean().optional(),
@@ -404,6 +425,7 @@ function registerTenantTools(server: McpServer, client: ToplegenClient): void {
         taxId: z.string().optional(),
         manager: z.string().optional(),
         city: z.string().optional(),
+        addresses: companyAddresses.optional(),
         notes: z.string().optional(),
         roles: z.array(z.string().min(1)).min(1).optional(),
         isActive: z.boolean().optional(),
@@ -1035,6 +1057,8 @@ function registerTenantTools(server: McpServer, client: ToplegenClient): void {
         "Record source-backed facts when a purchase did not start in Toplegen. Supply one stable idempotencyKey per intended record and reuse that exact key for every retry; changing it creates a separate record. Use historical_completed for an already finished buy/sell transaction; it records evidence only and does NOT change inventory, balances, tasks, or shipments. Use direct_active for a current direct purchase; it preserves invoice, line, carrier, and tracking facts and flags the record for follow-up without inventing supplier inquiries, offers, or awards. A sale amount, including zero, requires an explicit sale currency even if no sale date appears in the source. Leave saleDate blank in that case. Attach source IDs when available and never omit a known carrier or tracking number.",
       inputSchema: {
         mode: z.enum(["historical_completed", "direct_active"]),
+        contractId: z.string().uuid().optional(),
+        shipmentIds: z.array(z.string().uuid()).optional(),
         supplierCompanyId: z.string().optional(),
         supplierCompanyName: z.string().optional(),
         customerCompanyId: z.string().optional(),
@@ -1082,6 +1106,32 @@ function registerTenantTools(server: McpServer, client: ToplegenClient): void {
         }),
       ),
   );
+
+  const contractPagination = { limit: z.number().int().min(1).max(200).optional(), offset: z.number().int().nonnegative().optional() };
+  server.registerTool('list_eligible_trade_contracts', {
+    title: 'List eligible framework contracts',
+    description: 'Use the CRM supplier or customer UUID from the trade. Follow nextOffset for additional contracts.',
+    inputSchema: { supplierCompanyId: z.string().uuid().optional(), customerCompanyId: z.string().uuid().optional(), ...contractPagination },
+  }, async input => call(() => client.get('/api/v1/trade-contracts/eligible', { query: input })));
+
+  server.registerTool('list_eligible_contract_shipments', {
+    title: 'List shipments eligible for a trade contract',
+    description: 'Find shipments supported by the contract party’s source order. Follow nextOffset for additional shipments.',
+    inputSchema: { contractId: z.string().uuid(), ...contractPagination },
+  }, async ({ contractId, ...query }) => call(() => client.get(`/api/v1/trade-contracts/${contractId}/eligible-shipments`, { query })));
+
+  server.registerTool('list_contract_documents', {
+    title: 'List direct trades or shipments linked to a contract',
+    description: 'Read the selected register for an existing contract. Follow nextOffset until it is null.',
+    inputSchema: { contractId: z.string().uuid(), section: z.enum(['trades', 'shipments']), ...contractPagination },
+  }, async ({ contractId, section, ...query }) => call(() => client.get(`/api/v1/trade-contracts/${contractId}/${section}`, { query })));
+
+  server.registerTool('link_direct_trade_contract', {
+    title: 'Link a direct trade and its shipments to a framework contract',
+    description: 'Read the trade for its exact updatedAt. After user confirmation attach the matching contract and any selected shipment UUIDs. Repeating the same links leaves one association.',
+    inputSchema: { id: z.string().uuid(), confirmed: z.literal(true), expectedUpdatedAt: z.string().datetime(),
+      contractId: z.string().uuid(), shipmentIds: z.array(z.string().uuid()).optional() },
+  }, async ({ id, confirmed: _confirmed, ...input }) => call(() => client.patch(`/api/v1/trade-contracts/trades/${id}/link`, input)));
 
   server.registerTool('add_direct_trade_source_mail', {
     title: 'Attach source email to a direct trade',

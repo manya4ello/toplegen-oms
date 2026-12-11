@@ -1,3 +1,4 @@
+import type { SupplierTierBasis } from './supplier-price-tiers';
 import type { PurchaseOrderOrigin } from './purchase-order-origin';
 export type SupplierInquiryStatus =
   | 'draft'
@@ -136,6 +137,7 @@ export interface SendPurchaseOrderRequest
 }
 
 export interface AmendPurchaseOrderRequest {
+  repriceLines?: Array<{ lineId: string; quantity: string }>;
   expectedRevision: number;
   paymentTerms: string;
   incoterm: string;
@@ -197,6 +199,7 @@ export interface PurchaseOrderWorkspace {
     moqWarning: string | null;
     alternativeProductName: string | null;
     isSubstitution: boolean;
+    tierPricingBasis?: SupplierTierBasis;
     demandAwardId?: string | null;
     demandItemId?: string | null;
     sourceOfferLineId?: string | null;

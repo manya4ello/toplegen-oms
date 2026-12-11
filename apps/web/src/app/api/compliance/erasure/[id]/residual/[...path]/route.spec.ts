@@ -45,6 +45,13 @@ describe('residual erasure cookie BFF', () => {
     const response = await GET(new Request('https://web.test'), params(['files', 'operations', operation]));
     expect(response.status).toBe(403); expect(await response.text()).not.toContain('PRIVATE-SOURCE');
   });
+  it('forwards only the job-scoped subject search parameters and keeps the result uncached', async () => {
+    fetchMock.mockResolvedValue(new Response('{"items":[]}'));
+    const response = await GET(new Request(`https://web.test?q=source&rfqId=${operation}&tenantId=foreign`), params(['subject-options', 'crm_contacts']));
+    expect(response.status).toBe(200);
+    expect(fetchMock).toHaveBeenCalledWith(`http://api.test/pii-erasure/jobs/${id}/residual/subject-options/crm_contacts?q=source&rfqId=${operation}`, expect.objectContaining({ method: 'GET', cache: 'no-store' }));
+    expect((await GET(new Request('https://web.test'), params(['subject-options', 'arbitrary']))).status).toBe(400);
+  });
   it.each(['attachments', 'crm_activity_attachments', 'wiki_documents', 'draft_attachments'])('forwards a read-only %s page and cursor', async store => {
     fetchMock.mockResolvedValue(new Response('{"items":[],"nextCursor":null}'));
     const response = await GET(new Request(`https://web.test?cursor=${operation}`), params(['files', 'candidates', store]));

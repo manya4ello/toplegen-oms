@@ -1,3 +1,4 @@
+import { readSupplierPriceSchedule, type SupplierPriceSchedule } from '../procurement/supplier-price-tiers';
 import { createHash } from 'node:crypto';
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { z } from 'zod';
@@ -9,7 +10,7 @@ import {
   type SupplierEmailParserEvidenceBundle,
 } from '../procurement/supplier-response-evidence.types';
 
-export const SUPPLIER_OFFER_PARSE_PROMPT_VERSION = 'supplier-evidence-json-v3';
+export const SUPPLIER_OFFER_PARSE_PROMPT_VERSION = 'supplier-evidence-json-v4';
 export const SUPPLIER_OFFER_PARSE_MAX_EVIDENCE_CHARS =
   SUPPLIER_EVIDENCE_MAX_PARSER_CHARS;
 
@@ -29,6 +30,8 @@ export interface SupplierOfferParseEvidenceInput {
 }
 
 export interface ParsedSupplierOfferLine {
+  priceSchedule?: SupplierPriceSchedule;
+  unconfirmedTiers?: SupplierPriceSchedule["tiers"];
   inquiryLineNo: number | null;
   supplierCode: string;
   productName: string;
@@ -76,6 +79,8 @@ For every supplier response line return:
 - inquiryLineNo: matching requested line number when unambiguous, otherwise null
 - supplierCode and productName
 - unitPrice and ISO 4217 currencyCode, or null when not quoted
+- for quantity-dependent prices return priceSchedule with tiers ordered by fromQuantity, each containing fromQuantity and unitPrice as exact decimal strings; unitPrice on the line is the first tier price
+- copy the supplier's stated mode as "all_units" or "graduated". If the evidence lists tiers but does not state how the prices apply, return mode: null with every tier. Never infer a mode from the prices.
 - quantity, uom, moq, qtyMultiple, leadTimeDays and validUntil when stated
 - supplierNote
 - notQuoted: true only when the supplier explicitly declines that line
@@ -116,6 +121,10 @@ const providerLineSchema = z
     supplierCode: providerText.optional(),
     productName: providerText.optional(),
     unitPrice: providerDecimal,
+    priceSchedule: z.object({
+      mode: z.enum(['all_units', 'graduated']).nullable(),
+      tiers: z.array(z.object({ fromQuantity: z.string().max(19), unitPrice: z.string().max(19) }).strict()).min(1).max(100),
+    }).strict().nullish(),
     currencyCode: providerNullableText,
     quantity: providerDecimal,
     uom: providerNullableText,
@@ -230,6 +239,7 @@ function normalizeParsedOffer(
         supplierCode: text(line.supplierCode) ?? '',
         productName: text(line.productName) ?? '',
         unitPrice: numberValue(line.unitPrice),
+        ...parsedTiers(line.priceSchedule),
         currencyCode: upperText(line.currencyCode),
         quantity: numberValue(line.quantity),
         uom: text(line.uom),
@@ -254,6 +264,13 @@ function normalizeParsedOffer(
     incoterm: upperText(raw.incoterm),
     notes: text(raw.notes),
   };
+}
+
+function parsedTiers(input: unknown): Pick<ParsedSupplierOfferLine, 'priceSchedule' | 'unconfirmedTiers'> {
+  if (!isRecord(input)) return {};
+  // Validate the numbers while retaining an unconfirmed mode for operator review.
+  if (input.mode === null) return { unconfirmedTiers: readSupplierPriceSchedule({ ...input, mode: 'all_units' }).tiers };
+  return { priceSchedule: readSupplierPriceSchedule(input) };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

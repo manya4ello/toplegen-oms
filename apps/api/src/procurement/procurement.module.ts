@@ -1,3 +1,5 @@
+import { DirectTradeDraftService } from './direct-trade-draft.service';
+import { DirectTradeContractController } from './direct-trade-contract.controller';
 import { Module, forwardRef } from '@nestjs/common';
 import { AlertsModule } from '../alerts/alerts.module';
 import { AuthModule } from '../auth/auth.module';
@@ -34,6 +36,8 @@ import {
 } from './supplier-evidence-malware-scanner';
 import { SupplierEvidenceRetentionSweepService } from './supplier-evidence-retention-sweep.service';
 import { PurchaseOrderCommitmentService } from './purchase-order-commitment.service';
+import { DirectTradeModeController } from './direct-trade-mode.controller';
+import { DirectTradeModeService } from './direct-trade-mode.service';
 import { DirectTradeRecordService } from './direct-trade-record.service';
 import { PurchaseOrderReceiptImportService } from './purchase-order-receipt-import.service';
 import { PurchaseOrderReceiptReversalService } from './purchase-order-receipt-reversal.service';
@@ -43,8 +47,13 @@ import { ExternalPurchaseOrderService } from './external-purchase-order.service'
 import { ExternalPurchaseOrderController } from './external-purchase-order.controller';
 import { SupplierQualificationController } from './supplier-qualification.controller';
 
+import { DirectTradePaymentController } from './direct-trade-payment.controller';
+import { DirectTradePaymentService } from './direct-trade-payment';
+import { BalancesModule } from '../balances/balances.module';
+
 @Module({
   imports: [
+    forwardRef(() => BalancesModule),
     ExternalIntakeModule,
     forwardRef(() => AlertsModule),
     AiModule,
@@ -60,8 +69,10 @@ import { SupplierQualificationController } from './supplier-qualification.contro
     TasksModule,
     UsersModule,
   ],
-  controllers: [ProcurementController, ExternalPurchaseOrderController, SupplierQualificationController],
+  controllers: [DirectTradeContractController, DirectTradePaymentController, DirectTradeModeController, ProcurementController, ExternalPurchaseOrderController, SupplierQualificationController],
   providers: [
+    DirectTradePaymentService,
+    DirectTradeModeService,
     ExternalPurchaseOrderService,
     ProcurementService,
     ProcurementComparisonService,
@@ -69,6 +80,7 @@ import { SupplierQualificationController } from './supplier-qualification.contro
     ProcurementSourcingService,
     PurchaseOrderCommitmentService,
     DirectTradeRecordService,
+    DirectTradeDraftService,
     DirectTradeSourceMailService,
     PurchaseOrderReceiptImportService,
     PurchaseOrderReceiptReversalService,
@@ -97,6 +109,7 @@ import { SupplierQualificationController } from './supplier-qualification.contro
     ProcurementSourcingService,
     PurchaseOrderCommitmentService,
     DirectTradeRecordService,
+    DirectTradeDraftService,
     PurchaseOrderReceiptImportService,
     PurchaseOrderReceiptReversalService,
     SupplierInquiryDeliveryService,

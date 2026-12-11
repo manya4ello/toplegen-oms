@@ -1,3 +1,4 @@
+import type { SupplierTierBasis } from '../procurement/supplier-price-tiers';
 import type { TransactionParticipants } from '../common/transaction-participants';
 import { BadRequestException } from '@nestjs/common';
 
@@ -100,6 +101,7 @@ export interface PriceWaterfallStep {
 }
 
 export interface SupplierAwardPricingSnapshot {
+  tierPricingBasis?: SupplierTierBasis;
   awardId: string;
   demandGroupId: string;
   demandItemId: string;

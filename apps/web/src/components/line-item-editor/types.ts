@@ -56,6 +56,8 @@ export interface LineItemColumn<R extends LineItemRow = LineItemRow> {
   accessor: (row: R) => unknown;
   /** Optional custom renderer. Falls back to formatted accessor value. */
   cell?: (row: R) => ReactNode;
+  /** Optional picker which commits its selection directly into the editing cell. */
+  editor?: (value: string, commit: (value: string) => void) => ReactNode;
   /** For `select` kind. */
   options?: Array<{ value: string; label: string }>;
   /** Validation: returns null when ok, otherwise tier + message. */

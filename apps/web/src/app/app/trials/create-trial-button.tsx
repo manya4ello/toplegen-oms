@@ -1,5 +1,7 @@
 'use client';
 
+import { DirectoryField } from '@/components/directory-field';
+
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 
@@ -9,6 +11,8 @@ export function CreateTrialButton() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [form, setForm] = useState({
+    clientCompanyId: '',
+    clientContactId: '',
     clientCompanyName: '',
     clientContactName: '',
     responsibleUser: '',
@@ -24,7 +28,7 @@ export function CreateTrialButton() {
     setError(null);
 
     const body = {
-      clientCompanyId: '',
+      clientCompanyId: form.clientCompanyId,
       clientCompanyName: form.clientCompanyName.trim(),
       clientContactName: form.clientContactName.trim() || undefined,
       responsibleUser: form.responsibleUser.trim(),
@@ -78,20 +82,17 @@ export function CreateTrialButton() {
         <div className="grid gap-4 sm:grid-cols-2">
           <div>
             <label className="mb-1 block text-xs font-medium text-slate-500">Company *</label>
-            <input value={form.clientCompanyName} onChange={(e) => setForm((c) => ({ ...c, clientCompanyName: e.target.value }))}
-              className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm" placeholder="Customer company" />
+            <DirectoryField kind="company" companyRole="customer" value={form.clientCompanyId} selectedLabel={form.clientCompanyName} label="Customer company" onChange={(clientCompanyId, clientCompanyName) => setForm(c => ({ ...c, clientCompanyId, clientCompanyName, clientContactId: '', clientContactName: '' }))} required />
           </div>
           <div>
             <label className="mb-1 block text-xs font-medium text-slate-500">Contact name</label>
-            <input value={form.clientContactName} onChange={(e) => setForm((c) => ({ ...c, clientContactName: e.target.value }))}
-              className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm" placeholder="Contact person" />
+            <DirectoryField kind="contact" companyId={form.clientCompanyId} value={form.clientContactId} selectedLabel={form.clientContactName} label="Contact person" onChange={(clientContactId, clientContactName) => setForm(c => ({ ...c, clientContactId, clientContactName }))} />
           </div>
         </div>
         <div className="grid gap-4 sm:grid-cols-2">
           <div>
             <label className="mb-1 block text-xs font-medium text-slate-500">Responsible *</label>
-            <input value={form.responsibleUser} onChange={(e) => setForm((c) => ({ ...c, responsibleUser: e.target.value }))}
-              className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm" placeholder="Manager name" />
+            <DirectoryField kind="employeeName" value={form.responsibleUser} onChange={next => setForm((c) => ({ ...c, responsibleUser: next }))} label="Manager name" />
           </div>
           <div>
             <label className="mb-1 block text-xs font-medium text-slate-500">Due date</label>

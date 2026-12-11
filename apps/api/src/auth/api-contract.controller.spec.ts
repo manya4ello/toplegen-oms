@@ -56,6 +56,26 @@ describe('durable review OpenAPI contract', () => {
 });
 
 describe('ApiContractController', () => {
+  it('publishes framework contract create, link, discovery and paginated backlink schemas', () => {
+    const document = new ApiContractController().getOpenApiDocument();
+    const schemas = document.components.schemas;
+    const id = { type: 'string', format: 'uuid' };
+    expect(schemas.CreateDirectTradeRecordRequest).toMatchObject({
+      properties: { contractId: id, shipmentIds: { type: 'array', items: id } } });
+    expect(schemas.DirectTradeRecord.properties).toMatchObject({ contract: { $ref: '#/components/schemas/TradeContract' },
+      contractShipments: { items: { $ref: '#/components/schemas/TradeContractShipment' } } });
+    const paths = document.paths;
+    for (const path of ['/api/v1/trade-contracts/eligible', '/api/v1/trade-contracts/{id}/eligible-shipments',
+      '/api/v1/trade-contracts/{id}/trades', '/api/v1/trade-contracts/{id}/shipments'] as const) {
+      const get = paths[path].get;
+      expect(get.parameters).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'offset' }), expect.objectContaining({ name: 'limit' })]));
+      expect(get.responses['200'].content['application/json'].schema.required).toEqual(['items', 'nextOffset']);
+    }
+    expect(paths['/api/v1/trade-contracts/trades/{id}/link'].patch.requestBody.content['application/json'].schema)
+      .toEqual({ $ref: '#/components/schemas/TradeContractLink' });
+    expect(schemas.TradeContractLink.required).toEqual(['contractId', 'expectedUpdatedAt']);
+  });
+
   it('validates actual cost-redacted and cost-visible TRD responses without making request prices nullable', () => {
     const doc = new ApiContractController().getOpenApiDocument();
     const compile = (schema: object) => {
@@ -95,6 +115,8 @@ describe('ApiContractController', () => {
       before: source.customerCompanyName, after: correction.customerCompanyName, reason: correction.reason,
     }] }).success).toBe(true);
     const request = { mode: 'direct_active', purchaseCurrencyCode: 'USD', lines: [line] };
+    expect(create.safeParse({ ...request, contractId: source.id, shipmentIds: [source.id] }).success).toBe(true);
+    expect(create.safeParse({ ...request, shipmentIds: [source.id] }).success).toBe(false);
     expect(create.safeParse(request).success).toBe(true);
     for (const purchaseUnitPrice of [null, '10', -1]) {
       expect(create.safeParse({ ...request, lines: [{ ...line, purchaseUnitPrice }] }).success).toBe(false);
@@ -209,6 +231,12 @@ describe('ApiContractController', () => {
     expect(update.parameters).toContainEqual(
       expect.objectContaining({ name: 'Idempotency-Key', required: true }),
     );
+    for (const schema of [doc.components.schemas.PublicCreateCompanyRequest, doc.components.schemas.PublicUpdateCompanyRequest]) {
+      expect(schema.properties.addresses).toMatchObject({
+        type: 'array', items: { additionalProperties: false, required: ['addressType', 'line1', 'city', 'countryCode'],
+          properties: { line2: { type: 'string' }, postalCode: { type: 'string' } } },
+      });
+    }
     expect(doc.components.schemas.PublicUpdateCompanyRequest).toMatchObject({
       minProperties: 1,
     });

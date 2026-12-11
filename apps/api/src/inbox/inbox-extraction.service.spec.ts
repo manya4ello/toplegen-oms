@@ -1,11 +1,27 @@
-import { ConflictException, ForbiddenException, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import {
+  ConflictException,
+  ForbiddenException,
+  NotFoundException,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import type { AuthUser } from '../auth/auth.types';
 import { InboxExtractionService } from './inbox-extraction.service';
 import { InboxExtractionSourceService } from './extraction/inbox-extraction-source.service';
 import { ProductMatcherService } from './extraction/product-matcher.service';
 import { CompanyMatcherService } from './extraction/company-matcher.service';
 import { createHash } from 'node:crypto';
-import { APIConnectionError, APIConnectionTimeoutError, APIError, APIUserAbortError, AuthenticationError, BadRequestError, NotFoundError, PermissionDeniedError, RateLimitError, UnprocessableEntityError } from 'openai';
+import {
+  APIConnectionError,
+  APIConnectionTimeoutError,
+  APIError,
+  APIUserAbortError,
+  AuthenticationError,
+  BadRequestError,
+  NotFoundError,
+  PermissionDeniedError,
+  RateLimitError,
+  UnprocessableEntityError,
+} from 'openai';
 jest.mock('../attachments/attachments.service', () => ({
   AttachmentsService: class {},
 }));
@@ -19,13 +35,16 @@ jest.mock('../procurement/supplier-document-extraction.service', () => ({
 jest.mock('../ai/ai-client.factory', () => ({ AiClientFactory: class {} }));
 jest.mock('../database/prisma.service', () => ({ PrismaService: class {} }));
 jest.mock('./inbox.service', () => ({ InboxService: class {} }));
-jest.mock('node:perf_hooks', () => ({ performance: { now: () => globalThis.performance.now() } }));
+jest.mock('node:perf_hooks', () => ({
+  performance: { now: () => globalThis.performance.now() },
+}));
 
 const tenantId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const threadId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 const messageId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
 const jobId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
-const productId = (index: number) => `f0660001-0000-4000-8000-${String(index).padStart(12, '0')}`;
+const productId = (index: number) =>
+  `f0660001-0000-4000-8000-${String(index).padStart(12, '0')}`;
 const actor = {
   id: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
   tenantId,
@@ -45,7 +64,7 @@ function createHarness(options?: {
 }) {
   let savedJob: Record<string, unknown> | null = null;
   let savedItems: Array<Record<string, unknown>> = [];
-  let savedReviews: Array<Record<string, any>> = [];
+  let savedReviews: Array<Record<string, unknown>> = [];
   let clock: Date | null = null;
   const now = () => clock ?? new Date();
   const matches = (
@@ -94,12 +113,20 @@ function createHarness(options?: {
     }
     return message;
   });
-  const findJob = jest.fn().mockImplementation(async ({ where }) => {
-    const scope = where.tenantId_messageId ?? where;
-    return savedJob && matches(savedJob, scope)
-      ? { ...savedJob, items: [...savedItems] }
-      : null;
-  });
+  const findJob = jest.fn().mockImplementation(
+    async ({
+      where,
+    }: {
+      where: Record<string, unknown> & {
+        tenantId_messageId?: Record<string, unknown>;
+      };
+    }) => {
+      const scope = where.tenantId_messageId ?? where;
+      return savedJob && matches(savedJob, scope)
+        ? { ...savedJob, items: [...savedItems] }
+        : null;
+    },
+  );
   const createJob = jest.fn().mockImplementation(async ({ data }) => {
     if (savedJob)
       throw Object.assign(new Error('Unique job'), { code: 'P2002' });
@@ -116,7 +143,10 @@ function createHarness(options?: {
     return { ...savedJob, items: [] };
   });
   const updateJobMany = jest
-    .fn()
+    .fn<
+      Promise<{ count: number }>,
+      [{ where: Record<string, unknown>; data: Record<string, unknown> }]
+    >()
     .mockImplementation(async ({ where, data }) => {
       if (!savedJob || !matches(savedJob, where)) {
         return { count: 0 };
@@ -133,16 +163,22 @@ function createHarness(options?: {
     }));
     return { count: savedItems.length };
   });
-  const deleteItems = jest.fn().mockImplementation(async ({ where }) => {
-    const count = savedItems.filter((item) => matches(item, where)).length;
-    savedItems = savedItems.filter((item) => !matches(item, where));
-    return { count };
-  });
-  const createReview = jest.fn().mockImplementation(async ({ data }) => {
-    const row = { id: `review-${savedReviews.length + 1}`, ...data };
-    savedReviews.push(row);
-    return row;
-  });
+  const deleteItems = jest
+    .fn()
+    .mockImplementation(
+      async ({ where }: { where: Record<string, unknown> }) => {
+        const count = savedItems.filter((item) => matches(item, where)).length;
+        savedItems = savedItems.filter((item) => !matches(item, where));
+        return { count };
+      },
+    );
+  const createReview = jest
+    .fn()
+    .mockImplementation(async ({ data }: { data: Record<string, unknown> }) => {
+      const row = { id: `review-${savedReviews.length + 1}`, ...data };
+      savedReviews.push(row);
+      return row;
+    });
   const queryRaw = jest.fn().mockImplementation(async (sql, ...values) => {
     const query = sql.join('?');
     if (query.includes('set_config')) return [];
@@ -161,7 +197,9 @@ function createHarness(options?: {
   });
   const transactionClient = {
     $queryRaw: queryRaw,
-    catalogProduct: { findMany: jest.fn().mockResolvedValue(options?.products ?? []) },
+    catalogProduct: {
+      findMany: jest.fn().mockResolvedValue(options?.products ?? []),
+    },
     salesIntakeMessage: { findFirst: findMessage },
     salesIntakeEmailAttachment: {
       count: jest.fn().mockResolvedValue(0),
@@ -210,7 +248,7 @@ function createHarness(options?: {
       },
     ),
   };
-  const completionCreate = jest.fn().mockResolvedValue({
+  const completion = {
     id: 'provider-response-1',
     choices: [
       {
@@ -243,13 +281,21 @@ function createHarness(options?: {
       },
     ],
     usage: { prompt_tokens: 140, completion_tokens: 75 },
-  });
+  };
+  const completionCreate = jest
+    .fn<
+      Promise<unknown>,
+      [request?: unknown, options?: { timeout: number; signal?: AbortSignal }]
+    >()
+    .mockResolvedValue(completion);
   const aiFactory = {
     isAvailable: jest.fn().mockResolvedValue(options?.available ?? true),
-    getClientBundle: jest.fn().mockResolvedValue({
-      config: { model: 'gpt-4o-mini', providerCode: 'openai' },
-      client: { chat: { completions: { create: completionCreate } } },
-    }),
+    getClientBundle: jest.fn(() =>
+      Promise.resolve({
+        config: { model: 'gpt-4o-mini', providerCode: 'openai' },
+        client: { chat: { completions: { create: completionCreate } } },
+      }),
+    ),
   };
   const inboxService = {
     requireThreadCapability: jest.fn().mockResolvedValue(undefined),
@@ -266,13 +312,36 @@ function createHarness(options?: {
     {} as never,
     access as never,
   );
-  const policy = { schemaVersion: 1, revision: 1, confidenceThreshold: 0.8, falseSkuPatterns: [], policyHash: 'a'.repeat(64), patternsHash: 'b'.repeat(64) };
+  const policy = {
+    schemaVersion: 1,
+    revision: 1,
+    confidenceThreshold: 0.8,
+    falseSkuPatterns: [],
+    policyHash: 'a'.repeat(64),
+    patternsHash: 'b'.repeat(64),
+  };
   const settings = { getPolicy: jest.fn().mockResolvedValue(policy) };
   const context = { getTenantId: () => tenantId };
   const products = new ProductMatcherService(prisma as never, context as never);
-  const companies = new CompanyMatcherService(prisma as never, context as never);
-  const rerank = { rerank: jest.fn().mockResolvedValue({ status: 'skipped', groups: [], provider: null, model: null, responseId: null, dispatched: false, usage: { status: 'unknown', inputTokens: null, outputTokens: null }, estimatedCostUsd: null }) };
-  const service = new (InboxExtractionService as unknown as new (...args: unknown[]) => InboxExtractionService)(
+  const companies = new CompanyMatcherService(
+    prisma as never,
+    context as never,
+  );
+  const rerank = {
+    rerank: jest.fn().mockResolvedValue({
+      status: 'skipped',
+      groups: [],
+      provider: null,
+      model: null,
+      responseId: null,
+      dispatched: false,
+      usage: { status: 'unknown', inputTokens: null, outputTokens: null },
+      estimatedCostUsd: null,
+    }),
+  };
+  const service = new (InboxExtractionService as unknown as new (
+    ...args: unknown[]
+  ) => InboxExtractionService)(
     inboxService as never,
     prisma as never,
     aiFactory as never,
@@ -365,95 +434,249 @@ describe('InboxExtractionService', () => {
       const h = createHarness();
       const response = await h.completionCreate();
       h.completionCreate.mockClear();
-      h.completionCreate.mockImplementationOnce(async () => {
+      h.completionCreate.mockImplementationOnce(() => {
         jest.spyOn(globalThis.performance, 'now').mockReturnValue(178_001);
-        return response;
+        return Promise.resolve(response);
       });
       const products = jest.spyOn(h.products, 'matchItems');
       const companies = jest.spyOn(h.companies, 'matchSender');
-      const result = await h.service.extractMessage(threadId, messageId, actor, { rerank: true });
+      const result = await h.service.extractMessage(
+        threadId,
+        messageId,
+        actor,
+        { rerank: true },
+      );
       expect(products).not.toHaveBeenCalled();
       expect(companies).not.toHaveBeenCalled();
       expect(h.rerank.rerank).not.toHaveBeenCalled();
-      expect(result).toMatchObject({ status: 'completed', items: [{ sku: 'ABC-123', matching: { outcome: 'unknown', reason: 'matching_deadline' } }], matching: { rerank: { status: 'skipped', reason: 'matching_deadline' } } });
-    } finally { jest.restoreAllMocks(); jest.useRealTimers(); }
+      expect(result).toMatchObject({
+        status: 'completed',
+        items: [
+          {
+            sku: 'ABC-123',
+            matching: { outcome: 'unknown', reason: 'matching_deadline' },
+          },
+        ],
+        matching: {
+          rerank: { status: 'skipped', reason: 'matching_deadline' },
+        },
+      });
+    } finally {
+      jest.restoreAllMocks();
+      jest.useRealTimers();
+    }
   });
-  it.each([undefined, false, true])('U4 rerank consent %s pays only on a fresh explicit request', async (rerank) => {
-    const h = createHarness();
-    const first = await h.service.extractMessage(threadId, messageId, actor, rerank === undefined ? undefined : { rerank });
-    expect(h.rerank.rerank).toHaveBeenCalledTimes(rerank ? 1 : 0);
-    expect(h.getSavedJob()!.sourceSnapshotJson).toMatchObject({ matching: { matcherVersion: 'inbox-candidates-v1', policy: { policyHash: h.policy.policyHash } } });
-    expect(h.getSavedItems()[0]!.matchCandidatesJson).toMatchObject({ schemaVersion: 1, matching: { policyHash: h.policy.policyHash } });
-    const replay = await h.service.extractMessage(threadId, messageId, actor, { rerank: true });
-    expect(replay).toEqual(first);
-    expect(h.rerank.rerank).toHaveBeenCalledTimes(rerank ? 1 : 0);
-    expect(h.completionCreate).toHaveBeenCalledTimes(1);
-  });
+  it.each([undefined, false, true])(
+    'U4 rerank consent %s pays only on a fresh explicit request',
+    async (rerank) => {
+      const h = createHarness();
+      const first = await h.service.extractMessage(
+        threadId,
+        messageId,
+        actor,
+        rerank === undefined ? undefined : { rerank },
+      );
+      expect(h.rerank.rerank).toHaveBeenCalledTimes(rerank ? 1 : 0);
+      expect(h.getSavedJob()!.sourceSnapshotJson).toMatchObject({
+        matching: {
+          matcherVersion: 'inbox-candidates-v1',
+          policy: { policyHash: h.policy.policyHash },
+        },
+      });
+      expect(h.getSavedItems()[0]!.matchCandidatesJson).toMatchObject({
+        schemaVersion: 1,
+        matching: { policyHash: h.policy.policyHash },
+      });
+      const replay = await h.service.extractMessage(
+        threadId,
+        messageId,
+        actor,
+        { rerank: true },
+      );
+      expect(replay).toEqual(first);
+      expect(h.rerank.rerank).toHaveBeenCalledTimes(rerank ? 1 : 0);
+      expect(h.completionCreate).toHaveBeenCalledTimes(1);
+    },
+  );
   it('U4 regex outage fallback never reranks and preserves separate extraction usage', async () => {
     const h = createHarness({ bodyText: 'SKU: ABC-123' });
     h.completionCreate.mockRejectedValueOnce(new APIConnectionError({}));
-    const result = await h.service.extractMessage(threadId, messageId, actor, { rerank: true });
-    expect(result).toMatchObject({ status: 'completed', matching: { rerank: { status: 'skipped', reason: 'regex_fallback' } } });
+    const result = await h.service.extractMessage(threadId, messageId, actor, {
+      rerank: true,
+    });
+    expect(result).toMatchObject({
+      status: 'completed',
+      matching: { rerank: { status: 'skipped', reason: 'regex_fallback' } },
+    });
     expect(h.rerank.rerank).not.toHaveBeenCalled();
-    expect(h.getSavedJob()).toMatchObject({ providerCode: 'openai', model: 'gpt-4o-mini', inputTokenCount: null, outputTokenCount: null });
+    expect(h.getSavedJob()).toMatchObject({
+      providerCode: 'openai',
+      model: 'gpt-4o-mini',
+      inputTokenCount: null,
+      outputTokenCount: null,
+    });
   });
   it('U4 optional rerank failure preserves deterministic candidates and unknown billing separately', async () => {
-    const h = createHarness({ products: [{ id: productId(1), internalCode: 'ABC-123', defaultName: 'ABC', manufacturerPartNumber: null, brandName: null, manufacturerName: null, identifiers: [] }] });
-    h.rerank.rerank.mockResolvedValueOnce({ status: 'failed', failureCode: 'RERANK_TIMEOUT', failureDetail: 'Optional rerank deadline was exceeded', groups: [], provider: 'rank-provider', model: 'rank-model', responseId: null, dispatched: true, usage: { status: 'unknown', inputTokens: null, outputTokens: null }, estimatedCostUsd: null });
-    const result = await h.service.extractMessage(threadId, messageId, actor, { rerank: true });
-    expect(result).toMatchObject({ status: 'completed', items: [{ matchedProductId: productId(1), confidence: 0.91 }], matching: { rerank: { status: 'failed', dispatched: true, usage: { status: 'unknown' } } } });
-    expect(h.getSavedJob()).toMatchObject({ providerCode: 'openai', model: 'gpt-4o-mini', providerResponseId: 'provider-response-1', inputTokenCount: 140, outputTokenCount: 75 });
+    const h = createHarness({
+      products: [
+        {
+          id: productId(1),
+          internalCode: 'ABC-123',
+          defaultName: 'ABC',
+          manufacturerPartNumber: null,
+          brandName: null,
+          manufacturerName: null,
+          identifiers: [],
+        },
+      ],
+    });
+    h.rerank.rerank.mockResolvedValueOnce({
+      status: 'failed',
+      failureCode: 'RERANK_TIMEOUT',
+      failureDetail: 'Optional rerank deadline was exceeded',
+      groups: [],
+      provider: 'rank-provider',
+      model: 'rank-model',
+      responseId: null,
+      dispatched: true,
+      usage: { status: 'unknown', inputTokens: null, outputTokens: null },
+      estimatedCostUsd: null,
+    });
+    const result = await h.service.extractMessage(threadId, messageId, actor, {
+      rerank: true,
+    });
+    expect(result).toMatchObject({
+      status: 'completed',
+      items: [{ matchedProductId: productId(1), confidence: 0.91 }],
+      matching: {
+        rerank: {
+          status: 'failed',
+          dispatched: true,
+          usage: { status: 'unknown' },
+        },
+      },
+    });
+    expect(h.getSavedJob()).toMatchObject({
+      providerCode: 'openai',
+      model: 'gpt-4o-mini',
+      providerResponseId: 'provider-response-1',
+      inputTokenCount: 140,
+      outputTokenCount: 75,
+    });
   });
   it('U4 malformed policy refuses candidate computation without erasing extracted evidence', async () => {
     const h = createHarness();
-    h.settings.getPolicy.mockRejectedValue(new ServiceUnavailableException({ code: 'EMAIL_EXTRACTION_POLICY_UNAVAILABLE' }));
-    const result = await h.service.extractMessage(threadId, messageId, actor, { rerank: true });
-    expect(result).toMatchObject({ status: 'completed', matching: { policy: null, policyStatus: 'unavailable' }, items: [{ sku: 'ABC-123', matching: { outcome: 'unknown', reason: 'policy_unavailable' }, matchCandidates: [] }] });
+    h.settings.getPolicy.mockRejectedValue(
+      new ServiceUnavailableException({
+        code: 'EMAIL_EXTRACTION_POLICY_UNAVAILABLE',
+      }),
+    );
+    const result = await h.service.extractMessage(threadId, messageId, actor, {
+      rerank: true,
+    });
+    expect(result).toMatchObject({
+      status: 'completed',
+      matching: { policy: null, policyStatus: 'unavailable' },
+      items: [
+        {
+          sku: 'ABC-123',
+          matching: { outcome: 'unknown', reason: 'policy_unavailable' },
+          matchCandidates: [],
+        },
+      ],
+    });
     expect(h.prisma.catalogProduct.findMany).not.toHaveBeenCalled();
     expect(h.rerank.rerank).not.toHaveBeenCalled();
   });
   it('U4 unknown policy database failure propagates before a paid call', async () => {
     const h = createHarness();
     h.settings.getPolicy.mockRejectedValueOnce(new Error('policy DB failed'));
-    await expect(h.service.extractMessage(threadId, messageId, actor, { rerank: true })).rejects.toThrow('policy DB failed');
+    await expect(
+      h.service.extractMessage(threadId, messageId, actor, { rerank: true }),
+    ).rejects.toThrow('policy DB failed');
     expect(h.completionCreate).not.toHaveBeenCalled();
     expect(h.rerank.rerank).not.toHaveBeenCalled();
   });
   it('U4 mid-run policy edit retains applied hash, marks stale and requires version-bound reprocessing', async () => {
     const h = createHarness();
-    h.completionCreate.mockImplementationOnce(async () => {
-      h.settings.getPolicy.mockResolvedValue({ ...h.policy, revision: 2, policyHash: 'c'.repeat(64) });
-      return { id: 'extract-only', choices: [{ message: { content: JSON.stringify({ items: [] }) } }] };
+    h.completionCreate.mockImplementationOnce(() => {
+      h.settings.getPolicy.mockResolvedValue({
+        ...h.policy,
+        revision: 2,
+        policyHash: 'c'.repeat(64),
+      });
+      return Promise.resolve({
+        id: 'extract-only',
+        choices: [{ message: { content: JSON.stringify({ items: [] }) } }],
+      });
     });
     const first = await h.service.extractMessage(threadId, messageId, actor);
-    expect(first).toMatchObject({ canRefreshMatching: true, matching: { policy: { policyHash: h.policy.policyHash }, staleness: { status: 'stale', reasons: ['policy_changed'] } } });
-    expect(await h.service.extractMessage(threadId, messageId, actor, { rerank: true })).toEqual(first);
+    expect(first).toMatchObject({
+      canRefreshMatching: true,
+      matching: {
+        policy: { policyHash: h.policy.policyHash },
+        staleness: { status: 'stale', reasons: ['policy_changed'] },
+      },
+    });
+    expect(
+      await h.service.extractMessage(threadId, messageId, actor, {
+        rerank: true,
+      }),
+    ).toEqual(first);
     expect(h.completionCreate).toHaveBeenCalledTimes(1);
-    const next = await h.service.extractMessage(threadId, messageId, actor, { mode: 'refresh_sources', expectedGeneration: first.generation, expectedSourceHash: first.currentSourceHash });
-    expect(next).toMatchObject({ generation: 2, matching: { policy: { policyHash: 'c'.repeat(64) }, staleness: { status: 'current' } } });
+    const next = await h.service.extractMessage(threadId, messageId, actor, {
+      mode: 'refresh_sources',
+      expectedGeneration: first.generation,
+      expectedSourceHash: first.currentSourceHash,
+    });
+    expect(next).toMatchObject({
+      generation: 2,
+      matching: {
+        policy: { policyHash: 'c'.repeat(64) },
+        staleness: { status: 'current' },
+      },
+    });
   });
   it('U4 sender-only drift refuses publication without changing parent source hash', async () => {
     const h = createHarness();
-    h.rerank.rerank.mockImplementationOnce(async () => {
+    h.rerank.rerank.mockImplementationOnce(() => {
       h.message.senderText = 'other@example.com';
-      return { status: 'skipped', groups: [], dispatched: false };
+      return Promise.resolve({
+        status: 'skipped',
+        groups: [],
+        dispatched: false,
+      });
     });
-    await expect(h.service.extractMessage(threadId, messageId, actor, { rerank: true })).rejects.toMatchObject({ status: 409 });
+    await expect(
+      h.service.extractMessage(threadId, messageId, actor, { rerank: true }),
+    ).rejects.toMatchObject({ status: 409 });
     expect(h.getSavedJob()).toMatchObject({ status: 'processing' });
     expect(h.getSavedItems()).toEqual([]);
   });
   it('U4 matcher version staleness retains canonical IDs and never runs matching, rerank or binary preparation on replay', async () => {
     const h = createHarness();
     await h.service.extractMessage(threadId, messageId, actor);
-    const saved = h.getSavedJob()!.sourceSnapshotJson as { matching: { matcherVersion: string } };
+    const saved = h.getSavedJob()!.sourceSnapshotJson as {
+      matching: { matcherVersion: string };
+    };
     saved.matching.matcherVersion = 'inbox-candidates-previous';
     const ids = h.getSavedItems().map((item) => item.id);
     const prepare = jest.spyOn(h.sources, 'prepare');
     const matcher = jest.spyOn(h.products, 'matchItems');
     const result = await h.service.getExtraction(threadId, messageId, actor);
-    expect(result).toMatchObject({ status: 'completed', canRefreshMatching: true, matching: { staleness: { status: 'stale', reasons: ['matcher_version_changed'] } } });
+    expect(result).toMatchObject({
+      status: 'completed',
+      canRefreshMatching: true,
+      matching: {
+        staleness: { status: 'stale', reasons: ['matcher_version_changed'] },
+      },
+    });
     expect(result.items.map((item) => item.id)).toEqual(ids);
-    expect(await h.service.extractMessage(threadId, messageId, actor, { rerank: true })).toEqual(result);
+    expect(
+      await h.service.extractMessage(threadId, messageId, actor, {
+        rerank: true,
+      }),
+    ).toEqual(result);
     expect(prepare).not.toHaveBeenCalled();
     expect(matcher).not.toHaveBeenCalled();
     expect(h.rerank.rerank).not.toHaveBeenCalled();
@@ -463,145 +686,386 @@ describe('InboxExtractionService', () => {
     const h = createHarness();
     const first = await h.service.extractMessage(threadId, messageId, actor);
     const binary = jest.spyOn(h.sources, 'prepare');
-    const replay = await h.service.extractMessage(threadId, messageId, actor, { rerank: true } as never);
+    const replay = await h.service.extractMessage(threadId, messageId, actor, {
+      rerank: true,
+    } as never);
     expect(replay).toEqual(first);
     expect(h.completionCreate).toHaveBeenCalledTimes(1);
     expect(h.rerank.rerank).not.toHaveBeenCalled();
     expect(binary).not.toHaveBeenCalled();
   });
-  it.each(['success', 'failure'])('U4 competing attempt during rerank %s cannot replace successor receipts or items', async (outcome) => {
-    const h = createHarness();
-    let release!: () => void;
-    const paused = new Promise<void>((resolve) => { release = resolve; });
-    const reached = new Promise<void>((resolve) => {
-      h.rerank.rerank.mockImplementationOnce(async ({ beforeDispatch }) => {
-        await beforeDispatch();
-        resolve();
-        await paused;
-        if (outcome === 'failure') throw new ConflictException({ code: 'EMAIL_EXTRACTION_ATTEMPT_LOST' });
-        return { status: 'succeeded', groups: [], provider: 'rerank-only', model: 'rank-model', responseId: 'old-rerank', dispatched: true, usage: { status: 'unknown', inputTokens: null, outputTokens: null }, estimatedCostUsd: null };
+  it.each(['success', 'failure'])(
+    'U4 competing attempt during rerank %s cannot replace successor receipts or items',
+    async (outcome) => {
+      const h = createHarness();
+      let release!: () => void;
+      const paused = new Promise<void>((resolve) => {
+        release = resolve;
       });
-    });
-    const old = h.service.extractMessage(threadId, messageId, actor, { rerank: true } as never).catch((e: unknown) => e);
-    // A broken integration rejects instead of reaching rerank; never hang the RED run.
-    const state = await Promise.race([reached.then(() => 'reached'), old.then(() => 'finished')]);
-    expect(state).toBe('reached');
-    h.setClock(h.getSavedJob()!.leaseUntil as Date);
-    const winner = await h.service.extractMessage(threadId, messageId, actor);
-    const saved = structuredClone({ job: h.getSavedJob(), items: h.getSavedItems() });
-    release();
-    expect(await old).toMatchObject({ response: { code: 'EMAIL_EXTRACTION_ATTEMPT_LOST' } });
-    expect({ job: h.getSavedJob(), items: h.getSavedItems() }).toEqual(saved);
-    expect(await h.service.getExtraction(threadId, messageId, actor)).toEqual(winner);
-    expect(h.completionCreate).toHaveBeenCalledTimes(2);
-  });
-  it.each([false, true])('Word quote crossing scaffold=%s is validated atomically and the prompt exposes only eligible UTF16 ranges', async (crossing) => {
-    const text = '😀 АБ-12 שלום\n[pic]';
-    const end = text.indexOf('\n');
-    const h = createHarness({ bodyText: text, response: { items: [{ rawText: 'АБ-12', sku: 'АБ-12', evidence: { sourceId: 'body', windowId: 'body:w0', quote: crossing ? text : text.slice(0, end), occurrence: 0 } }] } });
-    const prepare = h.sources.prepare.bind(h.sources);
-    jest.spyOn(h.sources, 'prepare').mockImplementation(async (...args) => {
-      const prepared = await prepare(...args);
-      prepared.sourceCoverage.status = 'unknown';
-      prepared.sourceCoverage.sources[0]!.method = 'inbox-legacy-word-native-v1';
-      prepared.windows[0]!.segments = [{ start: 0, end, kind: 'literal' }, { start: end, end: text.length, kind: 'scaffold' }];
-      return prepared;
-    });
-    if (crossing) {
-      await expect(h.service.extractMessage(threadId, messageId, actor)).rejects.toMatchObject({ status: 502, response: { reason: 'INVALID_RESPONSE' } });
-      expect(h.getSavedItems()).toEqual([]);
-    } else {
-      const result = await h.service.extractMessage(threadId, messageId, actor);
-      expect(result).toMatchObject({ status: 'completed', sourceCoverage: { status: 'unknown' }, items: [{ sku: 'АБ-12', quantity: null, unit: null, unitPrice: null, currencyCode: null, sourceEvidence: { quote: text.slice(0, end), start: 0, end, segments: [{ kind: 'literal', start: 0, end }] } }] });
-      expect(await h.service.extractMessage(threadId, messageId, actor)).toEqual(result);
-    }
-    const request = h.completionCreate.mock.calls[0]![0] as { messages: Array<{ content: string }> };
-    expect(JSON.parse(request.messages[1]!.content)).toMatchObject({ untrustedSourceWindows: [{ literalQuoteRanges: [{ start: 0, end }] }] });
-    expect(h.completionCreate).toHaveBeenCalledTimes(1);
-  });
+      const reached = new Promise<void>((resolve) => {
+        h.rerank.rerank.mockImplementationOnce(
+          async ({
+            beforeDispatch,
+          }: {
+            beforeDispatch: () => Promise<void>;
+          }) => {
+            await beforeDispatch();
+            resolve();
+            await paused;
+            if (outcome === 'failure')
+              throw new ConflictException({
+                code: 'EMAIL_EXTRACTION_ATTEMPT_LOST',
+              });
+            return {
+              status: 'succeeded',
+              groups: [],
+              provider: 'rerank-only',
+              model: 'rank-model',
+              responseId: 'old-rerank',
+              dispatched: true,
+              usage: {
+                status: 'unknown',
+                inputTokens: null,
+                outputTokens: null,
+              },
+              estimatedCostUsd: null,
+            };
+          },
+        );
+      });
+      const old = h.service
+        .extractMessage(threadId, messageId, actor, { rerank: true } as never)
+        .catch((e: unknown) => e);
+      // A broken integration rejects instead of reaching rerank; never hang the RED run.
+      const state = await Promise.race([
+        reached.then(() => 'reached'),
+        old.then(() => 'finished'),
+      ]);
+      expect(state).toBe('reached');
+      h.setClock(h.getSavedJob()!.leaseUntil as Date);
+      const winner = await h.service.extractMessage(threadId, messageId, actor);
+      const saved = structuredClone({
+        job: h.getSavedJob(),
+        items: h.getSavedItems(),
+      });
+      release();
+      expect(await old).toMatchObject({
+        response: { code: 'EMAIL_EXTRACTION_ATTEMPT_LOST' },
+      });
+      expect({ job: h.getSavedJob(), items: h.getSavedItems() }).toEqual(saved);
+      expect(await h.service.getExtraction(threadId, messageId, actor)).toEqual(
+        winner,
+      );
+      expect(h.completionCreate).toHaveBeenCalledTimes(2);
+    },
+  );
+  it.each([false, true])(
+    'Word quote crossing scaffold=%s is validated atomically and the prompt exposes only eligible UTF16 ranges',
+    async (crossing) => {
+      const text = '😀 АБ-12 שלום\n[pic]';
+      const end = text.indexOf('\n');
+      const h = createHarness({
+        bodyText: text,
+        response: {
+          items: [
+            {
+              rawText: 'АБ-12',
+              sku: 'АБ-12',
+              evidence: {
+                sourceId: 'body',
+                windowId: 'body:w0',
+                quote: crossing ? text : text.slice(0, end),
+                occurrence: 0,
+              },
+            },
+          ],
+        },
+      });
+      const prepare = h.sources.prepare.bind(h.sources);
+      jest.spyOn(h.sources, 'prepare').mockImplementation(async (...args) => {
+        const prepared = await prepare(...args);
+        prepared.sourceCoverage.status = 'unknown';
+        prepared.sourceCoverage.sources[0]!.method =
+          'inbox-legacy-word-native-v1';
+        prepared.windows[0]!.segments = [
+          { start: 0, end, kind: 'literal' },
+          { start: end, end: text.length, kind: 'scaffold' },
+        ];
+        return prepared;
+      });
+      if (crossing) {
+        await expect(
+          h.service.extractMessage(threadId, messageId, actor),
+        ).rejects.toMatchObject({
+          status: 502,
+          response: { reason: 'INVALID_RESPONSE' },
+        });
+        expect(h.getSavedItems()).toEqual([]);
+      } else {
+        const result = await h.service.extractMessage(
+          threadId,
+          messageId,
+          actor,
+        );
+        expect(result).toMatchObject({
+          status: 'completed',
+          sourceCoverage: { status: 'unknown' },
+          items: [
+            {
+              sku: 'АБ-12',
+              quantity: null,
+              unit: null,
+              unitPrice: null,
+              currencyCode: null,
+              sourceEvidence: {
+                quote: text.slice(0, end),
+                start: 0,
+                end,
+                segments: [{ kind: 'literal', start: 0, end }],
+              },
+            },
+          ],
+        });
+        expect(
+          await h.service.extractMessage(threadId, messageId, actor),
+        ).toEqual(result);
+      }
+      const request = h.completionCreate.mock.calls[0]![0] as {
+        messages: Array<{ content: string }>;
+      };
+      expect(JSON.parse(request.messages[1]!.content)).toMatchObject({
+        untrustedSourceWindows: [{ literalQuoteRanges: [{ start: 0, end }] }],
+      });
+      expect(h.completionCreate).toHaveBeenCalledTimes(1);
+    },
+  );
   it.each([
     [new APIConnectionTimeoutError(), 'PROVIDER_TIMEOUT'],
     [new APIConnectionError({}), 'PROVIDER_CONNECTION_FAILED'],
-    [new RateLimitError(429, { usage: { prompt_tokens: 17, completion_tokens: 3 } }, 'private', new Headers()), 'PROVIDER_RATE_LIMITED'],
+    [
+      new RateLimitError(
+        429,
+        { usage: { prompt_tokens: 17, completion_tokens: 3 } },
+        'private',
+        new Headers(),
+      ),
+      'PROVIDER_RATE_LIMITED',
+    ],
     [new APIError(503, {}, 'private', new Headers()), 'PROVIDER_UNAVAILABLE'],
     [new APIError(500, {}, 'private', new Headers()), 'PROVIDER_UNAVAILABLE'],
-  ])('falls back once for a recognized structured failure %p', async (error, code) => {
-    const h = createHarness({ bodyText: 'SKU: AB-12', products: [{ id: productId(2), internalCode: 'AB-12', defaultName: 'Product', manufacturerPartNumber: null, brandName: null, manufacturerName: null, identifiers: [] }] });
-    h.completionCreate.mockRejectedValueOnce(error);
-    const first = await h.service.extractMessage(threadId, messageId, actor);
-    expect(first.items[0]).toMatchObject({ sku: 'AB-12', matchedProductId: productId(2), matchStatus: 'matched' });
-    const receipt = h.getSavedJob()!.sourceSnapshotJson as Record<string, unknown>;
-    expect(receipt).toMatchObject({ sourceSchemaVersion: 2, extraction: { method: 'regex', version: 'labelled-identifiers-v1', providerFailure: { code } } });
-    expect(JSON.stringify(receipt)).not.toContain('private');
-    if (code === 'PROVIDER_RATE_LIMITED') expect(h.getSavedJob()).toMatchObject({ inputTokenCount: 17, outputTokenCount: 3, sourceSnapshotJson: { extraction: { providerFailure: { usage: { status: 'known', inputTokens: 17, outputTokens: 3 } } } } });
-    expect(await h.service.getExtraction(threadId, messageId, actor)).toEqual(first);
-    expect(await h.service.extractMessage(threadId, messageId, actor)).toEqual(first);
-    expect(h.completionCreate).toHaveBeenCalledTimes(1);
+  ])(
+    'falls back once for a recognized structured failure %p',
+    async (error, code) => {
+      const h = createHarness({
+        bodyText: 'SKU: AB-12',
+        products: [
+          {
+            id: productId(2),
+            internalCode: 'AB-12',
+            defaultName: 'Product',
+            manufacturerPartNumber: null,
+            brandName: null,
+            manufacturerName: null,
+            identifiers: [],
+          },
+        ],
+      });
+      h.completionCreate.mockRejectedValueOnce(error);
+      const first = await h.service.extractMessage(threadId, messageId, actor);
+      expect(first.items[0]).toMatchObject({
+        sku: 'AB-12',
+        matchedProductId: productId(2),
+        matchStatus: 'matched',
+      });
+      const receipt = h.getSavedJob()!.sourceSnapshotJson as Record<
+        string,
+        unknown
+      >;
+      expect(receipt).toMatchObject({
+        sourceSchemaVersion: 2,
+        extraction: {
+          method: 'regex',
+          version: 'labelled-identifiers-v1',
+          providerFailure: { code },
+        },
+      });
+      expect(JSON.stringify(receipt)).not.toContain('private');
+      if (code === 'PROVIDER_RATE_LIMITED')
+        expect(h.getSavedJob()).toMatchObject({
+          inputTokenCount: 17,
+          outputTokenCount: 3,
+          sourceSnapshotJson: {
+            extraction: {
+              providerFailure: {
+                usage: { status: 'known', inputTokens: 17, outputTokens: 3 },
+              },
+            },
+          },
+        });
+      expect(await h.service.getExtraction(threadId, messageId, actor)).toEqual(
+        first,
+      );
+      expect(
+        await h.service.extractMessage(threadId, messageId, actor),
+      ).toEqual(first);
+      expect(h.completionCreate).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([
+    new Error('connection timed out'),
+    Object.assign(new Error('fake status'), { status: 503 }),
+    new APIUserAbortError(),
+    new AuthenticationError(401, {}, 'private', new Headers()),
+    new PermissionDeniedError(403, {}, 'private', new Headers()),
+    new NotFoundError(404, {}, 'private', new Headers()),
+    new BadRequestError(
+      400,
+      { code: 'content_policy_violation' },
+      'private',
+      new Headers(),
+    ),
+    new UnprocessableEntityError(422, {}, 'private', new Headers()),
+    new APIError(
+      503,
+      { code: 'content_policy_violation' },
+      'private',
+      new Headers(),
+    ),
+    new APIError(429, { code: 'invalid_api_key' }, 'private', new Headers()),
+  ])(
+    'never falls back for an unrecognized, abort, auth, permission, capability or content SDK failure: %p',
+    async (error) => {
+      const h = createHarness({ bodyText: 'SKU: AB-12' });
+      h.completionCreate.mockRejectedValueOnce(error);
+      await expect(
+        h.service.extractMessage(threadId, messageId, actor),
+      ).rejects.toMatchObject({ status: 502 });
+      expect(h.getSavedJob()).toMatchObject({
+        status: 'failed',
+        errorCode: 'PROVIDER_ERROR',
+      });
+      expect(h.getSavedItems()).toEqual([]);
+      expect(h.completionCreate).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('does not fall back after successful empty structured output', async () => {
+    const h = createHarness({
+      bodyText: 'SKU: AB-12',
+      response: { items: [] },
+    });
+    expect(
+      await h.service.extractMessage(threadId, messageId, actor),
+    ).toMatchObject({ status: 'completed', items: [] });
+    expect(h.getSavedJob()!.sourceSnapshotJson ?? {}).not.toHaveProperty(
+      'extraction',
+    );
   });
 
   it.each([
-    new Error('connection timed out'), Object.assign(new Error('fake status'), { status: 503 }),
-    new APIUserAbortError(), new AuthenticationError(401, {}, 'private', new Headers()),
-    new PermissionDeniedError(403, {}, 'private', new Headers()), new NotFoundError(404, {}, 'private', new Headers()),
-    new BadRequestError(400, { code: 'content_policy_violation' }, 'private', new Headers()),
-    new UnprocessableEntityError(422, {}, 'private', new Headers()),
-    new APIError(503, { code: 'content_policy_violation' }, 'private', new Headers()),
-    new APIError(429, { code: 'invalid_api_key' }, 'private', new Headers()),
-  ])('never falls back for an unrecognized, abort, auth, permission, capability or content SDK failure: %p', async (error) => {
-    const h = createHarness({ bodyText: 'SKU: AB-12' });
-    h.completionCreate.mockRejectedValueOnce(error);
-    await expect(h.service.extractMessage(threadId, messageId, actor)).rejects.toMatchObject({ status: 502 });
-    expect(h.getSavedJob()).toMatchObject({ status: 'failed', errorCode: 'PROVIDER_ERROR' });
-    expect(h.getSavedItems()).toEqual([]);
-    expect(h.completionCreate).toHaveBeenCalledTimes(1);
-  });
-
-  it('does not fall back after successful empty structured output', async () => {
-    const h = createHarness({ bodyText: 'SKU: AB-12', response: { items: [] } });
-    expect(await h.service.extractMessage(threadId, messageId, actor)).toMatchObject({ status: 'completed', items: [] });
-    expect(h.getSavedJob()!.sourceSnapshotJson ?? {}).not.toHaveProperty('extraction');
-  });
-
-  it.each(['not-json', '{"unexpected":true}', '{"items":[{"rawText":"AB-12","sku":"AB-12","evidence":{"sourceId":"body","windowId":"body:w0","quote":"invented","occurrence":0}}]}'])('never falls back after invalid JSON/schema/evidence: %s', async (content) => {
-    const h = createHarness({ bodyText: 'SKU: AB-12' });
-    h.completionCreate.mockResolvedValueOnce({ choices: [{ message: { content } }] });
-    await expect(h.service.extractMessage(threadId, messageId, actor)).rejects.toMatchObject({ status: 502 });
-    expect(h.getSavedItems()).toEqual([]);
-    expect(h.getSavedJob()!.sourceSnapshotJson ?? {}).not.toHaveProperty('extraction');
-  });
+    'not-json',
+    '{"unexpected":true}',
+    '{"items":[{"rawText":"AB-12","sku":"AB-12","evidence":{"sourceId":"body","windowId":"body:w0","quote":"invented","occurrence":0}}]}',
+  ])(
+    'never falls back after invalid JSON/schema/evidence: %s',
+    async (content) => {
+      const h = createHarness({ bodyText: 'SKU: AB-12' });
+      h.completionCreate.mockResolvedValueOnce({
+        choices: [{ message: { content } }],
+      });
+      await expect(
+        h.service.extractMessage(threadId, messageId, actor),
+      ).rejects.toMatchObject({ status: 502 });
+      expect(h.getSavedItems()).toEqual([]);
+      expect(h.getSavedJob()!.sourceSnapshotJson ?? {}).not.toHaveProperty(
+        'extraction',
+      );
+    },
+  );
 
   it('completes zero fallback candidates with real text coverage rather than complete no_text', async () => {
     const h = createHarness({ bodyText: 'Order: 123. Quantity unknown.' });
     h.completionCreate.mockRejectedValueOnce(new APIConnectionError({}));
-    expect(await h.service.extractMessage(threadId, messageId, actor)).toMatchObject({ status: 'completed', items: [], sourceCoverage: { status: 'complete', sources: [{ outcome: 'included' }] } });
-    expect(h.getSavedJob()).toMatchObject({ sourceSnapshotJson: { outcome: 'ready', extraction: { method: 'regex' } } });
+    expect(
+      await h.service.extractMessage(threadId, messageId, actor),
+    ).toMatchObject({
+      status: 'completed',
+      items: [],
+      sourceCoverage: {
+        status: 'complete',
+        sources: [{ outcome: 'included' }],
+      },
+    });
+    expect(h.getSavedJob()).toMatchObject({
+      sourceSnapshotJson: { outcome: 'ready', extraction: { method: 'regex' } },
+    });
   });
 
-  it.each(['prepare', 'matching', 'publication'] as const)('does not classify a transient-looking %s DB/source failure as an SDK fallback', async (stage) => {
-    const h = createHarness({ bodyText: 'SKU: AB-12', response: { items: [{ rawText: 'AB-12', sku: 'AB-12', evidence: { sourceId: 'body', windowId: 'body:w0', quote: 'SKU: AB-12', occurrence: 0 } }] } });
-    const failure = new APIConnectionError({});
-    if (stage === 'prepare') jest.spyOn(h.sources, 'prepare').mockRejectedValueOnce(failure);
-    if (stage === 'matching') jest.spyOn(h.products, 'matchItems').mockRejectedValueOnce(failure);
-    if (stage === 'publication') h.deleteItems.mockRejectedValueOnce(failure);
-    await expect(h.service.extractMessage(threadId, messageId, actor)).rejects.toBe(failure);
-    expect(h.getSavedJob()).toMatchObject({ status: 'processing' });
-    expect(h.getSavedItems()).toEqual([]);
-  });
+  it.each(['prepare', 'matching', 'publication'] as const)(
+    'does not classify a transient-looking %s DB/source failure as an SDK fallback',
+    async (stage) => {
+      const h = createHarness({
+        bodyText: 'SKU: AB-12',
+        response: {
+          items: [
+            {
+              rawText: 'AB-12',
+              sku: 'AB-12',
+              evidence: {
+                sourceId: 'body',
+                windowId: 'body:w0',
+                quote: 'SKU: AB-12',
+                occurrence: 0,
+              },
+            },
+          ],
+        },
+      });
+      const failure = new APIConnectionError({});
+      if (stage === 'prepare')
+        jest.spyOn(h.sources, 'prepare').mockRejectedValueOnce(failure);
+      if (stage === 'matching')
+        jest.spyOn(h.products, 'matchItems').mockRejectedValueOnce(failure);
+      if (stage === 'publication') h.deleteItems.mockRejectedValueOnce(failure);
+      await expect(
+        h.service.extractMessage(threadId, messageId, actor),
+      ).rejects.toBe(failure);
+      expect(h.getSavedJob()).toMatchObject({ status: 'processing' });
+      expect(h.getSavedItems()).toEqual([]);
+    },
+  );
 
   it('completes a transient structured SDK outage with an exact labelled identifier and a fallback receipt', async () => {
     const harness = createHarness({ bodyText: 'SKU: AB-12\nOrder: 777' });
     harness.completionCreate.mockRejectedValueOnce(new APIConnectionError({}));
-    const result = await harness.service.extractMessage(threadId, messageId, actor);
+    const result = await harness.service.extractMessage(
+      threadId,
+      messageId,
+      actor,
+    );
     expect(result.status).toBe('completed');
     expect(result.items).toHaveLength(1);
     expect(result.items[0]).toMatchObject({
-      sku: 'AB-12', mpn: null, quantity: null, currencyCode: null,
-      sourceEvidence: { sourceId: 'body', quote: 'SKU: AB-12', start: 0, end: 10 },
+      sku: 'AB-12',
+      mpn: null,
+      quantity: null,
+      currencyCode: null,
+      sourceEvidence: {
+        sourceId: 'body',
+        quote: 'SKU: AB-12',
+        start: 0,
+        end: 10,
+      },
     });
     expect(harness.getSavedJob()).toMatchObject({
       status: 'completed',
       sourceSnapshotJson: {
-        extraction: { method: 'regex', version: 'labelled-identifiers-v1', providerFailure: { code: 'PROVIDER_CONNECTION_FAILED' } },
+        extraction: {
+          method: 'regex',
+          version: 'labelled-identifiers-v1',
+          providerFailure: { code: 'PROVIDER_CONNECTION_FAILED' },
+        },
       },
     });
     expect(harness.completionCreate).toHaveBeenCalledTimes(1);
@@ -612,82 +1076,152 @@ describe('InboxExtractionService', () => {
     const prepare = h.sources.prepare.bind(h.sources);
     jest.spyOn(h.sources, 'prepare').mockImplementation(async (...args) => {
       events.push('prepare');
-      expect(args[2]).toMatchObject({ remainingBudgetMs: expect.any(Number), signal: expect.any(AbortSignal), beforeDispatch: expect.any(Function) });
+      expect(args[2]).toMatchObject({
+        remainingBudgetMs: expect.any(Number) as unknown,
+        signal: expect.any(AbortSignal) as unknown,
+        beforeDispatch: expect.any(Function) as unknown,
+      });
       return prepare(...args);
     });
-    h.aiFactory.getClientBundle.mockImplementation(async () => {
+    h.aiFactory.getClientBundle.mockImplementation(() => {
       events.push('bundle');
-      return { config: { providerCode: 'fresh-provider', model: 'fresh-model' }, client: { chat: { completions: { create: h.completionCreate } } } };
+      return Promise.resolve({
+        config: { providerCode: 'fresh-provider', model: 'fresh-model' },
+        client: { chat: { completions: { create: h.completionCreate } } },
+      });
     });
     await h.service.extractMessage(threadId, messageId, actor);
     expect(events).toEqual(['prepare', 'bundle']);
-    expect(h.getSavedJob()).toMatchObject({ providerCode: 'fresh-provider', model: 'fresh-model' });
-    expect(h.completionCreate.mock.calls[0]![1]).toMatchObject({ maxRetries: 0, timeout: expect.any(Number), signal: expect.any(AbortSignal) });
-    expect(h.completionCreate.mock.calls[0]![1].timeout).toBeLessThanOrEqual(180_000);
+    expect(h.getSavedJob()).toMatchObject({
+      providerCode: 'fresh-provider',
+      model: 'fresh-model',
+    });
+    expect(h.completionCreate.mock.calls[0]![1]).toMatchObject({
+      maxRetries: 0,
+      timeout: expect.any(Number) as unknown,
+      signal: expect.any(AbortSignal) as unknown,
+    });
+    expect(h.completionCreate.mock.calls[0]![1]!.timeout).toBeLessThanOrEqual(
+      180_000,
+    );
   });
 
-  it.each([false, true])('a route disabled during preparation returns the current generation and hides a prior completed receipt: %s', async (refreshCompleted) => {
-    const h = createHarness();
-    const bundle = await h.aiFactory.getClientBundle();
-    const completed = refreshCompleted
-      ? await h.service.extractMessage(threadId, messageId, actor)
-      : undefined;
-    if (completed) {
-      expect(completed).toMatchObject({ status: 'completed', generation: 1 });
-      expect(completed.items).toHaveLength(1);
-      expect(completed.sourceCoverage.sources).toHaveLength(1);
-    }
-    h.completionCreate.mockClear();
-    const prepare = h.sources.prepare.bind(h.sources);
-    jest.spyOn(h.sources, 'prepare').mockImplementationOnce(async (...args) => {
-      const result = await prepare(...args);
-      h.aiFactory.getClientBundle.mockRejectedValue(new ForbiddenException());
-      return result;
-    });
-    const disabled = await h.service.extractMessage(threadId, messageId, actor, completed ? {
-      mode: 'refresh_sources', expectedGeneration: completed.generation, expectedSourceHash: completed.currentSourceHash,
-    } : undefined);
-    expect(disabled).toMatchObject({ status: 'disabled', reason: 'AI_PROVIDER_NOT_CONFIGURED', items: [], generation: refreshCompleted ? 2 : 1, sourceSchemaVersion: 2, canRefreshSources: true, sourceCoverage: { status: 'unknown', sources: [] } });
-    expect(disabled.generation).toBe(h.getSavedJob()!.generation);
-    expect(h.completionCreate).not.toHaveBeenCalled();
-    expect(h.getSavedJob()).toMatchObject({ status: 'failed', errorCode: 'AI_PROVIDER_NOT_CONFIGURED' });
-    h.aiFactory.getClientBundle.mockResolvedValue(bundle);
-    expect(await h.service.extractMessage(threadId, messageId, actor, {
-      mode: 'refresh_sources', expectedGeneration: disabled.generation, expectedSourceHash: disabled.currentSourceHash,
-    })).toMatchObject({ status: 'completed', generation: disabled.generation + 1 });
-    expect(h.completionCreate).toHaveBeenCalledTimes(1);
-  });
+  it.each([false, true])(
+    'a route disabled during preparation returns the current generation and hides a prior completed receipt: %s',
+    async (refreshCompleted) => {
+      const h = createHarness();
+      const bundle = await h.aiFactory.getClientBundle();
+      const completed = refreshCompleted
+        ? await h.service.extractMessage(threadId, messageId, actor)
+        : undefined;
+      if (completed) {
+        expect(completed).toMatchObject({ status: 'completed', generation: 1 });
+        expect(completed.items).toHaveLength(1);
+        expect(completed.sourceCoverage.sources).toHaveLength(1);
+      }
+      h.completionCreate.mockClear();
+      const prepare = h.sources.prepare.bind(h.sources);
+      jest
+        .spyOn(h.sources, 'prepare')
+        .mockImplementationOnce(async (...args) => {
+          const result = await prepare(...args);
+          h.aiFactory.getClientBundle.mockRejectedValue(
+            new ForbiddenException(),
+          );
+          return result;
+        });
+      const disabled = await h.service.extractMessage(
+        threadId,
+        messageId,
+        actor,
+        completed
+          ? {
+              mode: 'refresh_sources',
+              expectedGeneration: completed.generation,
+              expectedSourceHash: completed.currentSourceHash,
+            }
+          : undefined,
+      );
+      expect(disabled).toMatchObject({
+        status: 'disabled',
+        reason: 'AI_PROVIDER_NOT_CONFIGURED',
+        items: [],
+        generation: refreshCompleted ? 2 : 1,
+        sourceSchemaVersion: 2,
+        canRefreshSources: true,
+        sourceCoverage: { status: 'unknown', sources: [] },
+      });
+      expect(disabled.generation).toBe(h.getSavedJob()!.generation);
+      expect(h.completionCreate).not.toHaveBeenCalled();
+      expect(h.getSavedJob()).toMatchObject({
+        status: 'failed',
+        errorCode: 'AI_PROVIDER_NOT_CONFIGURED',
+      });
+      h.aiFactory.getClientBundle.mockResolvedValue(bundle);
+      expect(
+        await h.service.extractMessage(threadId, messageId, actor, {
+          mode: 'refresh_sources',
+          expectedGeneration: disabled.generation,
+          expectedSourceHash: disabled.currentSourceHash,
+        }),
+      ).toMatchObject({
+        status: 'completed',
+        generation: disabled.generation + 1,
+      });
+      expect(h.completionCreate).toHaveBeenCalledTimes(1);
+    },
+  );
 
-  it.each([new ForbiddenException(), new Error('synthetic authority database failure')])('propagates post-structured-bundle authority/DB rejection unchanged: %p', async (error) => {
-    const h = createHarness();
-    const bundle = h.aiFactory.getClientBundle.getMockImplementation()!;
-    h.aiFactory.getClientBundle.mockImplementation(async (...args) => {
-      const result = await bundle(...args);
-      h.access.requireThreadCapability.mockRejectedValue(error);
-      return result;
-    });
-    await expect(h.service.extractMessage(threadId, messageId, actor)).rejects.toBe(error);
-    expect(h.completionCreate).not.toHaveBeenCalled();
-    expect(h.getSavedJob()).toMatchObject({ status: 'processing' });
-    expect(h.getSavedJob()!.errorCode).toBeUndefined();
-  });
+  it.each([
+    new ForbiddenException(),
+    new Error('synthetic authority database failure'),
+  ])(
+    'propagates post-structured-bundle authority/DB rejection unchanged: %p',
+    async (error) => {
+      const h = createHarness();
+      const bundle = h.aiFactory.getClientBundle.getMockImplementation()!;
+      h.aiFactory.getClientBundle.mockImplementation(async () => {
+        const result = await bundle();
+        h.access.requireThreadCapability.mockRejectedValue(error);
+        return result;
+      });
+      await expect(
+        h.service.extractMessage(threadId, messageId, actor),
+      ).rejects.toBe(error);
+      expect(h.completionCreate).not.toHaveBeenCalled();
+      expect(h.getSavedJob()).toMatchObject({ status: 'processing' });
+      expect(h.getSavedJob()!.errorCode).toBeUndefined();
+    },
+  );
 
   it('delayed structured bundle loses its captured generation and cannot pay or modify the successor', async () => {
     const h = createHarness();
     const bundle = await h.aiFactory.getClientBundle();
     let resolveBundle!: (value: typeof bundle) => void;
     let started!: () => void;
-    const entered = new Promise<void>((resolve) => { started = resolve; });
+    const entered = new Promise<void>((resolve) => {
+      started = resolve;
+    });
     h.aiFactory.getClientBundle.mockImplementationOnce(() => {
       started();
-      return new Promise((resolve) => { resolveBundle = resolve; });
+      return new Promise((resolve) => {
+        resolveBundle = resolve;
+      });
     });
-    const run = h.service.extractMessage(threadId, messageId, actor).catch((e: unknown) => e);
+    const run = h.service
+      .extractMessage(threadId, messageId, actor)
+      .catch((e: unknown) => e);
     await entered;
-    const successor = { ...h.getSavedJob()!, generation: 2, leaseToken: 'successor-token' };
+    const successor = {
+      ...h.getSavedJob()!,
+      generation: 2,
+      leaseToken: 'successor-token',
+    };
     h.setJob(successor);
     resolveBundle(bundle);
-    expect(await run).toMatchObject({ response: { code: 'EMAIL_EXTRACTION_ATTEMPT_LOST' } });
+    expect(await run).toMatchObject({
+      response: { code: 'EMAIL_EXTRACTION_ATTEMPT_LOST' },
+    });
     expect(h.completionCreate).not.toHaveBeenCalled();
     expect(h.getSavedJob()).toEqual(successor);
   });
@@ -699,20 +1233,35 @@ describe('InboxExtractionService', () => {
       const bundle = await h.aiFactory.getClientBundle();
       let resolveBundle!: (value: typeof bundle) => void;
       let started!: () => void;
-      const entered = new Promise<void>((resolve) => { started = resolve; });
+      const entered = new Promise<void>((resolve) => {
+        started = resolve;
+      });
       h.aiFactory.getClientBundle.mockImplementationOnce(() => {
         started();
-        return new Promise((resolve) => { resolveBundle = resolve; });
+        return new Promise((resolve) => {
+          resolveBundle = resolve;
+        });
       });
       const run = h.service.extractMessage(threadId, messageId, actor);
       await entered;
       await jest.advanceTimersByTimeAsync(180_000);
-      expect(await run).toMatchObject({ status: 'completed', items: [], sourceCoverage: { status: 'partial', sources: [{ outcome: 'resource_limit', reason: 'preparation_timeout' }] } });
+      expect(await run).toMatchObject({
+        status: 'completed',
+        items: [],
+        sourceCoverage: {
+          status: 'partial',
+          sources: [
+            { outcome: 'resource_limit', reason: 'preparation_timeout' },
+          ],
+        },
+      });
       resolveBundle(bundle);
       await Promise.resolve();
       expect(h.completionCreate).not.toHaveBeenCalled();
       expect(jest.getTimerCount()).toBe(0);
-    } finally { jest.useRealTimers(); }
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('rechecks the synchronous monotonic deadline after delayed pre-chat authority returns', async () => {
@@ -720,42 +1269,97 @@ describe('InboxExtractionService', () => {
     try {
       const h = createHarness();
       const bundle = await h.aiFactory.getClientBundle();
-      h.aiFactory.getClientBundle.mockImplementationOnce(async () => {
-        h.access.requireThreadCapability.mockImplementationOnce(async () => {
+      h.aiFactory.getClientBundle.mockImplementationOnce(() => {
+        h.access.requireThreadCapability.mockImplementationOnce(() => {
           jest.spyOn(globalThis.performance, 'now').mockReturnValue(180_001);
+
+          return Promise.resolve();
         });
-        return bundle;
+        return Promise.resolve(bundle);
       });
-      expect(await h.service.extractMessage(threadId, messageId, actor)).toMatchObject({ status: 'completed', items: [], sourceCoverage: { status: 'partial' } });
+      expect(
+        await h.service.extractMessage(threadId, messageId, actor),
+      ).toMatchObject({
+        status: 'completed',
+        items: [],
+        sourceCoverage: { status: 'partial' },
+      });
       expect(h.completionCreate).not.toHaveBeenCalled();
-    } finally { jest.restoreAllMocks(); jest.useRealTimers(); }
+    } finally {
+      jest.restoreAllMocks();
+      jest.useRealTimers();
+    }
   });
 
-  it.each(['email-native-v2-evidence-v1', 'email-native-v4-ocr-evidence-v1'])('requires explicit generation/hash refresh for schema-2 %s and aligns new prompt with source policy', async (policy) => {
-    const h = createHarness();
-    await h.service.extractMessage(threadId, messageId, actor);
-    h.setJob({
-      ...h.getSavedJob(),
-      sourceContentHash: 'a'.repeat(64),
-      sourceSchemaVersion: 2,
-      promptVersion: policy,
-      sourceSnapshotJson: { sourceHash: 'a'.repeat(64), generation: 1, policyVersion: policy },
-    });
-    const prior = structuredClone(h.getSavedJob());
-    const prepare = jest.spyOn(h.sources, 'prepare');
-    const current = await h.service.getExtraction(threadId, messageId, actor);
-    expect(current).toMatchObject({ status: 'source_changed', generation: 1, items: [] });
-    await expect(h.service.extractMessage(threadId, messageId, actor)).rejects.toMatchObject({ response: { code: 'EMAIL_EXTRACTION_SOURCE_CHANGED' } });
-    await expect(h.service.extractMessage(threadId, messageId, actor, { mode: 'refresh_sources', expectedGeneration: 1, expectedSourceHash: 'a'.repeat(64) })).rejects.toMatchObject({ response: { code: 'EMAIL_EXTRACTION_SOURCE_VERSION_CONFLICT' } });
-    expect(prepare).not.toHaveBeenCalled();
-    expect(h.completionCreate).toHaveBeenCalledTimes(1);
-    expect(h.getSavedJob()).toEqual(prior);
-    const refreshed = await h.service.extractMessage(threadId, messageId, actor, { mode: 'refresh_sources', expectedGeneration: 1, expectedSourceHash: current.currentSourceHash });
-    expect(refreshed).toMatchObject({ status: 'completed', generation: 2, promptVersion: 'email-native-v5-ocr-word-evidence-v1' });
-    expect(h.getSavedJob()).toMatchObject({ sourceSchemaVersion: 2, sourceSnapshotJson: { policyVersion: 'email-native-v5-ocr-word-evidence-v1', generation: 2 } });
-    expect(await h.service.extractMessage(threadId, messageId, actor)).toEqual(refreshed);
-    expect(h.completionCreate).toHaveBeenCalledTimes(2);
-  });
+  it.each(['email-native-v2-evidence-v1', 'email-native-v4-ocr-evidence-v1'])(
+    'requires explicit generation/hash refresh for schema-2 %s and aligns new prompt with source policy',
+    async (policy) => {
+      const h = createHarness();
+      await h.service.extractMessage(threadId, messageId, actor);
+      h.setJob({
+        ...h.getSavedJob(),
+        sourceContentHash: 'a'.repeat(64),
+        sourceSchemaVersion: 2,
+        promptVersion: policy,
+        sourceSnapshotJson: {
+          sourceHash: 'a'.repeat(64),
+          generation: 1,
+          policyVersion: policy,
+        },
+      });
+      const prior = structuredClone(h.getSavedJob());
+      const prepare = jest.spyOn(h.sources, 'prepare');
+      const current = await h.service.getExtraction(threadId, messageId, actor);
+      expect(current).toMatchObject({
+        status: 'source_changed',
+        generation: 1,
+        items: [],
+      });
+      await expect(
+        h.service.extractMessage(threadId, messageId, actor),
+      ).rejects.toMatchObject({
+        response: { code: 'EMAIL_EXTRACTION_SOURCE_CHANGED' },
+      });
+      await expect(
+        h.service.extractMessage(threadId, messageId, actor, {
+          mode: 'refresh_sources',
+          expectedGeneration: 1,
+          expectedSourceHash: 'a'.repeat(64),
+        }),
+      ).rejects.toMatchObject({
+        response: { code: 'EMAIL_EXTRACTION_SOURCE_VERSION_CONFLICT' },
+      });
+      expect(prepare).not.toHaveBeenCalled();
+      expect(h.completionCreate).toHaveBeenCalledTimes(1);
+      expect(h.getSavedJob()).toEqual(prior);
+      const refreshed = await h.service.extractMessage(
+        threadId,
+        messageId,
+        actor,
+        {
+          mode: 'refresh_sources',
+          expectedGeneration: 1,
+          expectedSourceHash: current.currentSourceHash,
+        },
+      );
+      expect(refreshed).toMatchObject({
+        status: 'completed',
+        generation: 2,
+        promptVersion: 'email-native-v5-ocr-word-evidence-v1',
+      });
+      expect(h.getSavedJob()).toMatchObject({
+        sourceSchemaVersion: 2,
+        sourceSnapshotJson: {
+          policyVersion: 'email-native-v5-ocr-word-evidence-v1',
+          generation: 2,
+        },
+      });
+      expect(
+        await h.service.extractMessage(threadId, messageId, actor),
+      ).toEqual(refreshed);
+      expect(h.completionCreate).toHaveBeenCalledTimes(2);
+    },
+  );
 
   it.each([
     'ABC-12 quantity 3.',
@@ -1041,28 +1645,59 @@ describe('InboxExtractionService', () => {
     const first = await h.service.extractMessage(threadId, messageId, actor);
     expect(h.getSavedReviews()).toHaveLength(1);
     const original = structuredClone(h.getSavedReviews()[0]);
-    expect(original).toMatchObject({ tenantId, jobId, generation: 1, revision: 0,
-      originalSnapshotJson: { items: [{ id: first.items[0]!.id, quantity: '2', unitPrice: null }] },
-      currentStateJson: { items: [{ itemId: first.items[0]!.id, revision: 0, disposition: 'unreviewed' }] } });
+    expect(original).toMatchObject({
+      tenantId,
+      jobId,
+      generation: 1,
+      revision: 0,
+      originalSnapshotJson: {
+        items: [{ id: first.items[0]!.id, quantity: '2', unitPrice: null }],
+      },
+      currentStateJson: {
+        items: [
+          {
+            itemId: first.items[0]!.id,
+            revision: 0,
+            disposition: 'unreviewed',
+          },
+        ],
+      },
+    });
     h.message.bodyText += ' changed';
     const current = await h.service.getExtraction(threadId, messageId, actor);
     const next = await h.service.extractMessage(threadId, messageId, actor, {
-      mode: 'refresh_sources', expectedGeneration: current.generation, expectedSourceHash: current.currentSourceHash,
+      mode: 'refresh_sources',
+      expectedGeneration: current.generation,
+      expectedSourceHash: current.currentSourceHash,
     });
     expect(next.generation).toBe(2);
     expect(h.getSavedReviews()).toHaveLength(2);
     expect(h.getSavedReviews()[0]).toEqual(original);
-    expect(h.getSavedReviews()[1]).toMatchObject({ generation: 2, revision: 0 });
+    expect(h.getSavedReviews()[1]).toMatchObject({
+      generation: 2,
+      revision: 0,
+    });
   });
 
   it('review U1 baseline insertion failure rolls back terminal publication in the persistence domain', async () => {
     const h = createHarness();
-    h.createReview.mockRejectedValueOnce(new Error('synthetic review storage failure'));
-    await expect(h.service.extractMessage(threadId, messageId, actor)).rejects.toThrow('synthetic review storage failure');
-    expect(h.getSavedJob()).toMatchObject({ status: 'processing', completedAt: null });
+    h.createReview.mockRejectedValueOnce(
+      new Error('synthetic review storage failure'),
+    );
+    await expect(
+      h.service.extractMessage(threadId, messageId, actor),
+    ).rejects.toThrow('synthetic review storage failure');
+    expect(h.getSavedJob()).toMatchObject({
+      status: 'processing',
+      completedAt: null,
+    });
     expect(h.getSavedItems()).toEqual([]);
     expect(h.getSavedReviews()).toEqual([]);
-    expect(h.updateJobMany.mock.calls.some(([args]) => args.data.status === 'failed')).toBe(false);
+    expect(
+      h.updateJobMany.mock.calls.some(
+        ([args]) => args.data.status === 'failed',
+      ),
+    ).toBe(false);
   });
 
   it('preserves legacy IDs on GET/empty POST until one explicit generation refresh', async () => {
@@ -1086,7 +1721,11 @@ describe('InboxExtractionService', () => {
     expect(await h.service.extractMessage(threadId, messageId, actor)).toEqual(
       legacy,
     );
-    expect(await h.service.extractMessage(threadId, messageId, actor, { rerank: true })).toEqual(legacy);
+    expect(
+      await h.service.extractMessage(threadId, messageId, actor, {
+        rerank: true,
+      }),
+    ).toEqual(legacy);
     expect(h.completionCreate).toHaveBeenCalledTimes(1);
     expect(h.rerank.rerank).not.toHaveBeenCalled();
     const request = {
@@ -1566,8 +2205,8 @@ describe('InboxExtractionService', () => {
 
   it('rolls back item insertion failure without translating it to provider failure', async () => {
     const harness = createHarness();
-    harness.createItems.mockImplementationOnce(async () => {
-      throw new Error('synthetic storage failure');
+    harness.createItems.mockImplementationOnce(() => {
+      return Promise.reject(new Error('synthetic storage failure'));
     });
     await expect(
       harness.service.extractMessage(threadId, messageId, actor),
@@ -1579,17 +2218,16 @@ describe('InboxExtractionService', () => {
     expect(harness.getSavedItems()).toEqual([]);
     expect(
       harness.updateJobMany.mock.calls.some(
-        ([args]) =>
-          (args as { data: { status: string } }).data.status === 'failed',
+        ([args]) => args.data.status === 'failed',
       ),
     ).toBe(false);
   });
 
   it('propagates matching persistence failure without marking the job failed', async () => {
     const harness = createHarness();
-    jest.spyOn(harness.products, 'matchItems').mockRejectedValueOnce(
-      new Error('synthetic catalog failure'),
-    );
+    jest
+      .spyOn(harness.products, 'matchItems')
+      .mockRejectedValueOnce(new Error('synthetic catalog failure'));
     await expect(
       harness.service.extractMessage(threadId, messageId, actor),
     ).rejects.toThrow('synthetic catalog failure');
@@ -1733,7 +2371,6 @@ describe('InboxExtractionService', () => {
       messageId,
       actor,
     );
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
     const completionRequest = harness.completionCreate.mock.calls[0]![0] as {
       messages: Array<{ content: string }>;
       max_tokens?: number;

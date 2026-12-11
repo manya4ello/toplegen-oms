@@ -15,7 +15,7 @@ export const metadata = { title: 'Inventory | Toplegen' };
 export default async function InventoryMovementsPage({
   searchParams,
 }: {
-  searchParams: Promise<{ q?: string }>;
+  searchParams: Promise<{ q?: string; sourceTrade?: string }>;
 }) {
   const token = await getSessionToken();
   if (!token) redirect('/login');
@@ -36,7 +36,7 @@ export default async function InventoryMovementsPage({
     // no permissions known — every write control renders blocked
   }
 
-  const { q } = await searchParams;
+  const { q, sourceTrade } = await searchParams;
   const queryString = q ? `?q=${encodeURIComponent(q)}` : '';
 
   let workspace: InventoryMovementsWorkspace;
@@ -96,6 +96,7 @@ export default async function InventoryMovementsPage({
               permissions={permissions}
             />
             <CreateMovementButton
+              sourceTrade={sourceTrade}
               availability={stockWriteAvailability(permissions)}
               blockedReason={p.stockWriteBlocked}
               balances={workspace.balances}

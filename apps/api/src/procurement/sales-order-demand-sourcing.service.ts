@@ -18,6 +18,7 @@ import {
   assertSourcingUuid,
   retrySourcingTransaction,
   sourcingCandidate,
+  sourcingTierView,
   sourcingCriteriaFor,
   sourcingHash,
   sourcingInquiryNumber,
@@ -115,13 +116,12 @@ export class SalesOrderDemandSourcingService {
         'Database connection required for supplier sourcing',
       );
     }
-    return (
-      await this.loadEligibility(
+    const snapshot = await this.loadEligibility(
         this.prismaService as unknown as DemandSourcingDbClient,
         tenantId,
         demandGroupId,
-      )
-    ).result;
+      );
+    return sourcingTierView(snapshot.result, actor);
   }
 
   async createInquiries(
@@ -326,7 +326,8 @@ export class SalesOrderDemandSourcingService {
                         moq: link.moq,
                         qtyMultiple: link.qtyMultiple,
                         leadTimeDays: link.leadTimeDays,
-                        lastKnownPrice: link.lastKnownPrice,
+                        ...(link.priceSchedule ? { priceSchedule: link.priceSchedule } : {}),
+                      lastKnownPrice: link?.priceSchedule ? sourcingCandidate(link, new Prisma.Decimal(demandItem.needQty).minus(demandItem.awardedQty).toFixed()).tierPricingBasis?.effectiveUnitPrice ?? null : link.lastKnownPrice,
                         currency: link.lastPriceCurrencyCode,
                         effectiveFrom: link.effectiveFrom,
                         effectiveUntil: link.effectiveUntil,
@@ -522,7 +523,7 @@ export class SalesOrderDemandSourcingService {
         .toNumber();
       const candidates = eligibleLinks
         .filter((link) => link.productId === item.productId)
-        .map(sourcingCandidate)
+        .map(link => sourcingCandidate(link, new Prisma.Decimal(item.needQty).minus(item.awardedQty).toFixed()))
         .sort(
           (left, right) =>
             Number(right.preferred) - Number(left.preferred) ||

@@ -1,10 +1,9 @@
 'use client';
 
-import { useState, useEffect, useRef } from 'react';
+import { useState, useRef } from 'react';
+import { DirectoryField } from '@/components/directory-field';
 import { useRouter } from 'next/navigation';
 
-interface PoOption { id: string; poNo: string; supplierCompanyName: string; status: string; }
-interface SoOption { id: string; orderNo: string; customerCompanyName: string; status: string; }
 
 export function CreateShipmentButton() {
   const router = useRouter();
@@ -14,9 +13,6 @@ export function CreateShipmentButton() {
   const [outcomeUnknown, setOutcomeUnknown] = useState(false);
   const operationKey = useRef<string | null>(null);
 
-  const [pos, setPos] = useState<PoOption[]>([]);
-  const [sos, setSos] = useState<SoOption[]>([]);
-  const [loadingData, setLoadingData] = useState(false);
 
   const [form, setForm] = useState({
     direction: 'outgoing' as 'incoming' | 'outgoing',
@@ -31,21 +27,7 @@ export function CreateShipmentButton() {
     mode: 'road',
   });
 
-  useEffect(() => {
-    if (!open) return;
-    setLoadingData(true);
-    Promise.all([
-      fetch('/api/proxy/purchase-orders?limit=200', { credentials: 'include' })
-        .then((r) => r.json() as Promise<{ items: PoOption[] }>)
-        .catch(() => ({ items: [] })),
-      fetch('/api/proxy/sales-orders?limit=200', { credentials: 'include' })
-        .then((r) => r.json() as Promise<{ items: SoOption[] }>)
-        .catch(() => ({ items: [] })),
-    ]).then(([p, s]) => {
-      setPos(p.items ?? []);
-      setSos(s.items ?? []);
-    }).finally(() => setLoadingData(false));
-  }, [open]);
+
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -165,32 +147,12 @@ export function CreateShipmentButton() {
         {form.direction === 'incoming' ? (
           <div>
             <label className="mb-1 block text-xs font-medium text-slate-500">Заказ поставщику (PO) *</label>
-            <select
-              value={form.linkedPurchaseOrderId}
-              onChange={(e) => setForm((c) => ({ ...c, linkedPurchaseOrderId: e.target.value }))}
-              disabled={loadingData}
-              className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm"
-            >
-              <option value="">{loadingData ? 'Загрузка…' : pos.length === 0 ? 'Нет PO' : 'Выберите PO'}</option>
-              {pos
-                .filter((p) => ['confirmed_by_supplier', 'in_transit', 'partially_received'].includes(p.status))
-                .map((p) => <option key={p.id} value={p.id}>{p.poNo} · {p.supplierCompanyName}</option>)}
-            </select>
+            <DirectoryField kind="incomingOrder" label="Заказ поставщику" value={form.linkedPurchaseOrderId} onChange={id => setForm(c => ({ ...c, linkedPurchaseOrderId: id }))} />
           </div>
         ) : (
           <div>
             <label className="mb-1 block text-xs font-medium text-slate-500">Заказ клиента (SO) *</label>
-            <select
-              value={form.linkedSalesOrderId}
-              onChange={(e) => setForm((c) => ({ ...c, linkedSalesOrderId: e.target.value }))}
-              disabled={loadingData}
-              className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm"
-            >
-              <option value="">{loadingData ? 'Загрузка…' : sos.length === 0 ? 'Нет SO' : 'Выберите SO'}</option>
-              {sos
-                .filter((s) => ['confirmed', 'in_progress', 'partially_fulfilled'].includes(s.status))
-                .map((s) => <option key={s.id} value={s.id}>{s.orderNo} · {s.customerCompanyName}</option>)}
-            </select>
+            <DirectoryField kind="outgoingOrder" label="Заказ клиента" value={form.linkedSalesOrderId} onChange={id => setForm(c => ({ ...c, linkedSalesOrderId: id }))} />
             <p className="mt-1 text-xs text-slate-500">
               Исходящая отгрузка создаётся только из заранее распределённого складского остатка.
             </p>

@@ -1340,8 +1340,9 @@ export class RfqsService implements OnModuleInit {
     rfqId: string,
     body: UpdateRfqRequest,
     actor: AuthUser,
+    routePrefix: '' | '/api/v1' = '',
   ): Promise<RfqWorkspace> {
-    this.validateRfqPatch(rfqId, body);
+    this.validateRfqPatch(rfqId, body, routePrefix);
     return this.withRfqWriteLock(rfqId, () =>
       this.updateRfqLocked(rfqId, body, actor),
     );
@@ -1529,7 +1530,7 @@ export class RfqsService implements OnModuleInit {
     }
   }
 
-  private validateRfqPatch(rfqId: string, body: unknown): asserts body is UpdateRfqRequest {
+  private validateRfqPatch(rfqId: string, body: unknown, routePrefix: string): asserts body is UpdateRfqRequest {
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
       throw noIdempotencyEffect(new BadRequestException({
         code: 'RFQ_PATCH_BODY_INVALID',
@@ -1548,10 +1549,12 @@ export class RfqsService implements OnModuleInit {
         throw noIdempotencyEffect(new BadRequestException({
           code: 'RFQ_PATCH_FIELD_UNSUPPORTED',
           field,
-          message: field === 'lines'
+          message: field === 'status'
+            ? 'The entire RFQ PATCH was rejected. No fields were saved, including notes.'
+            : field === 'lines'
             ? 'Saved RFQ line editing through PATCH is unsupported.'
             : `${field} cannot be changed through RFQ PATCH.`,
-          recovery: this.rfqPatchRecovery(rfqId, field),
+          recovery: this.rfqPatchRecovery(rfqId, field, routePrefix),
         }));
       }
 
@@ -1568,7 +1571,14 @@ export class RfqsService implements OnModuleInit {
     }
   }
 
-  private rfqPatchRecovery(rfqId: string, field: string) {
+  private rfqPatchRecovery(rfqId: string, field: string, routePrefix: string) {
+    if (field === 'status') {
+      const path = `${routePrefix}/rfqs/${encodeURIComponent(rfqId)}`;
+      return {
+        message: 'Send the status to the status route and save notes separately through the metadata route.',
+        routes: [{ method: 'PATCH', path: path + '/status' }, { method: 'PATCH', path }],
+      };
+    }
     if (field === 'requesterCompanyId' || field === 'endCustomerCompanyId') return {
       message: 'Use participant correction with one role, the CRM card ID and exact tax ID, the current version and a reason.',
       routes: [

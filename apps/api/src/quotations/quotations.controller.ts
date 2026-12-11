@@ -104,6 +104,12 @@ export class QuotationsController {
     return this.quotationsService.getQuotationWorkspace(id, actor);
   }
 
+  @Get(':id/revisions/:revisionId/supplier-tiers')
+  @RequirePermissions('quotation.read', 'pricing.cost.read', 'pricing.supplier_terms.read')
+  revisionSupplierTiers(@Param('id') id: string, @Param('revisionId') revisionId: string, @CurrentUser() actor: AuthUser) {
+    return this.quotationsService.getRevisionSupplierTiers(id, revisionId, actor);
+  }
+
   @Get(':id/pricing-preview')
   @RequirePermissions('quotation.read')
   async getPricingPreview(

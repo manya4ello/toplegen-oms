@@ -1,6 +1,6 @@
 export const meetingPeriods = ['week', 'month', 'quarter', 'year'] as const;
 export const meetingDisplays = ['both', 'original', 'ils'] as const;
-export const meetingSections = ['shipments', 'purchases', 'funnel'] as const;
+export const meetingSections = ['shipments', 'purchases', 'funnel', 'tradeReceipts', 'invoices', 'receipts'] as const;
 const funnelStages = ['rfq', 'quote', 'order'] as const;
 export const meetingComparisons = ['current', 'previous', 'unallocated'] as const;
 export const meetingIssues = ['missing_date', 'missing_amount', 'missing_currency', 'missing_rate', 'review'] as const;
@@ -21,10 +21,13 @@ type CurrencyAmount = { currency: string; amount: string };
 type Coverage = { missingDate: number; missingAmount: number; missingCurrency: number; missingRate: number; review: number };
 export type MeetingTotals = { documentCount: number; rowCount: number; currencies: CurrencyAmount[]; ilsAmount: string | null; coverage: Coverage };
 export type MeetingGroup = MeetingTotals & { key: string; name: string | null; companyId: string | null; countryCode: string | null; territory: Territory };
-export type MeetingSection = Restricted | (MeetingTotals & { status: 'available'; groups: MeetingGroup[] });
+export type MeetingSection = FundingState | Restricted | (MeetingTotals & { status: 'available' | 'partial'; coveredThrough?: string; territories: (MeetingTotals & { territory: Territory })[]; groups: MeetingGroup[] });
 export type FunnelStage = MeetingTotals & { stage: Stage; groups: (MeetingTotals & { territory: Territory })[] };
 export type MeetingFunnel = Restricted | { status: 'available'; stages: FunnelStage[] };
-type Accounting = Restricted | { status: 'source_disconnected' | 'source_unverified' };
+type FundingState = { status: 'source_disconnected' | 'source_unverified' };
+type Accounting = Restricted | { status: 'partial'; coveredThrough: string } | { status: 'available' | 'source_disconnected' | 'source_unverified' };
+type ReceiptReconciliation = Restricted | FundingState | { status: 'available' | 'partial'; coveredThrough?: string;
+  linked: MeetingTotals; additional: MeetingTotals; combined: MeetingTotals | null; overlapStatus: 'reconciled' | 'unresolved' };
 type CountryList = { status: 'available' | 'permission_required'; total?: number; rows?: { id: string; name: string; href: string; review: boolean; uat: boolean }[] };
 
 export type MeetingReport = {
@@ -32,8 +35,8 @@ export type MeetingReport = {
   anchor: string;
   timeZone: string;
   includeUat: boolean;
-  current: Window & { shipments: MeetingSection; purchases: MeetingSection; funnel: MeetingFunnel };
-  previous: Window & { shipments: MeetingSection; purchases: MeetingSection; funnel: MeetingFunnel };
+  current: Window & { shipments: MeetingSection; purchases: MeetingSection; receiptReconciliation: ReceiptReconciliation; tradeReceipts: MeetingSection; invoices: MeetingSection; receipts: MeetingSection; funnel: MeetingFunnel };
+  previous: Window & { shipments: MeetingSection; purchases: MeetingSection; receiptReconciliation: ReceiptReconciliation; tradeReceipts: MeetingSection; invoices: MeetingSection; receipts: MeetingSection; funnel: MeetingFunnel };
   unallocated: Record<Section, MeetingSection>;
   invoices: Accounting;
   receipts: Accounting;
@@ -46,7 +49,7 @@ export type MeetingRow = {
   documentId: string;
   number: string;
   href: string;
-  source: 'shipment' | 'direct_trade' | 'purchase_order' | 'rfq' | 'quotation' | 'sales_order';
+  source: 'shipment' | 'direct_trade' | 'purchase_order' | 'direct_trade_payment' | 'fiscal_document' | 'rfq' | 'quotation' | 'sales_order';
   date: string | null;
   dateBasis?: string | null;
   party: { id: string | null; name: string | null; countryCode: string | null; territory: Territory; review: boolean; uat: boolean };
@@ -62,7 +65,7 @@ export type MeetingRow = {
   reasons: string[];
 };
 
-export type MeetingRows = { status: 'available' | 'permission_required'; total: number; offset: number; limit: number; rows: MeetingRow[] };
+export type MeetingRows = { coveredThrough?: string; status: 'partial' | 'source_disconnected' | 'source_unverified' | 'available' | 'permission_required'; total: number; offset: number; limit: number; rows: MeetingRow[] };
 type Search = Record<string, string | string[] | undefined>;
 export type Drilldown = { section: Section; comparison: Comparison; issue?: Issue; stage?: Stage; offset: number };
 export type MeetingFilters = { period: Period; anchor?: string; includeUat: boolean; display: Display; drilldown?: Drilldown; invalidDate: boolean };

@@ -1,5 +1,7 @@
 'use client';
 
+import { DirectoryField } from '@/components/directory-field';
+
 import { useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useLocale } from '@/components/providers';
@@ -211,7 +213,7 @@ export function FinanceStatePanel({
             <select value={accountType} onChange={(event) => setAccountType(event.target.value as 'bank' | 'cash')} className="rounded-input border border-border-2 bg-surface px-3 py-2 text-sm">
               <option value="bank">{copy.bank}</option><option value="cash">{copy.cash}</option>
             </select>
-            <input value={currencyCode} onChange={(event) => setCurrencyCode(event.target.value.toUpperCase())} placeholder={copy.currency} maxLength={3} className="rounded-input border border-border-2 bg-surface px-3 py-2 text-sm" />
+            <DirectoryField kind="currency" value={currencyCode} onChange={next => setCurrencyCode(next)} label={copy.currency} />
             <select value={status} onChange={(event) => setStatus(event.target.value as 'available' | 'unavailable')} className="rounded-input border border-border-2 bg-surface px-3 py-2 text-sm">
               <option value="available">{copy.states.available}</option><option value="unavailable">{copy.states.unavailable}</option>
             </select>

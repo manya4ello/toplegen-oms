@@ -16,8 +16,8 @@ const previewBody = (over: Record<string, unknown> = {}) => ({
   columns: [], rows: [], counts: counts(), alreadyApplied: false, appliedResult: null, ...over,
 });
 
-function mount(locale: 'en' | 'ru' | 'he' = 'en') {
-  render(<PurchaseOrderReceiptImportClient purchaseOrderId="po-1" purchaseOrderNo="PO-2026-0012" supplierName="Supplier One" locale={locale} />);
+function mount(locale: 'en' | 'ru' | 'he' = 'en', canLinkSalesOrder = false) {
+  render(<PurchaseOrderReceiptImportClient purchaseOrderId="po-1" purchaseOrderNo="PO-2026-0012" supplierName="Supplier One" locale={locale} canLinkSalesOrder={canLinkSalesOrder} />);
 }
 const chooseFile = () => user.upload(
   document.querySelector('input[type="file"]') as HTMLInputElement,
@@ -116,6 +116,55 @@ describe('receipt import from Excel', () => {
 
     expect(await screen.findByText('Receipt applied')).toBeTruthy();
     expect(JSON.parse(String(calls[1]!.init!.body)).acknowledgeExcludedRows).toBe(false);
+  });
+
+  it('reviews selected workbook rows and confirms the source details with the chosen customer order', async () => {
+    let sent: Record<string, unknown> = {};
+    let selection: number[] = [];
+    global.fetch = jest.fn(async (url: string, init?: RequestInit) => {
+      if (url.includes('sales-orders?')) return jsonResponse({ items: [{ id: 'so-a', orderNo: 'SO-21', customerCompanyName: 'Buyer A' }] });
+      if (url.endsWith('/preview')) {
+        selection = JSON.parse(String((init?.body as FormData).get('mappingJson'))).sourceRows;
+        return jsonResponse(previewBody({ counts: counts({ matched: 2 }) }));
+      }
+      sent = JSON.parse(String(init?.body)).document;
+      return jsonResponse({ appliedRows: 2, appliedQuantity: '2', document: { ...sent, linkedSalesOrderNo: 'SO-21' }, sourceRows: selection });
+    }) as never;
+    mount('en', true);
+    await chooseFile();
+    await user.type(screen.getByLabelText('Workbook rows'), '2, 4');
+    await user.click(screen.getByRole('button', { name: 'Check file' }));
+    await user.type(await screen.findByLabelText('Received by'), 'Receiver A');
+    await user.type(screen.getByLabelText('Date received'), '2026-12-01');
+    await user.type(screen.getByLabelText('Carrier'), 'Carrier A');
+    await user.type(screen.getByLabelText('Customer on document'), 'Buyer A');
+    await user.type(screen.getByLabelText('Customer order reference on document'), 'PO-916');
+    await user.type(screen.getByRole('combobox'), 'Buyer');
+    await user.click(await screen.findByRole('option', { name: /SO-21/ }));
+    await user.click(screen.getByRole('button', { name: 'Receive into inventory' }));
+    expect(await screen.findByText('Receipt applied')).toBeTruthy();
+    expect(screen.getByText('Receiver A')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'SO-21' }).getAttribute('href')).toBe('/app/sales-orders/so-a');
+    expect(selection).toEqual([2, 4]);
+    expect(sent).toEqual({ receivedBy: 'Receiver A', receivedOn: '2026-12-01', carrier: 'Carrier A',
+      customerName: 'Buyer A', customerOrderReference: 'PO-916', linkedSalesOrderId: 'so-a' });
+  });
+
+  it('reviews the named quantity part against the original worksheet quantity before confirming', async () => {
+    let mapping: Record<string, unknown> = {};
+    global.fetch = jest.fn(async (_url: string, init?: RequestInit) => {
+      mapping = JSON.parse(String((init?.body as FormData).get('mappingJson')));
+      return jsonResponse(previewBody({ mapping, rows: [{ rowNumber: 2, sourceQuantity: '10', quantity: '6', status: 'matched', messages: [] }], counts: counts({ matched: 1 }) }));
+    }) as never;
+    mount();
+    await chooseFile();
+    await user.type(screen.getByLabelText('Workbook rows'), '2');
+    await user.click(screen.getByLabelText('Split the quantity on one row'));
+    await user.type(screen.getByLabelText('Receipt part reference'), 'PO-26 A');
+    await user.type(screen.getByLabelText('Quantity for this part'), '6');
+    await user.click(screen.getByRole('button', { name: 'Check file' }));
+    expect(await screen.findByText('6 of 10')).toBeTruthy();
+    expect(mapping).toMatchObject({ sourceRows: [2], quantityPart: { reference: 'PO-26 A', quantity: '6' } });
   });
 
   it.each([['en', 'ltr'], ['he', 'rtl']] as const)('lays the %s workflow out %s', (locale, direction) => {

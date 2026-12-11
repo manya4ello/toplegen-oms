@@ -2,7 +2,7 @@ const counter = { type: 'integer', minimum: 0 };
 const text = { type: 'string' };
 const nullableText = { type: ['string', 'null'] };
 const periods = ['week', 'month', 'quarter', 'year'];
-const sections = ['shipments', 'purchases', 'funnel'];
+const sections = ['shipments', 'purchases', 'funnel', 'tradeReceipts', 'invoices', 'receipts'];
 const comparisons = ['current', 'previous', 'unallocated'];
 const stages = ['rfq', 'quote', 'order'];
 const issues = ['missing_date', 'missing_amount', 'missing_currency', 'missing_rate', 'review'];
@@ -54,15 +54,20 @@ export function meetingReportSchemas() {
   const hidden = object({ status: { const: 'permission_required' } });
   const territory = { type: 'string', enum: ['israel', 'abroad', 'unknown_country', 'customer_unspecified'] };
   const group = object({ key: text, name: nullableText, companyId: nullableText, countryCode: nullableText, territory, ...totals });
-  const section = { oneOf: [hidden, object({ status: { const: 'available' }, ...totals, groups: array(group) })] };
+  const section = { oneOf: [hidden, object({ status: { const: 'available' }, ...totals, territories: array(object({ territory, ...totals })), groups: array(group) })] };
   const funnel = { oneOf: [hidden, object({ status: { const: 'available' }, stages: array(object({
     stage: { enum: stages }, ...totals, groups: array(object({ territory, ...totals })),
   })) })] };
   const date = { type: 'string', format: 'date' };
-  const window = object({ from: date, to: date, shipments: section, purchases: section, funnel });
-  const accounting = object({ status: { enum: ['permission_required', 'source_disconnected', 'source_unverified'] } });
+  const fiscal = { oneOf: [...section.oneOf, object({ status: { const: 'partial' }, coveredThrough: date, ...totals, territories: array(object({ territory, ...totals })), groups: array(group) }), object({ status: { enum: ['source_disconnected', 'source_unverified'] } })] };
+  const receiptMetrics = { linked: object(totals), additional: object(totals), combined: { oneOf: [object(totals), { type: 'null' }] },
+    overlapStatus: { enum: ['reconciled', 'unresolved'] } };
+  const receiptReconciliation = { oneOf: [object({ status: { enum: ['permission_required', 'source_disconnected', 'source_unverified'] } }),
+    object({ status: { const: 'available' }, ...receiptMetrics }), object({ status: { const: 'partial' }, coveredThrough: date, ...receiptMetrics })] };
+  const window = object({ receiptReconciliation, from: date, to: date, shipments: section, purchases: section, tradeReceipts: section, invoices: fiscal, receipts: fiscal, funnel });
+  const accounting = { oneOf: [object({ status: { const: 'partial' }, coveredThrough: date }), object({ status: { enum: ['available', 'permission_required', 'source_disconnected', 'source_unverified'] } })] };
   const party = object({ id: nullableText, name: nullableText, countryCode: nullableText, territory, review: { type: 'boolean' }, uat: { type: 'boolean' } });
-  const row = object({ rowId: text, documentId: text, number: text, href: text, source: { type: 'string', enum: ['shipment', 'direct_trade', 'purchase_order', 'rfq', 'quotation', 'sales_order'] },
+  const row = object({ rowId: text, documentId: text, number: text, href: text, source: { type: 'string', enum: ['shipment', 'direct_trade', 'purchase_order', 'direct_trade_payment', 'fiscal_document', 'rfq', 'quotation', 'sales_order'] },
     date: nullableText, dateBasis: nullableText, stage: { enum: stages }, party, currency: nullableText,
     amount: nullableText, ilsAmount: nullableText, quantity: nullableText, uom: nullableText,
     rate: nullableText, rateDate: nullableText, rateSource: nullableText, rateBasis: { enum: ['identity', 'same_day', 'prior_day', null] },
@@ -71,12 +76,15 @@ export function meetingReportSchemas() {
   }, ['rowId', 'documentId', 'number', 'href', 'source', 'date', 'party', 'currency', 'amount', 'ilsAmount', 'review', 'uat', 'issues', 'reasons']);
   return {
     MeetingReport: object({ period: { enum: periods }, anchor: date, includeUat: { type: 'boolean' }, timeZone: { const: 'Asia/Jerusalem' },
-      current: window, previous: window, unallocated: object({ shipments: section, purchases: section, funnel: section }),
+      current: window, previous: window, unallocated: object({ shipments: section, purchases: section, tradeReceipts: section, invoices: fiscal, receipts: fiscal, funnel: section }),
       invoices: accounting, receipts: accounting,
       companiesWithoutCountry: object({ status: { enum: ['available', 'permission_required'] }, total: counter,
         rows: array(object({ id: text, name: text, href: text, review: { type: 'boolean' }, uat: { type: 'boolean' } })) }),
       coverageSources: object({ legacyDirectTradeShipments: { enum: ['unverified_dispatch_date', 'permission_required'] } }),
     }),
-    MeetingEvidencePage: object({ status: { enum: ['available', 'permission_required'] }, total: counter, limit: counter, offset: counter, rows: array(row) }),
+    MeetingEvidencePage: { oneOf: [
+      object({ status: { enum: ['available', 'permission_required', 'source_disconnected', 'source_unverified'] }, total: counter, limit: counter, offset: counter, rows: array(row) }),
+      object({ status: { const: 'partial' }, coveredThrough: date, total: counter, limit: counter, offset: counter, rows: array(row) }),
+    ] },
   };
 }

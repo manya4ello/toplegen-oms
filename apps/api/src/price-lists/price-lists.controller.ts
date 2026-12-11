@@ -17,6 +17,7 @@ import { UTF8_FILE_NAMES } from '../common/upload-safety';
 
 import { FileInterceptor } from '@nestjs/platform-express';
 import { AuthGuard } from '../auth/auth.guard';
+import { canReadSupplierTiers, SupplierTierVisibilityInterceptor } from '../auth/supplier-tier-visibility';
 import { CurrentUser } from '../auth/current-user.decorator';
 import { PermissionsGuard } from '../auth/permissions.guard';
 import { RequirePermissions } from '../auth/permissions.decorator';
@@ -38,6 +39,7 @@ import {
 } from './price-list-import.admission';
 
 @Controller('price-lists')
+@UseInterceptors(SupplierTierVisibilityInterceptor)
 @UseGuards(AuthGuard, PermissionsGuard)
 export class PriceListsController {
   constructor(private readonly priceListsService: PriceListsService) {}
@@ -47,6 +49,7 @@ export class PriceListsController {
   getLinePrices(
     @Query('supplierCompanyId') supplierCompanyId: string | undefined,
     @Query('productIds') productIds: string | string[] | undefined,
+    @CurrentUser() actor?: AuthUser,
   ) {
     const ids =
       productIds == null
@@ -54,7 +57,7 @@ export class PriceListsController {
         : Array.isArray(productIds)
           ? productIds
           : [productIds];
-    return this.priceListsService.getLinePrices(supplierCompanyId, ids);
+    return this.priceListsService.getLinePrices(supplierCompanyId, ids, canReadSupplierTiers(actor));
   }
 
   @Get('history/:supplierCompanyId')

@@ -1,5 +1,7 @@
 'use client';
 
+import { DirectoryField, DeliveryTermsField } from '@/components/directory-field';
+
 import Link from 'next/link';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useLocale } from './providers';
@@ -167,6 +169,11 @@ export function ExternalIntakeForm({ kind }: { kind: IntakeKind }) {
   function update(value: IntakeDraft) { if (invalidate()) setDraft(value); }
   function lineUpdate(index: number, patch: Partial<IntakeLineDraft>) { update({ ...draft, lines: draft.lines.map((line, i) => i === index ? { ...line, ...patch } : line) }); }
   function fact(key: string, type = 'text', required = false) {
+    const change = (value: string) => update({ ...draft, facts: { ...draft.facts, [key]: value } });
+    if (key === 'currencyCode' || key === 'incoterm') {
+      const props = { value: draft.facts[key] ?? '', required, testId: `fact-${key}`, label: c(key), onChange: change };
+      return <Field key={key} label={c(key)}>{key === 'incoterm' ? <DeliveryTermsField documentary {...props} /> : <DirectoryField kind="currency" documentary {...props} />}</Field>;
+    }
     return <Field key={key} label={`${c(key)}${required ? ' *' : ''}`}><input className={control} data-testid={`fact-${key}`} type={type} value={draft.facts[key] ?? ''} required={required} onChange={event => update({ ...draft, facts: { ...draft.facts, [key]: event.target.value } })} /></Field>;
   }
   async function selectFiles(selected: File[]) {
@@ -342,7 +349,7 @@ export function ExternalIntakeForm({ kind }: { kind: IntakeKind }) {
               {needsParentMapping(line) && <p className="text-sm text-text-2" role="status">{c('unmappedParentProduct')} <Link className="text-accent underline focus-visible:outline-2 focus-visible:outline-accent" href={`/app/purchase-orders/${encodeURIComponent(line.purchaseOrderId)}#map-line-${encodeURIComponent(line.sourceLineId)}`}>{c('openParentMapping')}</Link></p>}
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-6">
                 <div className="lg:col-span-2"><Field label={c('requestedText')}><input className={control} data-testid="line-description" required value={line.requestedText} onChange={e => lineUpdate(index, { requestedText: e.target.value })} /></Field></div>
-                {(['quantity', 'uom', 'unitPrice'] as const).map(key => <Field key={key} label={c(key)}><input className={control} data-testid={`line-${key}`} inputMode={key === 'uom' ? 'text' : 'decimal'} value={line[key]} onChange={e => lineUpdate(index, { [key]: e.target.value })} /></Field>)}
+                {(['quantity', 'uom', 'unitPrice'] as const).map(key => <Field key={key} label={c(key)}>{key === 'uom' ? <DirectoryField kind="unit" documentary value={line.uom} testId="line-uom" label={c(key)} onChange={uom => lineUpdate(index, { uom })} /> : <input className={control} data-testid={`line-${key}`} inputMode="decimal" value={line[key]} onChange={e => lineUpdate(index, { [key]: e.target.value })} />}</Field>)}
                 <Field label={c('product')}><select className={control} data-testid="line-product" value={line.productId} onChange={e => lineUpdate(index, { productId: e.target.value })}><option value="">{c('unmatched')}</option>{products.map(p => <option key={p.id} value={p.id}>{p.label}</option>)}</select></Field>
                 {kind === 'supplier_po' && <Field label={c('promisedDate')}><input type="date" className={control} value={line.promisedDate} onChange={e => lineUpdate(index, { promisedDate: e.target.value })} /></Field>}
               </div>

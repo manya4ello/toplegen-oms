@@ -3,6 +3,7 @@ import { SideNav } from './side-nav';
 
 jest.mock('next/navigation', () => ({
   usePathname: () => '/app/inbox',
+  useSearchParams: () => new URLSearchParams(),
 }));
 
 jest.mock('@/components/providers', () => ({

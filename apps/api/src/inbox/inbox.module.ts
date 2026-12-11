@@ -108,6 +108,7 @@ import { InboxExtractionWorkerService } from './extraction/inbox-extraction-work
     InboxOcrProvider,
   ],
   exports: [
+    InboxSupplierOfferWorkflowService,
     InboxService,
     InboxExtractionService,
     InboxExtractionReviewService,
